@@ -93,6 +93,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
@@ -140,6 +141,7 @@ import com.harmony.feature.player.neu.FigmaEaseInOut
 import com.harmony.feature.player.neu.FigmaEaseOut
 import androidx.compose.animation.core.snap
 import com.harmony.feature.player.neu.NeuFavoriteButton
+import com.harmony.feature.player.neu.rememberPlayheadMs
 import com.harmony.feature.player.neu.NeuFormatPill
 import com.harmony.feature.player.neu.NeuGlyph
 import com.harmony.feature.player.neu.NeuHeader
@@ -608,7 +610,9 @@ internal fun ColumnScope.NowPlayingBody(
 
     // The record, the words and the key follow the prototype's motion (NeuMotion.kt).
     val motion = rememberNowPlayingMotion(song, state.durationMs, state.isPlaying, state.positionMs, progress)
-    val shownElapsed = dragFraction?.let { (it * state.durationMs).toLong() } ?: motion.elapsed(state.positionMs, song?.id)
+    // The time runs on the screen's clock between the player's half-second reports (NeuTime.kt).
+    val playhead = rememberPlayheadMs(state.positionMs, state.durationMs, state.isPlaying, song?.id, still)
+    val shownElapsed = dragFraction?.let { (it * state.durationMs).toLong() } ?: motion.elapsed(playhead, song?.id)
     val shownProgress = dragFraction ?: motion.progress(progress, song?.id)
     // Previous replays the song from five seconds in (as the player does), and says so with its arrow.
     val replaying = song != null && !motion.swapping && state.positionMs > REPLAY_AFTER_MS
@@ -902,14 +906,19 @@ private fun NeuTimeBlock(
         label = "waveform-level",
     )
     val still = com.harmony.core.ui.theme.reducedMotion
+    val seconds = elapsedMs / 1000
+    var lastSeconds by remember { mutableStateOf(seconds) }
+    val forward = seconds >= lastSeconds
+    SideEffect { lastSeconds = seconds }
     NeuTimeCard(
         elapsed = formatDuration(elapsedMs),
+        forward = forward,
         elapsedAlpha = elapsedAlpha,
-        // A restart cross-fades with the prototype's 240 ms; a tick with its 170 ms; a drag follows the finger.
+        // A tick rolls its digit in 260 ms; a restart rolls back with the prototype's 240 ms; a drag follows the finger.
         elapsedMs = when {
             still || dragging -> 0
             restarted -> 240
-            else -> 170
+            else -> 260
         },
         duration = formatDuration(motion.face.durationMs),
         outgoingDuration = motion.outgoing?.let { formatDuration(it.durationMs) },
