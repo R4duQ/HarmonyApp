@@ -1,8 +1,15 @@
 # Harmony 1.0
 
-First stable version. Android versionName **1.0**, versionCode **182**: higher than
-every earlier build, including the earlier 1.0 builds (100 to 181), so it installs as an
+First stable version. Android versionName **1.0**, versionCode **183**: higher than
+every earlier build, including the earlier 1.0 builds (100 to 182), so it installs as an
 update over any of them. Library, playlists and settings are kept.
+
+## Build 183 — A steady elapsed time
+
+- **The elapsed time on Now Playing ticks evenly,** once a second, instead of
+  turning over at uneven moments.
+- **Only the digit that changes moves:** it rolls up like a counter (down when
+  you go back to the start), while the rest of the time stays still.
 
 ## Build 182 — A new Now Playing, with a record that turns
 

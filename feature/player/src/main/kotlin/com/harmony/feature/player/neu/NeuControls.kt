@@ -1,6 +1,5 @@
 package com.harmony.feature.player.neu
 
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -791,7 +790,10 @@ internal fun NeuAudioDetailsCard(
 internal fun NeuTimeCard(
     elapsed: String,
     elapsedAlpha: Float,
+    /** How long a digit takes to roll; 0 snaps (dragging, reduced motion). */
     elapsedMs: Int,
+    /** The time went forward: digits roll up; back (a restart, a seek back): down. */
+    forward: Boolean,
     duration: String,
     outgoingDuration: String?,
     settle: Float,
@@ -818,20 +820,20 @@ internal fun NeuTimeCard(
         // The time keeps its size in dp: it is a display, and the card has room for no more.
         val px = with(LocalDensity.current) { timeSize.dp.toSp() }
         val line = with(LocalDensity.current) { (timeSize + 2f).dp.toSp() }
-        Crossfade(
-            targetState = elapsed,
-            animationSpec = tween(elapsedMs, easing = if (elapsedMs > 200) FigmaEaseInOut else FigmaEaseOut),
-            label = "elapsed",
+        // The time: each digit that changes rolls in its own cell (Bitcount is monospaced, 0.6 em, -1 % tracking).
+        val style = TextStyle(fontFamily = Bitcount, fontWeight = FontWeight.SemiBold, fontSize = px, lineHeight = line, color = palette.ink)
+        RollingText(
+            text = elapsed,
+            style = style,
+            cell = (timeSize * 0.59f).dp,
+            forward = forward,
+            durationMs = elapsedMs,
             // Bitcount's line box sits 6 dp lower than Figma sets it at y 19 (in proportion when smaller).
-            modifier = Modifier.offset(14.dp, (if (compact) 24f - 6f * timeSize / 56f else 13f).dp).graphicsLayer { alpha = elapsedAlpha },
-        ) { text ->
-            Text(
-                text,
-                style = TextStyle(fontFamily = Bitcount, fontWeight = FontWeight.SemiBold, fontSize = px, lineHeight = line, letterSpacing = (-0.01f * timeSize).sp, color = palette.ink),
-                maxLines = 1,
-                modifier = Modifier.clearAndSetSemantics { contentDescription = "Elapsed $text" },
-            )
-        }
+            modifier = Modifier
+                .offset(14.dp, (if (compact) 24f - 6f * timeSize / 56f else 13f).dp)
+                .graphicsLayer { alpha = elapsedAlpha }
+                .clearAndSetSemantics { contentDescription = "Elapsed $elapsed" },
+        )
         Box(
             Modifier
                 .offset(y = (78f - drop).dp)
