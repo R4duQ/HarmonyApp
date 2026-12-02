@@ -104,6 +104,12 @@ class ConnectReceiver(
      * Served outside the lock and apart from the playback session, like [media].
      */
     private val transfers: com.harmony.core.remote.transfer.TransferOutbox? = null,
+    /**
+     * The phone link ([PhoneLinkPaths]): a phone that plays itself shows here
+     * and takes presses from here; null: not offered (404). Apart from the
+     * playback session and outside the lock: the commands request is held.
+     */
+    private val links: PhoneLinks? = null,
 ) {
     private val lock = Any()
     private val sessions = PhoneSessions(suspectAfterMs, lostAfterMs, log) { link ->
@@ -127,6 +133,7 @@ class ConnectReceiver(
                 if (request.path.startsWith(Connect.PATH_MEDIA)) return media(request, token ?: request.query[Connect.MEDIA_TOKEN])
                 if (request.path.startsWith(com.harmony.core.remote.transfer.TransferPaths.PREFIX)) return transfer(request, token)
                 val phone = pairing.phoneFor(token) ?: return HttpResponse.text(403, "not paired")
+                if (request.path.startsWith(LINK_PREFIX)) return link(request, token!!)
                 val phoneSession = request.header(Connect.SESSION_HEADER)?.trim()?.take(MAX_SESSION_ID)?.takeIf { it.isNotEmpty() }
                 if (request.path == Connect.PATH_QUEUE_COMMANDS || request.path == Connect.PATH_QUEUE_SINCE) {
                     return queue(request, token!!, phoneSession)
@@ -222,6 +229,29 @@ class ConnectReceiver(
         }
     }
 
+    /** The phone link: what a phone playing by itself plays, and the presses here for it. */
+    private fun link(request: HttpRequest, token: String): HttpResponse {
+        val l = links ?: return HttpResponse.text(404, "no such thing")
+        return when (request.path) {
+            PhoneLinkPaths.PATH_STATE -> {
+                if (request.method != "POST") return HttpResponse.text(405, "post it")
+                val np = PhoneNowPlaying.fromJson(request.text) ?: return HttpResponse.text(400, "bad state")
+                l.state(token, np)
+                HttpResponse.empty()
+            }
+            PhoneLinkPaths.PATH_COMMANDS -> {
+                val after = request.query["after"]?.toLongOrNull() ?: -1
+                val wait = request.query["wait"]?.toLongOrNull() ?: 0
+                HttpResponse.json(l.commands(token, after, wait).toJson())
+            }
+            PhoneLinkPaths.PATH_END -> {
+                l.end(token)
+                HttpResponse.empty()
+            }
+            else -> HttpResponse.text(404, "no such thing")
+        }
+    }
+
     /** "Send to phone": only the paired phone an offer is for sees it (the token comes in the header only). */
     private fun transfer(request: HttpRequest, token: String?): HttpResponse {
         pairing.phoneFor(token) ?: return HttpResponse.text(403, "not paired")
@@ -251,9 +281,12 @@ class ConnectReceiver(
     }
 
     /** About once a second: a phone silent for too long is let go. */
-    fun tick() = synchronized(lock) {
-        val lost = sessions.tick(clock())
-        if (lost != null) renderer.disconnect(lost)
+    fun tick() {
+        synchronized(lock) {
+            val lost = sessions.tick(clock())
+            if (lost != null) renderer.disconnect(lost)
+        }
+        links?.tick()
     }
 
     /** Stop pressed on the computer: the session ends, and the phone is told when it next asks. */
@@ -263,15 +296,19 @@ class ConnectReceiver(
     }
 
     /** The phone of [token] was forgotten: its session ends here too. */
-    fun forgotten(token: String) = synchronized(lock) {
-        val phone = sessions.endFor(token, LinkEnd.FORGOTTEN, clock()) ?: return@synchronized
-        renderer.disconnect(phone)
+    fun forgotten(token: String) {
+        links?.forgotten(token)
+        synchronized(lock) {
+            val phone = sessions.endFor(token, LinkEnd.FORGOTTEN, clock()) ?: return@synchronized
+            renderer.disconnect(phone)
+        }
     }
 
     private fun ended(reason: LinkEnd) = HttpResponse.text(Connect.SESSION_ENDED, reason.name.lowercase())
 
     private companion object {
         const val MAX_SESSION_ID = 64
+        const val LINK_PREFIX = "/link/"
         const val MAX_MEDIA_ID = 128
     }
 }

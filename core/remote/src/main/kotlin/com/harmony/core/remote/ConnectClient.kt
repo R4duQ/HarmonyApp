@@ -78,6 +78,21 @@ class ConnectClient(
         return com.harmony.core.remote.queue.QueueJson.delta(JSONObject(text))
     }
 
+    /** The phone link: what this phone plays now. Throws on a computer without the link (404). */
+    fun linkState(nowPlaying: PhoneNowPlaying) {
+        call("POST", PhoneLinkPaths.PATH_STATE, nowPlaying.toJson())
+    }
+
+    /** The phone link: the presses on the computer after [after], waiting up to [waitMs] for one. */
+    fun linkCommands(after: Long, waitMs: Long): LinkCommands =
+        LinkCommands.fromJson(call("GET", PhoneLinkPaths.PATH_COMMANDS + "?after=" + after + "&wait=" + waitMs, null, readTimeoutMs = timeoutMs + waitMs.toInt()))
+            ?: throw IOException("unreadable commands")
+
+    /** The phone link ends: the computer stops showing this phone. */
+    fun linkEnd() {
+        runCatching { call("POST", PhoneLinkPaths.PATH_END, "{}") }
+    }
+
     /**
      * One request over a plain socket. Not HttpURLConnection: on Android that
      * refuses unencrypted HTTP unless the whole app allows it, and this only
