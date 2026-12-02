@@ -46,6 +46,7 @@ class HarmonyApplication : Application(), Configuration.Provider, coil.ImageLoad
     @Inject lateinit var settingsApplier: SettingsApplier
     @Inject lateinit var connectShuffleBridge: ConnectShuffleBridge
     @Inject lateinit var connectQueueBridge: ConnectQueueBridge
+    @Inject lateinit var phoneLink: com.harmony.playback.service.connect.PhoneLink
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -75,5 +76,7 @@ class HarmonyApplication : Application(), Configuration.Provider, coil.ImageLoad
         settingsApplier.start(appScope)
         connectShuffleBridge.start(appScope)
         connectQueueBridge.start(appScope)
+        // The phone link: a paired computer shows what plays here, and steers it.
+        phoneLink.start(appScope)
     }
 }

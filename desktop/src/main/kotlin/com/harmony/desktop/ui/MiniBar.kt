@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.VolumeDown
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -93,15 +94,16 @@ private val BarTrack = Color(0xFF3A3C46)
  */
 @Composable
 fun PlayerBar(app: DesktopApp, loader: ImageLoader, onOpenNowPlaying: () -> Unit) {
-    val np by app.player.nowPlaying.collectAsState()
+    // The deck: this computer's music, or a linked phone's while it plays in its headphones.
+    val np by app.deck.nowPlaying.collectAsState()
     val engine by app.player.engineState.collectAsState()
-    val shuffle by app.player.shuffle.collectAsState()
-    val repeat by app.player.repeat.collectAsState()
+    val shuffle by app.deck.shuffle.collectAsState()
+    val repeat by app.deck.repeat.collectAsState()
     val settings by app.settingsFlow.collectAsState()
     val reconnecting = app.connect.link.collectAsState().value is com.harmony.core.remote.PhoneLink.Reconnecting
     val muted by app.muted.collectAsState()
-    val playing = engine.status == EngineStatus.PLAYING || engine.status == EngineStatus.LOADING
-    val position = rememberPosition(playing) { app.player.positionMs() }
+    val playing by app.deck.playing.collectAsState()
+    val position = rememberPosition(playing) { app.deck.positionMs() }
     val song = np
     var queueOpen by remember { mutableStateOf(false) }
 
@@ -130,9 +132,17 @@ fun PlayerBar(app: DesktopApp, loader: ImageLoader, onOpenNowPlaying: () -> Unit
                             s?.title ?: "Nothing playing", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = BarInk,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
-                        val error = engine.error.takeIf { engine.status == EngineStatus.ERROR }
+                        val error = engine.error.takeIf { engine.status == EngineStatus.ERROR && s?.onPhone != true }
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 3.dp)) {
-                            if (error == null && s?.fromPhone != null) {
+                            if (error == null && s?.onPhone == true) {
+                                // Playing on the phone itself: shown and steered from here.
+                                Icon(Icons.Rounded.Smartphone, contentDescription = null, tint = Accent.PurpleLight, modifier = Modifier.size(13.dp))
+                                Text(
+                                    "On ${s.fromPhone}",
+                                    fontSize = 12.sp, color = Accent.PurpleLight, maxLines = 1,
+                                    modifier = Modifier.padding(start = 4.dp, end = 6.dp).testTag("bar_on_phone"),
+                                )
+                            } else if (error == null && s?.fromPhone != null) {
                                 Icon(Icons.Rounded.Cast, contentDescription = null, tint = Accent.PurpleLight, modifier = Modifier.size(13.dp))
                                 Text(
                                     if (reconnecting) "${s.fromPhone} · Reconnecting…" else s.fromPhone,
@@ -166,24 +176,24 @@ fun PlayerBar(app: DesktopApp, loader: ImageLoader, onOpenNowPlaying: () -> Unit
                 horizontalArrangement = Arrangement.spacedBy(18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BarIcon(Icons.Rounded.Shuffle, "Shuffle", app.player::toggleShuffle, tint = if (shuffle) Accent.PurpleLight else BarMuted)
-                BarIcon(Icons.Rounded.SkipPrevious, "Previous", app.player::previous, size = 26.dp)
+                BarIcon(Icons.Rounded.Shuffle, "Shuffle", app.deck::toggleShuffle, tint = if (shuffle) Accent.PurpleLight else BarMuted)
+                BarIcon(Icons.Rounded.SkipPrevious, "Previous", app.deck::previous, size = 26.dp)
                 Box(
                     Modifier
                         .size(44.dp)
                         .clip(CircleShape)
                         .border(2.dp, BarInk, CircleShape)
                         .pointerHoverIcon(PointerIcon.Hand)
-                        .clickable(role = Role.Button, onClick = app.player::togglePlay)
+                        .clickable(role = Role.Button, onClick = app.deck::togglePlay)
                         .semantics { contentDescription = if (playing) "Pause" else "Play" }
                         .testTag("bar_play"),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = null, tint = BarInk, modifier = Modifier.size(26.dp))
                 }
-                BarIcon(Icons.Rounded.SkipNext, "Next", app.player::next, size = 26.dp)
+                BarIcon(Icons.Rounded.SkipNext, "Next", app.deck::next, size = 26.dp)
                 BarIcon(
-                    if (repeat == Repeat.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat", app.player::cycleRepeat,
+                    if (repeat == Repeat.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat", app.deck::cycleRepeat,
                     tint = if (repeat != Repeat.OFF) Accent.PurpleLight else BarMuted,
                 )
             }
@@ -203,7 +213,7 @@ fun PlayerBar(app: DesktopApp, loader: ImageLoader, onOpenNowPlaying: () -> Unit
                 }
                 Box {
                     BarIcon(Icons.Rounded.QueueMusic, "What's next", { queueOpen = true }, enabled = song != null)
-                    if (song != null) UpNextMenu(song, loader, queueOpen, { queueOpen = false }, onPlay = app.player::playQueueItem)
+                    if (song != null) UpNextMenu(song, loader, queueOpen, { queueOpen = false }, onPlay = app.deck::playQueueItem)
                 }
                 BarIcon(
                     if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeDown, if (muted) "Unmute" else "Mute", app::toggleMute,
@@ -213,7 +223,7 @@ fun PlayerBar(app: DesktopApp, loader: ImageLoader, onOpenNowPlaying: () -> Unit
                 Icon(Icons.Rounded.VolumeUp, contentDescription = null, tint = BarMuted, modifier = Modifier.size(18.dp))
             }
         }
-        BarProgress(position, song?.durationMs ?: 0, app.player::seek)
+        BarProgress(position, song?.durationMs ?: 0, app.deck::seek)
     }
 }
 

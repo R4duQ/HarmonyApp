@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -74,6 +75,8 @@ enum class Section(val label: String, val icon: ImageVector) {
     NOW_PLAYING("Now Playing", Icons.Rounded.LibraryMusic),
     EQUALIZER("Equalizer", Icons.Rounded.Tune),
     CONNECT("Connect", Icons.Rounded.Cast),
+    /** The linked phone's library (shown once a phone has shared it). */
+    PHONE("Phone", Icons.Rounded.Smartphone),
 }
 
 /** Where the main area is: a section, or an album / artist opened from one. */
@@ -82,6 +85,8 @@ sealed interface Place {
     data class AlbumPage(val album: String, val artist: String) : Place
     data class ArtistPage(val artist: String) : Place
     data class Search(val query: String) : Place
+    data class PhoneAlbum(val albumId: Long) : Place
+    data class PhoneArtist(val artist: String) : Place
 }
 
 /**
@@ -94,6 +99,7 @@ fun HarmonyDesktopApp(app: DesktopApp) {
     var place by remember { mutableStateOf<Place>(Place.Top(Section.HOME)) }
     val phone by app.player.phone.collectAsState()
     val link by app.connect.link.collectAsState()
+    val phoneLibrary by app.remote.library.collectAsState()
 
     HarmonyTheme(dark = settings.darkTheme) {
         val c = LocalHarmonyColors.current
@@ -102,6 +108,7 @@ fun HarmonyDesktopApp(app: DesktopApp) {
                 Sidebar(
                     current = (place as? Place.Top)?.section,
                     phone = phone,
+                    phoneLibrary = phoneLibrary?.let { it.phoneName to it.linked },
                     reconnecting = link is com.harmony.core.remote.PhoneLink.Reconnecting,
                     dark = settings.darkTheme,
                     onSelect = { place = Place.Top(it) },
@@ -122,7 +129,10 @@ fun HarmonyDesktopApp(app: DesktopApp) {
                                 Section.NOW_PLAYING -> NowPlayingPage(app, loader, onOpenEqualizer = { place = Place.Top(Section.EQUALIZER) }, onOpenConnect = { place = Place.Top(Section.CONNECT) })
                                 Section.EQUALIZER -> EqualizerPage(app)
                                 Section.CONNECT -> ConnectPage(app)
+                                Section.PHONE -> PhoneLibraryPage(app, loader, onOpenAlbum = { place = Place.PhoneAlbum(it) }, onOpenArtist = { place = Place.PhoneArtist(it) })
                             }
+                            is Place.PhoneAlbum -> PhoneAlbumPage(app, loader, p.albumId, onBack = { place = Place.Top(Section.PHONE) })
+                            is Place.PhoneArtist -> PhoneArtistPage(app, loader, p.artist, onBack = { place = Place.Top(Section.PHONE) })
                             is Place.AlbumPage -> AlbumPage(app, loader, p.album, p.artist, onBack = { place = Place.Top(Section.ALBUMS) })
                             is Place.ArtistPage -> SongsPage(app, loader, filterArtist = p.artist, onOpenAlbum = { a, ar -> place = Place.AlbumPage(a, ar) }, onBack = { place = Place.Top(Section.ARTISTS) })
                             is Place.Search -> SongsPage(app, loader, filterArtist = null, onOpenAlbum = { a, ar -> place = Place.AlbumPage(a, ar) }, onBack = { place = Place.Top(Section.HOME) }, initialQuery = p.query)
@@ -136,7 +146,16 @@ fun HarmonyDesktopApp(app: DesktopApp) {
 }
 
 @Composable
-private fun Sidebar(current: Section?, phone: String?, reconnecting: Boolean, dark: Boolean, onSelect: (Section) -> Unit, onToggleTheme: () -> Unit) {
+private fun Sidebar(
+    current: Section?,
+    phone: String?,
+    /** The phone whose library is here, and whether it is linked now; null: none shared yet. */
+    phoneLibrary: Pair<String, Boolean>?,
+    reconnecting: Boolean,
+    dark: Boolean,
+    onSelect: (Section) -> Unit,
+    onToggleTheme: () -> Unit,
+) {
     val c = LocalHarmonyColors.current
     Column(
         Modifier
@@ -154,6 +173,10 @@ private fun Sidebar(current: Section?, phone: String?, reconnecting: Boolean, da
         NavItem(Section.HOME, Section.HOME == current, onSelect)
         SectionLabel("Music")
         listOf(Section.SONGS, Section.ALBUMS, Section.ARTISTS, Section.FAVORITES).forEach { NavItem(it, it == current, onSelect) }
+        if (phoneLibrary != null) {
+            SectionLabel("Phone")
+            NavItem(Section.PHONE, Section.PHONE == current, onSelect, badge = if (phoneLibrary.second) Color(0xFF3CDB5A) else null, label = phoneLibrary.first)
+        }
         SectionLabel("Player")
         listOf(Section.NOW_PLAYING, Section.EQUALIZER).forEach { NavItem(it, it == current, onSelect) }
         // Green while the phone answers, amber while it is being waited for.
@@ -183,7 +206,7 @@ private fun SectionLabel(text: String) {
 }
 
 @Composable
-private fun NavItem(section: Section, selected: Boolean, onSelect: (Section) -> Unit, badge: Color? = null) {
+private fun NavItem(section: Section, selected: Boolean, onSelect: (Section) -> Unit, badge: Color? = null, label: String = section.label) {
     val c = LocalHarmonyColors.current
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
@@ -216,9 +239,11 @@ private fun NavItem(section: Section, selected: Boolean, onSelect: (Section) -> 
     ) {
         Icon(section.icon, contentDescription = null, tint = if (selected) accent else c.ink.copy(alpha = if (hovered) 0.9f else 0.6f), modifier = Modifier.size(19.dp))
         Text(
-            section.label,
+            label,
             fontSize = 14.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             color = if (selected) c.ink else c.ink.copy(alpha = if (hovered) 0.95f else 0.75f),
             modifier = Modifier.padding(start = 13.dp).weight(1f),
         )

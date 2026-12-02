@@ -38,6 +38,10 @@ abstract class PlaybackBindsModule {
 
     @Binds
     @Singleton
+    abstract fun bindPhoneLink(impl: com.harmony.playback.service.connect.PhoneLink): com.harmony.domain.playback.PhoneLinkController
+
+    @Binds
+    @Singleton
     abstract fun bindConnectController(impl: ConnectSession): ConnectController
 
     @Binds

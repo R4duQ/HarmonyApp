@@ -61,6 +61,17 @@ say "Windows protected your PC": choose **More info**, then **Run anyway**.
   phone is connected and the phone's song is set aside, paused; play on the phone brings it
   back.
   If Windows asks whether Harmony may use the network, allow it on private networks.
+- **Your phone, while it plays in your headphones** (phone at build 184 or newer). When the
+  phone plays near this computer, it links by itself (switch it off on the phone in **Play on
+  → Show on your computer**):
+  - the player bar and Now Playing show what the phone plays, live ("On Pixel 8"), and their
+    buttons steer it: play, pause, previous, next, seek, shuffle, repeat. Music started on the
+    computer takes the screen back; the phone keeps playing.
+  - **Phone** in the sidebar lists the phone's library: songs, albums and artists, with search.
+    A click plays on the phone, with the list it's in as its queue; **Play next** and **Add to
+    queue** go into the phone's queue.
+  - With **Connect → Shared queue** on, the phone's queue shows in the Queue panel and can be
+    changed from there.
 - **The same icon as on the phone.** The window, the taskbar, the Start menu and the installer
   show Harmony's mark from the phone app, the slanted H on amber, and so does the sidebar.
 

@@ -51,7 +51,7 @@ class UiShots {
         )
     }
 
-    private fun app(eq: EqConfig = EqConfig(), dark: Boolean = true, library: List<LocalTrack> = tracks()): DesktopApp {
+    private fun app(eq: EqConfig = EqConfig(), dark: Boolean = true, library: List<LocalTrack> = tracks(), remote: com.harmony.desktop.connect.PhoneRemote = com.harmony.desktop.connect.PhoneRemote()): DesktopApp {
         val tmp = createTempDir("harmony-ui")
         LibraryCache(File(tmp, "library.json")).save(library)
         val store = SettingsStore(File(tmp, "settings.json"))
@@ -71,7 +71,7 @@ class UiShots {
         val connect = ConnectHost(store.current.pcId, { store.current.pcName }, player, store.current.phones, {}, httpPort = 0, discoveryPort = udp)
         connect.start()
         return DesktopApp(store, engine, player, connect, LibraryCache(File(tmp, "library.json")), LibraryScanner { null }, CoverCache(File(tmp, "covers")), plays,
-            outputs = { listOf("Speakers (Realtek(R) Audio)", "Headphones (WH-1000XM4)", "LG ULTRAGEAR (NVIDIA High Definition Audio)") })
+            outputs = { listOf("Speakers (Realtek(R) Audio)", "Headphones (WH-1000XM4)", "LG ULTRAGEAR (NVIDIA High Definition Audio)") }, remote = remote)
     }
 
     private fun shot(name: String, app: DesktopApp, nav: String? = null, click: String? = null, before: () -> Unit = {}) = runDesktopComposeUiTest(width, height) {
@@ -140,6 +140,56 @@ class UiShots {
     @Test fun albums() = shot("albums", app(), nav = "nav_albums")
 
     @Test fun nowPlayingFromPhone() = fromPhone("now-playing-phone")
+
+    /** The phone's library on the computer: its songs, and its albums. */
+    private fun phoneLibrary(name: String, tab: String?, dark: Boolean = true) {
+        val songs = List(60) { i ->
+            com.harmony.core.remote.LibrarySong(
+                i.toLong(), titles[i % titles.size], artists[i % artists.size], albums[i % albums.size], null, (i % albums.size).toLong(),
+                180_000L + i * 1_000, i % 12 + 1, 1, 2016 + i % 8, false, if (i % 3 == 0) "FLAC 24/96" else if (i % 3 == 1) "FLAC 16/44.1" else "MP3 320",
+            )
+        }
+        val lib = com.harmony.core.remote.PhoneLibrary("v1", songs)
+        val remote = com.harmony.desktop.connect.PhoneRemote(fetchLibrary = { lib })
+        val a = app(dark = dark, remote = remote)
+        shot(name, a, nav = "nav_phone", click = tab) {
+            remote.changed(
+                com.harmony.core.remote.LinkedPhone(
+                    "t1",
+                    com.harmony.core.remote.PhoneNowPlaying(
+                        "Pixel 8 Pro", RemoteTrack("2", titles[2], artists[2], albums[2], 182_000, "", null, key = "dev:phone:2"),
+                        positionMs = 61_000, durationMs = 182_000, playing = true,
+                        library = com.harmony.core.remote.LibraryOffer("v1", "http://127.0.0.1:9/library", "http://127.0.0.1:9/libart/{id}"),
+                    ),
+                    receivedAt = System.nanoTime() / 1_000_000,
+                ),
+            )
+            val end = System.currentTimeMillis() + 5_000
+            while (remote.library.value == null && System.currentTimeMillis() < end) Thread.sleep(10)
+        }
+    }
+
+    @Test fun phoneSongs() = phoneLibrary("phone-library", null)
+
+    @Test fun phoneAlbumsLight() = phoneLibrary("phone-library-albums-light", "phone_tab_albums", dark = false)
+
+    /** The phone link: the phone plays in its headphones, shown and steered from here. */
+    @Test fun phoneLinked() {
+        val a = app()
+        shot("now-playing-linked", a, nav = "nav_now_playing") {
+            a.remote.changed(
+                com.harmony.core.remote.LinkedPhone(
+                    "t1",
+                    com.harmony.core.remote.PhoneNowPlaying(
+                        "Pixel 8 Pro",
+                        RemoteTrack("1", "Instant Crush", "Daft Punk", "Random Access Memories", 337_000, "", null, key = "dev:phone:1"),
+                        positionMs = 120_000, durationMs = 337_000, playing = true, shuffle = true,
+                    ),
+                    receivedAt = System.nanoTime() / 1_000_000,
+                ),
+            )
+        }
+    }
 
     @Test fun phoneQueue() = fromPhone("now-playing-phone-queue", click = "np_queue")
 

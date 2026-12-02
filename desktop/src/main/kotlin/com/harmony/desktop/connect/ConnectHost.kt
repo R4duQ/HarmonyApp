@@ -59,6 +59,8 @@ class ConnectHost(
     private val media: ((String) -> com.harmony.core.remote.ServedMedia)? = null,
     /** "Send to phone": this computer's offers to paired phones; null: none. */
     private val transfers: com.harmony.core.remote.transfer.TransferOutbox? = null,
+    /** The phone link: phones that play themselves show here and take presses from here; null: not offered. */
+    private val links: com.harmony.core.remote.PhoneLinks? = null,
 ) : AutoCloseable {
     private val _state = MutableStateFlow(ConnectState())
     val state: StateFlow<ConnectState> = _state.asStateFlow()
@@ -92,6 +94,7 @@ class ConnectHost(
             queue = queue,
             media = media,
             transfers = transfers,
+            links = links,
         )
         this.receiver = receiver
         // The usual port, or any free one if something else has it; discovery tells phones which.

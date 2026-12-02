@@ -130,9 +130,14 @@ class QueueFollowerLinkTest {
         fun settle() {
             val end = System.currentTimeMillis() + 20_000
             while (System.currentTimeMillis() < end) {
+                // What the phone's player had taken in when it last looked: the replica can
+                // catch up after the look, and a "play" doesn't change the order, so the
+                // order alone can't tell that the phone hasn't played it yet.
+                val seen = link.replica.revision
                 look()
-                if (link.replica.outbox.isEmpty() && link.replica.revision == service.revision &&
-                    service.state.entries.map { it.media.localId } == phone.songs) return
+                if (link.replica.outbox.isEmpty() && seen == service.revision && link.replica.revision == service.revision &&
+                    service.state.entries.map { it.media.localId } == phone.songs &&
+                    service.state.current?.media?.localId == phone.songs.getOrNull(phone.current)) return
                 Thread.sleep(50)
             }
         }

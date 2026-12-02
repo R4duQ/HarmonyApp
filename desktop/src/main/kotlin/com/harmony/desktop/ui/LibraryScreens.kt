@@ -124,7 +124,7 @@ fun ActionButton(text: String, icon: ImageVector, onClick: () -> Unit, primary: 
 }
 
 @Composable
-private fun SearchBox(query: String, onChange: (String) -> Unit) {
+internal fun SearchBox(query: String, onChange: (String) -> Unit) {
     val c = LocalHarmonyColors.current
     var focused by remember { mutableStateOf(false) }
     Row(

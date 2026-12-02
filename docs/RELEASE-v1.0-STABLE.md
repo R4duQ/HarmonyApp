@@ -1,8 +1,21 @@
 # Harmony 1.0
 
-First stable version. Android versionName **1.0**, versionCode **183**: higher than
-every earlier build, including the earlier 1.0 builds (100 to 182), so it installs as an
+First stable version. Android versionName **1.0**, versionCode **184**: higher than
+every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
+
+## Build 184 — Your phone, on your computer
+
+Needs the new Harmony for Windows (release `desktop-v1.0`), on the same Wi-Fi and paired.
+
+- **See and steer the phone from the computer.** While the phone plays (in your headphones,
+  or on its speaker) near a paired computer, the computer shows what it plays, live, and its
+  buttons play, pause, skip, seek, shuffle and repeat it. It links by itself; switch it off in
+  **Play on → Show on your computer**.
+- **Your phone's library on the computer.** Its songs, albums and artists, with search: a
+  click plays on the phone, and Play next and Add to queue go into the phone's queue.
+- **One queue for both.** With Shared queue on, on the computer, the phone's queue shows there
+  and can be changed from there.
 
 ## Build 183 — A steady elapsed time
 

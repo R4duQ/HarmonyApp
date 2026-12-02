@@ -43,8 +43,13 @@ class DesktopApp(
     val media: com.harmony.desktop.connect.PcMedia? = null,
     /** "Send to phone": the files offered to paired phones; null in tests. */
     val transfers: com.harmony.core.remote.transfer.TransferOutbox? = null,
+    /** A phone that plays itself, linked here: what it plays and its buttons. */
+    val remote: com.harmony.desktop.connect.PhoneRemote = com.harmony.desktop.connect.PhoneRemote(),
 ) : AutoCloseable {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** What the player bar and Now Playing show: this computer's music, or the linked phone's. */
+    val deck = com.harmony.desktop.player.Deck(player, remote, scope)
 
     private val _tracks = MutableStateFlow(libraryCache.load())
     val tracks: StateFlow<List<LocalTrack>> = _tracks.asStateFlow()
@@ -245,6 +250,13 @@ class DesktopApp(
             )
             // The shared queue lives as long as the app; it is offered to phones only while switched on.
             val sharedQueue = com.harmony.core.remote.queue.QueueService(onChange = { state, _ -> player.sharedQueue(state) })
+            // The phone link: a phone that plays itself shows here, live, and takes this computer's presses.
+            val remote = com.harmony.desktop.connect.PhoneRemote()
+            val links = com.harmony.core.remote.PhoneLinks(
+                log = { java.util.logging.Logger.getLogger("com.harmony.connect").info(it) },
+                onChange = remote::changed,
+            )
+            remote.links = links
             val connect = ConnectHost(
                 pcId = settings.current.pcId,
                 pcName = { settings.current.pcName },
@@ -255,6 +267,7 @@ class DesktopApp(
                 // Offered with the shared queue: phones only ask for songs it has given them.
                 media = { id -> if (settings.current.sharedQueue) media(id) else com.harmony.core.remote.ServedMedia.Missing },
                 transfers = transfers,
+                links = links,
             )
             // Edits made in the queue panel: the computer is the coordinator, so they go straight in.
             player.onSharedEdit = { op ->
@@ -264,7 +277,7 @@ class DesktopApp(
                     )
                 }
             }
-            val app = DesktopApp(settings, engine, player, connect, LibraryCache(AppDirs.library), LibraryScanner(), CoverCache(AppDirs.covers), cache = cache, media = media, transfers = transfers)
+            val app = DesktopApp(settings, engine, player, connect, LibraryCache(AppDirs.library), LibraryScanner(), CoverCache(AppDirs.covers), cache = cache, media = media, transfers = transfers, remote = remote)
             library = { app.tracks.value }
             connect.start()
             app.rescan()

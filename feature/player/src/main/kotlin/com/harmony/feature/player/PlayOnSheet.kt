@@ -10,6 +10,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -89,6 +90,8 @@ internal class PlayOnActions(
     /** The computer's songs kept on this phone (stage 10). */
     val setCacheLimit: (Long) -> Unit = {},
     val emptyCache: () -> Unit = {},
+    /** The phone link: a paired computer shows what plays here and steers it. */
+    val setLinkEnabled: (Boolean) -> Unit = {},
 )
 
 internal object PlayOnTags {
@@ -105,6 +108,7 @@ internal object PlayOnTags {
     const val LEAVE_IT = "play_on_leave_it"
     const val CACHE = "play_on_cache"
     const val CACHE_EMPTY = "play_on_cache_empty"
+    const val LINK = "play_on_link"
     fun cacheLimit(bytes: Long) = "play_on_cache_${bytes / (1024 * 1024)}"
     fun computer(id: String) = "play_on_pc_$id"
 }
@@ -123,6 +127,9 @@ internal fun PlayOnSheet(
     actions: PlayOnActions,
     /** Where the Connect log was last saved (null: not saved yet). */
     diagnostics: String? = null,
+    /** The phone link: switched on, and what it is doing. */
+    linkEnabled: Boolean = true,
+    link: com.harmony.domain.playback.PhoneLinkStatus = com.harmony.domain.playback.PhoneLinkStatus.Off,
 ) {
     LaunchedEffect(Unit) { actions.search() }
     val colors = MaterialTheme.colorScheme
@@ -239,6 +246,11 @@ internal fun PlayOnSheet(
             }
         }
 
+        // The phone link: playing here, a paired computer shows it and steers it.
+        if (connect.computers.any { it.paired }) {
+            LinkRow(linkEnabled, link, onEnabled = actions.setLinkEnabled)
+        }
+
         Text(
             "COMPUTERS",
             fontSize = 11.sp,
@@ -322,6 +334,45 @@ internal fun PlayOnSheet(
         if (diagnostics != null) {
             Text("Saved to $diagnostics. Share it from the Files app.", fontSize = 12.sp, color = colors.onSurfaceVariant)
         }
+    }
+}
+
+/**
+ * "Show on your computer": while this phone plays, a paired computer shows
+ * what it plays and can play, pause and skip it. On by default; the line
+ * under it says where it is shown, or that it's looking.
+ */
+@Composable
+private fun LinkRow(enabled: Boolean, link: com.harmony.domain.playback.PhoneLinkStatus, onEnabled: (Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val linked = link as? com.harmony.domain.playback.PhoneLinkStatus.Linked
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 14.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(role = Role.Switch) { onEnabled(!enabled) }
+            .padding(horizontal = 4.dp, vertical = 8.dp)
+            .testTag(PlayOnTags.LINK),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.Computer, contentDescription = null, tint = if (linked != null) colors.primary else colors.onSurfaceVariant)
+        }
+        Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
+            Text("Show on your computer", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
+            Text(
+                when {
+                    !enabled -> "Your computer can show what plays here and play, pause or skip it."
+                    linked != null -> "Shown on ${linked.computer}. It can play, pause, skip and change the queue."
+                    link == com.harmony.domain.playback.PhoneLinkStatus.Searching -> "Looking for your computer on this Wi-Fi…"
+                    else -> "When music plays here, your computer shows it."
+                },
+                fontSize = 13.sp,
+                color = colors.onSurfaceVariant,
+            )
+        }
+        androidx.compose.material3.Switch(checked = enabled, onCheckedChange = null)
     }
 }
 
