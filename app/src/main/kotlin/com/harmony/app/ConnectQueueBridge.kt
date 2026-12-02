@@ -34,8 +34,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Universal Queue, stage 3b: while the phone plays on a computer, its queue and
- * the queue the computer shares stay in step ([QueueLink], [QueueFollower]):
+ * Universal Queue, stage 3b: while the phone plays on a computer, or plays
+ * itself with a computer linked ([com.harmony.playback.service.connect.PhoneLink]),
+ * its queue and the queue the computer shares stay in step ([QueueLink], [QueueFollower]):
  *
  *  - the phone's queue is mirrored to the computer, which shows all of it, each
  *    entry as what it is on the phone (stage 5): its own id, the user's or Smart
@@ -55,12 +56,16 @@ class ConnectQueueBridge @Inject constructor(
     private val playback: PlaybackController,
     private val queueManager: SmartQueueManager,
     private val remoteMedia: RemoteMedia,
+    private val phoneLink: com.harmony.playback.service.connect.PhoneLink,
 ) {
     private data class Player(val queue: List<Song>, val index: Int, val playNext: Int, val entries: List<QueueEntryInfo>)
 
     fun start(scope: CoroutineScope) {
         scope.launch {
-            connect.queueClient.collectLatest { client -> if (client != null) mirror(client) }
+            // Playing on a computer (Connect), or playing here with a computer linked: the same sharing.
+            combine(connect.queueClient, phoneLink.queueClient) { playingThere, linked -> playingThere ?: linked }
+                .distinctUntilChanged()
+                .collectLatest { client -> if (client != null) mirror(client) }
         }
     }
 
@@ -120,7 +125,9 @@ class ConnectQueueBridge @Inject constructor(
          * the phone plays on now can give it (its address and this phone's token).
          */
         override suspend fun insert(at: Int, media: MediaRef, next: Boolean): Boolean {
-            val pc = connect.state.value.active?.id ?: return false
+            val pc = connect.state.value.active?.id
+                ?: (phoneLink.status.value as? com.harmony.domain.playback.PhoneLinkStatus.Linked)?.computerId
+                ?: return false
             if (media.home != pc || RemoteSongs.homeOf(media.contentKey) != pc) return false
             val token = client.token ?: return false
             remoteMedia.register(media.contentKey, com.harmony.core.remote.Connect.mediaUrl(client.host, client.port, media.localId, token))

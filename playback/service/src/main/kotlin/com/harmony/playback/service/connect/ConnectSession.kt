@@ -1348,7 +1348,15 @@ class ConnectSession @Inject constructor(
         }
     }
 
-    private fun phoneName(): String {
+    /** The phone's own player position, exact (main thread); null when nothing is attached. */
+    internal fun phonePositionMs(): Long? = exo?.currentPosition?.coerceAtLeast(0)
+
+    /** Shuffle pressed on a linked computer ([PhoneLink]): the app does what its own shuffle button does. */
+    internal fun requestShuffle() {
+        _shuffleRequests.tryEmit(Unit)
+    }
+
+    internal fun phoneName(): String {
         val model = Build.MODEL.orEmpty()
         val maker = Build.MANUFACTURER.orEmpty().replaceFirstChar { it.uppercase() }
         return when {

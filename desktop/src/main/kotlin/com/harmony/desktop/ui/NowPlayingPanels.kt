@@ -304,8 +304,8 @@ private fun SmallButton(label: String, onClick: () -> Unit) {
 @Composable
 fun QueuePanel(app: DesktopApp, loader: ImageLoader, song: NowPlaying, onClose: () -> Unit) {
     val c = LocalHarmonyColors.current
-    val shuffle by app.player.shuffle.collectAsState()
-    val repeat by app.player.repeat.collectAsState()
+    val shuffle by app.deck.shuffle.collectAsState()
+    val repeat by app.deck.repeat.collectAsState()
     Column(Modifier.fillMaxSize()) {
         PanelHeader(Icons.Rounded.QueueMusic, "Queue", onClose)
         PanelLabel("NOW PLAYING", Modifier.padding(top = 0.dp))
@@ -330,7 +330,7 @@ fun QueuePanel(app: DesktopApp, loader: ImageLoader, song: NowPlaying, onClose: 
                 PanelRow(
                     onClick = when {
                         entry != null -> { { app.player.sharedPlay(entry) } }
-                        else -> item.queueIndex?.let { qi -> { app.player.playQueueItem(qi) } }
+                        else -> item.queueIndex?.let { qi -> { app.deck.playQueueItem(qi) } }
                     },
                     trailing = {
                         if (entry != null) {

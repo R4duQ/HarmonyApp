@@ -504,6 +504,8 @@ fun NowPlayingScreen(
                 output = outputChoice,
                 actions = viewModel.playOnActions,
                 diagnostics = viewModel.diagnosticsSaved.collectAsStateWithLifecycle().value,
+                linkEnabled = viewModel.linkEnabled.collectAsStateWithLifecycle().value,
+                link = viewModel.linkStatus.collectAsStateWithLifecycle().value,
             )
         }
     }

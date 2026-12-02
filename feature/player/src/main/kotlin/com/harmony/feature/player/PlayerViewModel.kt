@@ -41,6 +41,7 @@ class PlayerViewModel @Inject constructor(
     private val favorites: FavoritesRepository,
     private val settings: SettingsRepository,
     private val connect: com.harmony.domain.playback.ConnectController,
+    private val phoneLink: com.harmony.domain.playback.PhoneLinkController,
 ) : ViewModel() {
 
     val playerState: StateFlow<PlayerState> = playback.playerState
@@ -57,6 +58,10 @@ class PlayerViewModel @Inject constructor(
 
     /** Harmony Connect: playing on a computer, the phone as the remote. */
     val connectState: StateFlow<com.harmony.domain.playback.ConnectState> = connect.state
+
+    /** The phone link (a paired computer showing and steering what plays here). */
+    val linkEnabled: StateFlow<Boolean> = phoneLink.enabled
+    val linkStatus: StateFlow<com.harmony.domain.playback.PhoneLinkStatus> = phoneLink.status
 
     internal val playOnActions = PlayOnActions(
         search = connect::search,
@@ -76,6 +81,7 @@ class PlayerViewModel @Inject constructor(
         dismissUnsure = connect::dismissUnsure,
         setCacheLimit = connect::setPhoneCacheLimit,
         emptyCache = connect::emptyPhoneCache,
+        setLinkEnabled = phoneLink::setEnabled,
     )
 
     private val _diagnosticsSaved = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)

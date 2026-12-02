@@ -71,6 +71,8 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -99,25 +101,29 @@ private fun EngineStatus.isPlaying() = this == EngineStatus.PLAYING || this == E
 @Composable
 fun NowPlayingPage(app: DesktopApp, loader: ImageLoader, onOpenEqualizer: () -> Unit = {}, onOpenConnect: () -> Unit = {}, initialPanel: NowPlayingPanel? = null) {
     val c = LocalHarmonyColors.current
-    val np by app.player.nowPlaying.collectAsState()
+    // The deck: this computer's music, or a linked phone's while it plays in its headphones.
+    val np by app.deck.nowPlaying.collectAsState()
     val engine by app.player.engineState.collectAsState()
-    val shuffle by app.player.shuffle.collectAsState()
-    val repeat by app.player.repeat.collectAsState()
+    val shuffle by app.deck.shuffle.collectAsState()
+    val repeat by app.deck.repeat.collectAsState()
     val settings by app.settingsFlow.collectAsState()
     val muted by app.muted.collectAsState()
-    val playing = engine.status.isPlaying()
-    val position = rememberPosition(playing) { app.player.positionMs() }
+    val playing by app.deck.playing.collectAsState()
+    val position = rememberPosition(playing) { app.deck.positionMs() }
     val song = np
     if (song == null) {
         EmptyState("Nothing is playing", "Pick something from your library, or open Harmony on your phone and play it here through Connect.")
         return
     }
-    val source = engine.source
+    // The waveform is of the file playing here; a phone playing itself has none to show.
+    val source = engine.source.takeIf { !song.onPhone }
     val bars by produceState(source?.let { com.harmony.desktop.engine.Waveforms.cached(it) }, source) {
         value = source?.let { com.harmony.desktop.engine.Waveforms.cached(it) ?: com.harmony.desktop.engine.Waveforms.of(it) }
     }
     val eq = settings.eq
     val local = song.fromPhone == null
+    // A phone playing itself: this computer's sound (volume, bass, mute, EQ) isn't what you hear, so it rests.
+    val here = Modifier.thenIf(song.onPhone) { alpha(0.35f).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial).changes.forEach { it.consume() } } } }
     var panel by remember { mutableStateOf(initialPanel) }
     fun toggle(p: NowPlayingPanel) { panel = if (panel == p) null else p }
     Box(Modifier.fillMaxSize().background(c.neu)) {
@@ -146,7 +152,7 @@ fun NowPlayingPage(app: DesktopApp, loader: ImageLoader, onOpenEqualizer: () -> 
             ) {
                 // Top: stop, where the music comes from, and the toggles.
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    NeuIconButton(Icons.Rounded.PowerSettingsNew, "Stop", app.player::stop, size = 50.dp)
+                    NeuIconButton(Icons.Rounded.PowerSettingsNew, "Stop", app.deck::stop, size = 50.dp)
                     DevicePill(app, song, open = panel == NowPlayingPanel.DEVICES, onClick = { toggle(NowPlayingPanel.DEVICES) }, modifier = Modifier.padding(start = 16.dp))
                     Spacer(Modifier.weight(1f))
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -156,8 +162,8 @@ fun NowPlayingPage(app: DesktopApp, loader: ImageLoader, onOpenEqualizer: () -> 
                             if (fav) "Remove from favourites" else "Add to favourites",
                             { app.toggleFavorite(song.key) }, size = 50.dp, active = fav, enabled = local,
                         )
-                        NeuIconButton(Icons.Rounded.Shuffle, "Shuffle", app.player::toggleShuffle, size = 50.dp, active = shuffle)
-                        NeuIconButton(if (repeat == Repeat.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat", app.player::cycleRepeat, size = 50.dp, active = repeat != Repeat.OFF)
+                        NeuIconButton(Icons.Rounded.Shuffle, "Shuffle", app.deck::toggleShuffle, size = 50.dp, active = shuffle)
+                        NeuIconButton(if (repeat == Repeat.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat", app.deck::cycleRepeat, size = 50.dp, active = repeat != Repeat.OFF)
                         NeuIconButton(
                             Icons.Rounded.QueueMusic, "Queue", { toggle(NowPlayingPanel.QUEUE) }, size = 50.dp,
                             active = panel == NowPlayingPanel.QUEUE, modifier = Modifier.testTag("np_queue"),
@@ -172,7 +178,7 @@ fun NowPlayingPage(app: DesktopApp, loader: ImageLoader, onOpenEqualizer: () -> 
                         onChange = { app.setVolume((it * 100).roundToInt() / 100f) },
                         icon = Icons.Rounded.MusicNote, label = "Volume",
                         readout = if (muted) "Muted" else percent(settings.volume),
-                        modifier = Modifier.testTag("knob_volume"), size = knob,
+                        modifier = here.testTag("knob_volume"), size = knob,
                     )
                     Column(Modifier.weight(1f).padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         AnimatedContent(
@@ -189,11 +195,11 @@ fun NowPlayingPage(app: DesktopApp, loader: ImageLoader, onOpenEqualizer: () -> 
                             }
                         }
                         if (song.quality != null) Pill(song.quality, Accent.Purple, Modifier.padding(top = 10.dp))
-                        WaveformBars(bars, position, song.durationMs, app.player::seek, Modifier.padding(top = 26.dp).widthIn(max = 460.dp).fillMaxWidth().height(80.dp))
+                        WaveformBars(bars, position, song.durationMs, app.deck::seek, Modifier.padding(top = 26.dp).widthIn(max = 460.dp).fillMaxWidth().height(80.dp))
                         Row(Modifier.padding(top = 26.dp), horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
-                            NeuTransport(Icons.Rounded.SkipPrevious, "Previous", app.player::previous, 62.dp)
-                            NeuPlay(playing, app.player::togglePlay)
-                            NeuTransport(Icons.Rounded.SkipNext, "Next", app.player::next, 62.dp)
+                            NeuTransport(Icons.Rounded.SkipPrevious, "Previous", app.deck::previous, 62.dp)
+                            NeuPlay(playing, app.deck::togglePlay)
+                            NeuTransport(Icons.Rounded.SkipNext, "Next", app.deck::next, 62.dp)
                         }
                     }
                     val bass = if (eq.enabled) (eq.bassDb / ToneDesign.MAX_DB).coerceIn(0f, 1f) else 0f
@@ -201,22 +207,22 @@ fun NowPlayingPage(app: DesktopApp, loader: ImageLoader, onOpenEqualizer: () -> 
                         value = bass,
                         onChange = { v -> app.setEq(eq.copy(enabled = true, bassDb = ((v * ToneDesign.MAX_DB) * 2).roundToInt() / 2f)) },
                         icon = Icons.Rounded.Headphones, label = "Bass", readout = percent(bass),
-                        modifier = Modifier.testTag("knob_bass"), size = knob,
+                        modifier = here.testTag("knob_bass"), size = knob,
                     )
                 }
 
                 // Bottom: mute, the progress groove, EQ.
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    NeuPill(if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp, if (muted) "MUTED" else "MUTE", app::toggleMute, active = muted, modifier = Modifier.testTag("mute"))
+                    NeuPill(if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp, if (muted) "MUTED" else "MUTE", app::toggleMute, active = muted, modifier = here.testTag("mute"))
                     Column(Modifier.weight(1f).padding(horizontal = 48.dp)) {
-                        NeuSlider(position, song.durationMs, app.player::seek, Modifier.fillMaxWidth().height(34.dp))
+                        NeuSlider(position, song.durationMs, app.deck::seek, Modifier.fillMaxWidth().height(34.dp))
                         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
                             PositionText(position, 13.sp, c.ink.copy(alpha = 0.8f))
                             Spacer(Modifier.weight(1f))
                             Text(formatTime(song.durationMs), fontSize = 13.sp, color = c.ink.copy(alpha = 0.8f))
                         }
                     }
-                    NeuPill(Icons.Rounded.Tune, "EQ", onOpenEqualizer, active = eq.enabled)
+                    NeuPill(Icons.Rounded.Tune, "EQ", onOpenEqualizer, active = eq.enabled, modifier = here)
                 }
             }
         }
@@ -260,12 +266,20 @@ private fun DevicePill(app: DesktopApp, song: com.harmony.desktop.player.NowPlay
         }
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(
-                song.fromPhone?.let { "FROM ${it.uppercase()}" } ?: "THIS PC",
+                when {
+                    song.onPhone -> "ON ${song.fromPhone.orEmpty().uppercase()}"
+                    song.fromPhone != null -> "FROM ${song.fromPhone.uppercase()}"
+                    else -> "THIS PC"
+                },
                 fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.4.sp, color = c.ink,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(
-                if (song.fromPhone != null) "Playing on this PC · $output" else output,
+                when {
+                    song.onPhone -> "Playing on the phone · steered from here"
+                    song.fromPhone != null -> "Playing on this PC · $output"
+                    else -> output
+                },
                 fontSize = 11.sp, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
@@ -363,3 +377,6 @@ fun EmptyState(title: String, text: String, action: (@Composable () -> Unit)? = 
         }
     }
 }
+
+/** [then] only when [condition]. */
+private inline fun Modifier.thenIf(condition: Boolean, then: Modifier.() -> Modifier): Modifier = if (condition) then() else this

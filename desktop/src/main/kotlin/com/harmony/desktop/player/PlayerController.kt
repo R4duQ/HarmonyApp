@@ -33,6 +33,8 @@ data class NowPlaying(
     /** The phone it's coming from; null when it's the computer's own music. */
     val fromPhone: String? = null,
     val upNext: List<UpNext> = emptyList(),
+    /** Playing on the phone itself (linked here), not on this computer. */
+    val onPhone: Boolean = false,
 )
 
 sealed interface Art {
@@ -163,6 +165,17 @@ class PlayerController(
      * what the user queued and what was recommended marked.
      */
     private var shared: com.harmony.core.remote.queue.QueueState? = null
+
+    /** Bumped on every change of the shared queue (the screens showing a linked phone's look again). */
+    private val _sharedChanges = MutableStateFlow(0)
+    val sharedChanges: StateFlow<Int> = _sharedChanges.asStateFlow()
+
+    /**
+     * The song of a phone that plays itself, linked here and shown ([Deck]),
+     * by its content key: the shared queue can be edited from here while it
+     * follows that phone. Null when no linked phone is shown.
+     */
+    @Volatile var linkedKey: String? = null
 
     /** The order songs play in when shuffling: positions in the queue. */
     private var order: List<Int> = emptyList()
@@ -517,8 +530,19 @@ class PlayerController(
     private fun sharedUpNext(t: RemoteTrack): List<UpNext>? {
         val q = shared ?: return null
         if (!q.isPlaying(t)) return null
-        val covers = remoteUpNext.associate { it.id to it.artUrl }
-        return q.upcoming.take(SHARED_UP_NEXT).map { e ->
+        return upNextOf(q, remoteUpNext.associate { it.id to it.artUrl })
+    }
+
+    /** "Up next" from the shared queue when it follows the linked phone's song [key]; else null. */
+    @Synchronized
+    fun sharedUpNextFor(key: String): List<UpNext>? {
+        val q = shared ?: return null
+        if (q.current?.media?.contentKey != key) return null
+        return upNextOf(q, emptyMap())
+    }
+
+    private fun upNextOf(q: com.harmony.core.remote.queue.QueueState, covers: Map<String, String?>): List<UpNext> =
+        q.upcoming.take(SHARED_UP_NEXT).map { e ->
             val label = when {
                 e.priority -> "Next up"
                 e.origin == com.harmony.core.remote.queue.Origin.MANUAL -> "Queued"
@@ -527,7 +551,6 @@ class PlayerController(
             }
             UpNext(e.media.title, e.media.artist, covers[e.media.localId]?.let { Art.Url(it) }, null, label, e.id)
         }
-    }
 
     /** Sends an edit of the shared queue (set by the app while the shared queue is on). */
     @Volatile var onSharedEdit: ((com.harmony.core.remote.queue.QueueOp) -> Unit)? = null
@@ -583,16 +606,24 @@ class PlayerController(
     /** Whether [sharedAdd] can go to a phone now: one plays here and the shared queue is in step with it. */
     fun canShareToPhone(): Boolean = synchronized(this) {
         val q = shared ?: return false
-        val t = remoteTrack ?: return false
-        _phone.value != null && q.isPlaying(t) && pcId != null
+        if (pcId == null) return false
+        val t = remoteTrack
+        (_phone.value != null && t != null && q.isPlaying(t)) || followsLinked(q)
+    }
+
+    /** The shared queue follows the linked phone shown here (it plays itself, in its headphones). */
+    private fun followsLinked(q: com.harmony.core.remote.queue.QueueState): Boolean {
+        val key = linkedKey ?: return false
+        return q.current?.media?.contentKey == key
     }
 
     @Synchronized
     private fun sharedEdit(make: (com.harmony.core.remote.queue.QueueState) -> com.harmony.core.remote.queue.QueueOp?) {
         val q = shared ?: return
-        // Only while the phone plays here and the shared queue is in step with it.
-        val t = remoteTrack ?: return
-        if (_phone.value == null || !q.isPlaying(t)) return
+        // Only while the shared queue is in step with a phone: one playing here, or one linked and shown.
+        val t = remoteTrack
+        val here = _phone.value != null && t != null && q.isPlaying(t)
+        if (!here && !followsLinked(q)) return
         val op = make(q) ?: return
         onSharedEdit?.invoke(op)
     }
@@ -611,6 +642,7 @@ class PlayerController(
     @Synchronized
     fun sharedQueue(state: com.harmony.core.remote.queue.QueueState?) {
         shared = state
+        _sharedChanges.value = _sharedChanges.value + 1
         if (_phone.value != null) remoteTrack?.let(::showRemote)
     }
 

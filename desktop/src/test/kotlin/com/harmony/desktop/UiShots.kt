@@ -141,6 +141,24 @@ class UiShots {
 
     @Test fun nowPlayingFromPhone() = fromPhone("now-playing-phone")
 
+    /** The phone link: the phone plays in its headphones, shown and steered from here. */
+    @Test fun phoneLinked() {
+        val a = app()
+        shot("now-playing-linked", a, nav = "nav_now_playing") {
+            a.remote.changed(
+                com.harmony.core.remote.LinkedPhone(
+                    "t1",
+                    com.harmony.core.remote.PhoneNowPlaying(
+                        "Pixel 8 Pro",
+                        RemoteTrack("1", "Instant Crush", "Daft Punk", "Random Access Memories", 337_000, "", null, key = "dev:phone:1"),
+                        positionMs = 120_000, durationMs = 337_000, playing = true, shuffle = true,
+                    ),
+                    receivedAt = System.nanoTime() / 1_000_000,
+                ),
+            )
+        }
+    }
+
     @Test fun phoneQueue() = fromPhone("now-playing-phone-queue", click = "np_queue")
 
     private fun fromPhone(name: String, click: String? = null) {
