@@ -162,4 +162,51 @@ class PhoneLinkDeskTest {
         player.sharedRemove("e9")
         assertEquals(listOf(QueueOp.Remove(listOf("e9"))), ops.toList())
     }
+
+    /** The phone's library on the computer: fetched when offered, again only when its version changes, played on the phone. */
+    @Test fun thePhonesLibraryShowsHereAndPlaysOnThePhone() {
+        val fetches = java.util.concurrent.atomic.AtomicInteger()
+        var lib = com.harmony.core.remote.PhoneLibrary("v1", List(500) { i ->
+            com.harmony.core.remote.LibrarySong(i.toLong(), "Song $i", "Artist ${i % 9}", "Album ${i % 30}", null, (i % 30).toLong(), 200_000, i % 12 + 1, 1, 2020, i % 2 == 0, "FLAC 16/44.1")
+        })
+        val files = com.harmony.core.remote.MiniHttpServer(0, "phone-files") { req ->
+            if (req.path == "/library" && req.query["t"] == "s") { fetches.incrementAndGet(); com.harmony.core.remote.HttpResponse.json(lib.toJson()) }
+            else com.harmony.core.remote.HttpResponse.text(404, "no")
+        }.start().also { closers += it }
+        fun offer(v: String) = com.harmony.core.remote.LibraryOffer(v, "http://127.0.0.1:${files.boundPort}/library?t=s", "http://127.0.0.1:${files.boundPort}/libart/{id}?t=s")
+        playing.set(playing.get().copy(library = offer("v1")))
+        val link = linkPhone()
+        waitFor("the library arrived") { remote.library.value?.library?.songs?.size == 500 }
+        val shown = remote.library.value!!
+        assertEquals("Pixel 8", shown.phoneName)
+        assertTrue(shown.linked)
+        assertEquals("http://127.0.0.1:${files.boundPort}/libart/4?t=s", shown.artUrl(shown.library.songs[4]))
+        assertEquals("no cover offered for a song without one", null, shown.artUrl(shown.library.songs[3]))
+
+        // Heartbeats with the same version: nothing fetched again.
+        repeat(3) { link.poke(); Thread.sleep(100) }
+        assertEquals(1, fetches.get())
+
+        // Played from here: the phone gets the songs and where to start.
+        val got = CopyOnWriteArrayList<com.harmony.core.remote.LinkCommand>()
+        Thread.sleep(150)
+        assertTrue(remote.playSongs(listOf(10, 11, 12), 1))
+        assertTrue(remote.playNext(listOf(40)))
+        waitFor("done on the phone") { done.containsAll(listOf(LinkAction.PLAY_SONGS, LinkAction.PLAY_NEXT)) }
+
+        // A song added on the phone: a new version, fetched once.
+        lib = lib.copy(version = "v2", songs = lib.songs + lib.songs[0].copy(id = 999, title = "New"))
+        playing.set(playing.get().copy(library = offer("v2")))
+        link.poke()
+        waitFor("the new library") { remote.library.value?.library?.version == "v2" }
+        assertEquals(2, fetches.get())
+        assertEquals(501, remote.library.value!!.library.songs.size)
+
+        // The phone goes: the library stays, marked as not linked, its covers gone.
+        link.close()
+        waitFor("let go") { remote.library.value?.linked == false }
+        assertEquals(501, remote.library.value!!.library.songs.size)
+        assertEquals(null, remote.library.value!!.offer)
+        assertFalse("nothing plays while it's away", remote.playSongs(listOf(1), 0))
+    }
 }

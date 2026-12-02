@@ -34,6 +34,15 @@ internal class PhoneFileServer(private val context: Context) {
 
     val port: Int get() = server?.boundPort ?: -1
 
+    /** The phone link: the library for a linked computer, as JSON (null: none offered). */
+    @Volatile var library: (() -> ByteArray?)? = null
+
+    /** The phone link: any song's cover by its id, for a linked computer's library pages (null: none). */
+    @Volatile var coverOf: ((Long) -> ByteArray?)? = null
+
+    /** An address of this server as seen from the computer at [host] (this phone's address there), with the secret. */
+    fun url(host: String, path: String): String = "http://$host:$port$path?t=$secret"
+
     fun start() {
         if (server != null) return
         server = MiniHttpServer(0, "connect-files", ::handle).start()
@@ -65,6 +74,10 @@ internal class PhoneFileServer(private val context: Context) {
 
     private fun handle(req: com.harmony.core.remote.HttpRequest): HttpResponse {
         if (req.query["t"] != secret) return HttpResponse.text(403, "no")
+        if (req.path == "/library") {
+            val bytes = library?.invoke() ?: return HttpResponse.text(404, "no")
+            return HttpResponse.bytes(200, bytes, "application/json; charset=utf-8")
+        }
         val parts = req.path.trim('/').split('/')
         if (parts.size != 2) return HttpResponse.text(404, "no")
         val id = parts[1]
@@ -75,6 +88,8 @@ internal class PhoneFileServer(private val context: Context) {
                 HttpResponse.ranged(source, req.header("Range"), contentType(uri), req.header("If-Range"), req.header("If-None-Match"))
             }
             "art" -> covers[id]?.let { HttpResponse.bytes(200, it, "image/jpeg") } ?: HttpResponse.text(404, "no")
+            "libart" -> id.toLongOrNull()?.let { songId -> runCatching { coverOf?.invoke(songId) }.getOrNull() }
+                ?.let { HttpResponse.bytes(200, it, "image/jpeg") } ?: HttpResponse.text(404, "no")
             else -> HttpResponse.text(404, "no")
         }
     }

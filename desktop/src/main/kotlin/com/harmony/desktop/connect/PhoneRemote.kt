@@ -16,7 +16,59 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 class PhoneRemote(
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** Fetches a phone's library from where it offers it (a plain HTTP GET; replaced in tests). */
+    private val fetchLibrary: (com.harmony.core.remote.LibraryOffer) -> com.harmony.core.remote.PhoneLibrary = { com.harmony.core.remote.LibraryFetch.get(it.url) },
+    private val log: (String) -> Unit = {},
 ) {
+    /**
+     * The phone's library as the Phone pages show it: kept when the phone
+     * goes away (shown, but nothing plays from it until it's back).
+     */
+    data class Library(
+        val phoneName: String,
+        val library: com.harmony.core.remote.PhoneLibrary,
+        /** Where its covers are (null: none, the phone is away). */
+        val offer: com.harmony.core.remote.LibraryOffer?,
+        val linked: Boolean,
+    ) {
+        fun artUrl(song: com.harmony.core.remote.LibrarySong): String? = if (song.hasArt) offer?.artUrl(song.id) else null
+    }
+
+    private val _library = MutableStateFlow<Library?>(null)
+    val library: StateFlow<Library?> = _library.asStateFlow()
+
+    private val _libraryLoading = MutableStateFlow(false)
+    val libraryLoading: StateFlow<Boolean> = _libraryLoading.asStateFlow()
+
+    private val fetcher = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "harmony-phone-library").apply { isDaemon = true } }
+    @Volatile private var fetching: String? = null
+
+    /** The phone's word about its library: fetch it again only when its version changed. */
+    private fun libraryWord(linked: LinkedPhone?) {
+        if (linked == null) {
+            _library.value = _library.value?.copy(linked = false, offer = null)
+            return
+        }
+        val offer = linked.nowPlaying.library ?: return
+        val have = _library.value
+        if (have != null && have.library.version == offer.version) {
+            if (have.offer != offer || !have.linked) _library.value = have.copy(offer = offer, linked = true, phoneName = linked.phoneName)
+            return
+        }
+        if (fetching == offer.version) return
+        fetching = offer.version
+        _libraryLoading.value = true
+        fetcher.execute {
+            runCatching { fetchLibrary(offer) }
+                .onSuccess { lib ->
+                    log("phone library: ${lib.songs.size} songs, version ${lib.version}")
+                    _library.value = Library(linked.phoneName, lib, offer, linked = true)
+                }
+                .onFailure { log("phone library: couldn't fetch (${it.message})") }
+            fetching = null
+            _libraryLoading.value = false
+        }
+    }
     /** Set by the app: where the presses go (the link's routes on this computer). */
     @Volatile var links: PhoneLinks? = null
 
@@ -35,6 +87,7 @@ class PhoneRemote(
      * after it; for a moment that word doesn't undo the press on screen.
      */
     fun changed(linked: LinkedPhone?) {
+        libraryWord(linked)
         val expected = expectPlaying
         if (linked != null && expected != null && clock() < expectUntil && linked.nowPlaying.playing != expected) return
         if (linked == null || linked.nowPlaying.playing == expected) expectPlaying = null
@@ -86,7 +139,17 @@ class PhoneRemote(
         _phone.value = p.copy(nowPlaying = p.nowPlaying.copy(repeat = next))
     }
 
-    private fun send(action: LinkAction, positionMs: Long? = null): Boolean = links?.send(action, positionMs) == true
+    /** Plays [ids] of the phone's library on the phone, from [index] (the list is its queue). */
+    fun playSongs(ids: List<Long>, index: Int): Boolean = send(LinkAction.PLAY_SONGS, songIds = ids, index = index)
+
+    /** The phone plays these next. */
+    fun playNext(ids: List<Long>): Boolean = send(LinkAction.PLAY_NEXT, songIds = ids)
+
+    /** Into the phone's queue, at its end. */
+    fun addToQueue(ids: List<Long>): Boolean = send(LinkAction.ADD_TO_QUEUE, songIds = ids)
+
+    private fun send(action: LinkAction, positionMs: Long? = null, songIds: List<Long> = emptyList(), index: Int? = null): Boolean =
+        links?.send(action, positionMs, songIds, index) == true
 
     private companion object {
         /** How long a press here outweighs the phone's older word. */

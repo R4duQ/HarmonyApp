@@ -104,12 +104,12 @@ class PhoneLinks(
      * Pressed on this computer: queued for the linked phone. False when no
      * phone is linked (nothing to send it to).
      */
-    fun send(action: LinkAction, positionMs: Long? = null): Boolean = synchronized(lock) {
+    fun send(action: LinkAction, positionMs: Long? = null, songIds: List<Long> = emptyList(), index: Int? = null): Boolean = synchronized(lock) {
         if (current == null) return false
         val now = clock()
         drop(now)
         seq += 1
-        pending.addLast(LinkCommand(seq, action, positionMs) to now)
+        pending.addLast(LinkCommand(seq, action, positionMs, songIds.take(MAX_SONGS), index) to now)
         while (pending.size > MAX_PENDING) pending.removeFirst()
         lock.notifyAll()
         true
@@ -144,5 +144,7 @@ class PhoneLinks(
         /** A press older than this isn't sent any more. */
         const val COMMAND_TTL_MS = 8_000L
         const val MAX_PENDING = 32
+        /** The most songs one command carries (an album, a long list: the phone plays from these). */
+        const val MAX_SONGS = 2_000
     }
 }

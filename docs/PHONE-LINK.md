@@ -14,6 +14,15 @@ Telefonul cântă în căști (sau în difuzorul lui), iar un PC împerecheat cu
   - Muzica pornită pe PC preia ecranul înapoi; telefonul cântă mai departe în căști.
 - **Coada comună** merge pe aceeași legătură (aceleași rute ca în Connect): cu **Connect → Shared queue** pornit pe PC, coada telefonului apare în panoul Queue și poate fi editată de acolo (Play next, sus, jos, ștergere, redare).
 
+## Biblioteca telefonului pe PC
+
+- Cât e legat, telefonul își oferă biblioteca de pe serverul lui mic de fișiere (același care servește copertele), cu un **număr de versiune** trimis odată cu ce cântă. PC-ul o descarcă doar când versiunea se schimbă (melodie adăugată, ștearsă sau re-etichetată). 10.000 de melodii înseamnă sub 1,5 MB.
+- Pe PC apare secțiunea **Phone** (cu numele telefonului și un punct verde cât e legat): **Songs**, **Albums**, **Artists**, cu căutare.
+  - Un clic pe o melodie o pornește **pe telefon**, cu lista în care e ca și coadă (un album, un artist, rezultatele căutării).
+  - **Play next** și **Add to queue** (la hover) o pun în coada telefonului; pe pagina unui album, **Play on phone** și **Play next**.
+  - Copertele vin de la telefon, doar pentru rândurile care se văd.
+- Când telefonul pleacă, lista rămâne pe PC, marcată „not linked now”; nimic nu pornește de acolo până revine.
+
 ## Regulile de siguranță
 
 - O apăsare pe PC așteaptă telefonul cel mult 8 s; una mai veche nu mai e trimisă (un telefon care revine nu sare deodată trei melodii).
@@ -26,5 +35,6 @@ Telefonul cântă în căști (sau în difuzorul lui), iar un PC împerecheat cu
 ## Teste
 
 - `core/remote`: `PhoneLinkTest` (11) și `PhoneLinkClientTest` (7), pe socket-uri reale: starea ajunge pe PC sub 300 ms, o apăsare ajunge pe telefon sub 300 ms, fiecare o singură dată, reconectare după repornirea PC-ului, refuz pentru telefoane neîmperecheate și PC-uri vechi.
-- `desktop`: `PhoneLinkDeskTest` (4), cap-coadă: telefonul apare în bara PC-ului, butoanele de acolo ajung la el, muzica PC-ului preia ecranul, coada comună care urmează telefonul apare și se editează.
+- `core/remote`: `PhoneLibraryTest` (7): formatul compact, versiunea, descărcarea prin socket, comenzile de redare din bibliotecă.
+- `desktop`: `PhoneLinkDeskTest` (5), cap-coadă: telefonul apare în bara PC-ului, butoanele de acolo ajung la el, muzica PC-ului preia ecranul, coada comună care urmează telefonul apare și se editează; biblioteca vine o dată, din nou doar la o versiune nouă, se redă pe telefon și rămâne vizibilă când telefonul pleacă.
 - **Neverificat pe dispozitive.**

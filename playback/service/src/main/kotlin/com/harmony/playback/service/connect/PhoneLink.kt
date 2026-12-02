@@ -60,6 +60,7 @@ class PhoneLink @Inject constructor(
     private val connect: ConnectSession,
     private val playback: PlaybackController,
     private val artworkCache: ArtworkCache,
+    private val library: com.harmony.domain.library.repository.LibraryRepository,
 ) : PhoneLinkController {
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -79,6 +80,14 @@ class PhoneLink @Inject constructor(
     /** The cover server for linked computers, and the covers shared so far (by song). */
     private val files = PhoneFileServer(context)
     private val coverUrls = HashMap<Long, String?>()
+
+    /** The library as a linked computer lists it: the JSON served, its version, and the songs by id (for covers). */
+    @Volatile private var libraryJson: ByteArray? = null
+    @Volatile private var librarySongs: Map<Long, Song> = emptyMap()
+    @Volatile private var offer: com.harmony.core.remote.LibraryOffer? = null
+
+    /** Tells the link now running that something changed (the library's version). */
+    @Volatile private var pokeLink: (() -> Unit)? = null
 
     /** What the phone plays, kept by the main thread; read by the link's sender thread. */
     @Volatile private var snapshot: PhoneNowPlaying? = null
@@ -174,11 +183,25 @@ class PhoneLink @Inject constructor(
         val wasLinked = java.util.concurrent.atomic.AtomicBoolean(false)
         val host = withContext(Dispatchers.IO) { runCatching { localAddressToward(pc.host) }.getOrNull() } ?: return@coroutineScope false
         withContext(Dispatchers.IO) { files.start() }
+        // The library for the computer's Phone pages: served from here, its version sent with what plays.
+        files.library = { libraryJson }
+        files.coverOf = { id -> librarySongs[id]?.let(::cover) }
+        val libraryWatch = launch(Dispatchers.IO) {
+            library.observeSongs().collectLatest { songs ->
+                val rows = songs.map { it.toLibrarySong() }
+                val lib = com.harmony.core.remote.PhoneLibrary(com.harmony.core.remote.PhoneLibrary.versionOf(rows), rows)
+                libraryJson = lib.toJson().toByteArray(Charsets.UTF_8)
+                librarySongs = songs.associateBy { it.id }
+                offer = com.harmony.core.remote.LibraryOffer(lib.version, files.url(host, "/library"), files.url(host, "/libart/" + com.harmony.core.remote.LibraryOffer.ID_PLACEHOLDER))
+                ConnectDiagnostics.log("link: library ${rows.size} songs, version ${lib.version}")
+                pokeLink?.invoke()
+            }
+        }
         val client = ConnectClient(pc.host, pc.port, pc.token, session = java.util.UUID.randomUUID().toString())
         val link = PhoneLinkClient(
             client,
             snapshot = { current() },
-            onCommand = { c -> launch(Dispatchers.Main.immediate) { act(c) } },
+            onCommand = { c -> launch(Dispatchers.Main.immediate) { runCatching { act(c) } } },
             onState = { s ->
                 when (s) {
                     PhoneLinkClient.State.LINKED -> {
@@ -205,11 +228,15 @@ class PhoneLink @Inject constructor(
                 link.poke()
             }
         }
+        pokeLink = { link.poke() }
         link.start()
         try {
             ended.await()
         } finally {
             watcher.cancel()
+            libraryWatch.cancel()
+            offer = null
+            pokeLink = null
             _queueClient.value = null
             withContext(NonCancellable + Dispatchers.IO) { link.close() }
         }
@@ -254,11 +281,11 @@ class PhoneLink @Inject constructor(
         val np = snapshot ?: return null
         val moved = if (np.playing) SystemClock.elapsedRealtime() - anchorAt else 0L
         val at = anchorMs + moved.coerceAtLeast(0)
-        return np.copy(positionMs = if (np.durationMs > 0) at.coerceAtMost(np.durationMs) else at)
+        return np.copy(positionMs = if (np.durationMs > 0) at.coerceAtMost(np.durationMs) else at, library = offer)
     }
 
     /** A press on the computer, done as the phone's own buttons do it (main thread). */
-    private fun act(c: LinkCommand) {
+    private suspend fun act(c: LinkCommand) {
         when (c.action) {
             LinkAction.PLAY -> playback.play()
             LinkAction.PAUSE -> playback.pause()
@@ -273,6 +300,41 @@ class PhoneLink @Inject constructor(
                     RepeatMode.ONE -> RepeatMode.OFF
                 },
             )
+            // From the phone's library on the computer.
+            LinkAction.PLAY_SONGS -> {
+                val songs = songsInOrder(c.songIds)
+                if (songs.isEmpty()) return
+                val start = c.songIds.getOrNull(c.index ?: 0)?.let { id -> songs.indexOfFirst { it.id == id } }?.takeIf { it >= 0 } ?: 0
+                playback.setQueue(songs, start, playWhenReady = true)
+            }
+            // Play next goes after the Play next songs already there, so several keep their order.
+            LinkAction.PLAY_NEXT -> songsInOrder(c.songIds).forEach { playback.addNext(it) }
+            LinkAction.ADD_TO_QUEUE -> songsInOrder(c.songIds).takeIf { it.isNotEmpty() }?.let { playback.addToQueueAll(it) }
+        }
+    }
+
+    /** The library's songs of [ids], in that order (ones gone from the library left out). */
+    private suspend fun songsInOrder(ids: List<Long>): List<Song> {
+        if (ids.isEmpty()) return emptyList()
+        val found = withContext(Dispatchers.IO) { library.songsByIds(ids) }.associateBy { it.id }
+        return ids.mapNotNull { found[it] }
+    }
+
+    /** A song as the computer's Phone pages list it. */
+    private fun Song.toLibrarySong() = com.harmony.core.remote.LibrarySong(
+        id = id, title = title, artist = artist, album = album, albumArtist = albumArtist, albumId = albumId,
+        durationMs = durationMs, track = trackNumber, disc = discNumber, year = year,
+        hasArt = artworkUri != null, quality = qualityOf(this),
+    )
+
+    /** "FLAC 24/96", "MP3 320", from the file's extension and what the scan read. */
+    private fun qualityOf(s: Song): String? {
+        val ext = s.uri.substringAfterLast('.', "").substringBefore('?').uppercase().takeIf { it.length in 2..4 } ?: return null
+        val rate = s.sampleRateHz?.takeIf { it > 0 }?.let { hz -> if (hz % 1000 == 0) "${hz / 1000}" else "%.1f".format(java.util.Locale.ROOT, hz / 1000.0) }
+        return when {
+            ext in LOSSLESS && s.bitDepth != null && rate != null -> "$ext ${s.bitDepth}/$rate"
+            s.bitrateKbps != null && ext !in LOSSLESS -> "$ext ${s.bitrateKbps}"
+            else -> ext
         }
     }
 
@@ -301,5 +363,6 @@ class PhoneLink @Inject constructor(
         const val FIRST_RETRY_MS = 5_000L
         const val MAX_RETRY_MS = 60_000L
         const val MAX_COVER_BYTES = 2_000_000
+        val LOSSLESS = setOf("FLAC", "WAV", "ALAC", "AIFF", "APE", "WV")
     }
 }

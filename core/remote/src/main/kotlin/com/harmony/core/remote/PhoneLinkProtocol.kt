@@ -43,6 +43,8 @@ data class PhoneNowPlaying(
     /** Can previous / next do anything (a song before, a song after). */
     val hasPrevious: Boolean = true,
     val hasNext: Boolean = true,
+    /** Where the computer gets the phone's library (null: not offered). */
+    val library: LibraryOffer? = null,
 ) {
     fun toJson(): String = JSONObject()
         .put("phone", phoneName)
@@ -54,6 +56,7 @@ data class PhoneNowPlaying(
         .put("repeat", repeat.name.lowercase())
         .put("hasPrevious", hasPrevious)
         .put("hasNext", hasNext)
+        .putOpt("library", library?.toJsonObject())
         .toString()
 
     companion object {
@@ -69,27 +72,46 @@ data class PhoneNowPlaying(
                 repeat = runCatching { RemoteRepeat.valueOf(o.optString("repeat", "off").uppercase()) }.getOrDefault(RemoteRepeat.OFF),
                 hasPrevious = o.optBoolean("hasPrevious", true),
                 hasNext = o.optBoolean("hasNext", true),
+                library = o.optJSONObject("library")?.let { LibraryOffer.fromJson(it) },
             )
         }.getOrNull()
     }
 }
 
-/** Something pressed on the computer for the phone to do. */
-enum class LinkAction { PLAY, PAUSE, NEXT, PREVIOUS, SEEK, SHUFFLE, REPEAT }
+/**
+ * Something done on the computer for the phone to do: its buttons, and from
+ * the phone's library there: play these songs ([LinkCommand.songIds] from
+ * [LinkCommand.index]), play one next, add one to the queue. A phone that
+ * doesn't know an action skips it.
+ */
+enum class LinkAction { PLAY, PAUSE, NEXT, PREVIOUS, SEEK, SHUFFLE, REPEAT, PLAY_SONGS, PLAY_NEXT, ADD_TO_QUEUE }
 
 /** One press, numbered in the order the computer took them. [positionMs] goes with [LinkAction.SEEK]. */
-data class LinkCommand(val seq: Long, val action: LinkAction, val positionMs: Long? = null) {
+data class LinkCommand(
+    val seq: Long,
+    val action: LinkAction,
+    val positionMs: Long? = null,
+    /** Songs of the phone's library, by id ([LinkAction.PLAY_SONGS], [LinkAction.PLAY_NEXT], [LinkAction.ADD_TO_QUEUE]). */
+    val songIds: List<Long> = emptyList(),
+    /** Where in [songIds] to start ([LinkAction.PLAY_SONGS]). */
+    val index: Int? = null,
+) {
     fun toJsonObject(): JSONObject = JSONObject()
         .put("seq", seq)
         .put("action", action.name.lowercase())
         .putOpt("positionMs", positionMs)
+        .apply { if (songIds.isNotEmpty()) put("songs", JSONArray().apply { songIds.forEach { put(it) } }) }
+        .putOpt("index", index)
 
     companion object {
         fun fromJson(o: JSONObject): LinkCommand? = runCatching {
+            val songs = o.optJSONArray("songs")
             LinkCommand(
                 seq = o.getLong("seq"),
                 action = LinkAction.valueOf(o.getString("action").uppercase()),
                 positionMs = if (o.has("positionMs")) o.getLong("positionMs") else null,
+                songIds = if (songs == null) emptyList() else List(songs.length()) { songs.getLong(it) },
+                index = if (o.has("index")) o.getInt("index") else null,
             )
         }.getOrNull()
     }
