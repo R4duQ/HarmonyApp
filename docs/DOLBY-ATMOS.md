@@ -46,6 +46,12 @@ engine for its Dolby version (`SpotiFlacDownloadEngine.downloadDolby`):
   song's download, never asks for a sign-in, and never clears one the FLAC is
   waiting for.
 
+**Before downloading.** Search results from Tidal and Amazon carry each
+track's own audio mode (`audio_modes`, "DOLBY_ATMOS"); those songs are marked
+ATMOS in the results (`SpotiFlacTrackSearch`, `GetMusicContent.ResultRow`).
+Results that only Deezer or Apple Music found are never marked: they do not
+say. When the same song comes from two sources, the mark stays with it.
+
 Every song then says what came of it: "Dolby Atmos kept, from Tidal.", or
 "No Dolby Atmos:" with the reason and its code (`no_dolby_source`,
 `no_dolby_version`, `amazon_finalization_failed` with the step, …). A single

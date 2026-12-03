@@ -54,6 +54,12 @@ data class SpotiFlacSearchCandidate(
     val source: String = "Deezer",
     /** The recording code when the source gave one; the download engine matches by it first. */
     val isrc: String? = null,
+    /**
+     * True when the source says this exact recording has a Dolby Atmos version
+     * (Tidal's or Amazon's track-level audio mode). False also means "unknown":
+     * Deezer and Apple Music do not say.
+     */
+    val dolbyAtmos: Boolean = false,
 ) {
     val displayName: String
         get() = listOf(artist, title).filter { it.isNotBlank() }.joinToString(" - ")

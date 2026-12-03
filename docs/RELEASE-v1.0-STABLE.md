@@ -4,6 +4,13 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 188 — See Dolby Atmos before you download
+
+- **Search results say ATMOS** when Tidal or Amazon has a Dolby Atmos version of that exact
+  recording. Results only Deezer or Apple Music found are not marked: they do not say.
+- **The Atmos result of a song download is shown,** under the download: green when the Atmos
+  version was kept, otherwise why not, with a code. (In build 187 it was written but not shown.)
+
 ## Build 187 — Dolby Atmos for single songs, and why a song has none
 
 - **A song downloaded on its own gets its Dolby Atmos version too,** like album and Discover

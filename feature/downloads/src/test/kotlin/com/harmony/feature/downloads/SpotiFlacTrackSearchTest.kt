@@ -2,6 +2,7 @@ package com.harmony.feature.downloads
 
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -93,6 +94,30 @@ class SpotiFlacTrackSearchTest {
         }
         assertEquals(1, results.size)
         assertEquals("ROA231900123", results.single().isrc)
+    }
+
+    @Test fun aSongTheSourceHasInDolbyAtmosIsMarked() {
+        fun withModes(modes: String) = tidalTrack("77", "Oscar", "Frati-miu vinde droguri").replace("\"provider_id\"", "\"audio_modes\":$modes,\"provider_id\"")
+        for ((modes, atmos) in listOf("\"DOLBY_ATMOS\"" to true, "[\"STEREO\",\"DOLBY_ATMOS\"]" to true, "\"\"" to false, "\"STEREO\"" to false)) {
+            calls.clear()
+            val results = searchWithProviders("oscar frati-miu vinde droguri", { _, _ -> tidal(withModes(modes)) }) { _, _ -> emptyDeezer }
+            assertEquals(modes, atmos, results.single().dolbyAtmos)
+        }
+        // A source that says nothing about it (Deezer, Apple Music) is never marked.
+        calls.clear()
+        assertFalse(searchWithProviders("oscar frati-miu vinde droguri", { _, _ -> tidal(tidalTrack("77", "Oscar", "Frati-miu vinde droguri")) }) { _, _ -> emptyDeezer }.single().dolbyAtmos)
+    }
+
+    @Test fun theAtmosMarkSurvivesTheSameSongFromTwoSources() {
+        val atmosTrack = tidalTrack("77", "Oscar", "Frati-miu vinde droguri (Live)", isrc = null)
+            .replace("\"provider_id\"", "\"audio_modes\":\"DOLBY_ATMOS\",\"provider_id\"")
+        val results = searchWithProviders("oscar frati-miu vinde droguri", { _, _ -> tidal(atmosTrack) }) { host, _ ->
+            if (host == "deezer") deezer(Triple(5L, "Oscar", "Frati-miu vinde droguri (Live)")) else emptyDeezer
+        }
+        assertEquals(1, results.size)
+        // Deezer's numeric id wins the merge; Tidal's Atmos mark stays with the song.
+        assertEquals("5", results.single().metadataId)
+        assertTrue(results.single().dolbyAtmos)
     }
 
     @Test fun providerResultsGoThroughTheSameArtistCheck() {
