@@ -86,6 +86,12 @@ class DownloadsViewModel @Inject constructor(
         val spotiFlacSearchResults: List<SpotiFlacSearchCandidate> = emptyList(),
         val selectedSpotiFlacMetadataId: String? = null,
         val spotiFlacOutputFormat: SpotiFlacOutputFormat = SpotiFlacOutputFormat.FLAC_LOSSLESS,
+        /**
+         * Save as Dolby Atmos: the song's FLAC (up to 24/96, played wherever Atmos
+         * cannot be) and its Dolby Atmos version. The other formats never ask for Atmos.
+         */
+        val dolbyAtmosMode: Boolean = false,
+        val phonePlaysDolby: Boolean = false,
         val preferredDownloadSource: DownloadSource = DownloadSource.SPOTIFLAC,
         val selectedDownloadSource: DownloadSource = DownloadSource.SPOTIFLAC,
         val showDownloadSourceSelector: Boolean = false,
@@ -113,6 +119,8 @@ class DownloadsViewModel @Inject constructor(
             spotiFlacOutputFormat = SpotiFlacOutputFormat.fromName(
                 spotiFlacUiPrefs.getString(KEY_SPOTIFLAC_OUTPUT_FORMAT, null),
             ),
+            phonePlaysDolby = dolby.phoneCanPlay(),
+            dolbyAtmosMode = dolby.phoneCanPlay() && spotiFlacUiPrefs.getBoolean(KEY_DOLBY_ATMOS_MODE, false),
         )
     )
     val state: StateFlow<State> = _state.asStateFlow()
@@ -255,6 +263,13 @@ class DownloadsViewModel @Inject constructor(
             spotiFlacEngine.verificationEvents.collect { result ->
                 if (spotiFlacEngine.pendingVerificationOwner()?.let { it != SpotiFlacRequestOwner.DOWNLOADS } == true) return@collect
                 handleSpotiFlacVerificationResult(result)
+            }
+        }
+        // A source (Tidal, usually) asked for a check while another one delivered a
+        // song: show the check, or that source stays unused.
+        viewModelScope.launch {
+            spotiFlacEngine.setAsideVerification.collect { challenge ->
+                if (challenge != null && challenge.verificationUrl != null) applyVerificationChallenge(challenge)
             }
         }
     }
@@ -722,6 +737,7 @@ class DownloadsViewModel @Inject constructor(
         _state.update {
             it.copy(
                 spotiFlacOutputFormat = format,
+                dolbyAtmosMode = false,
                 report = null,
                 error = null,
                 errorDetails = null,
@@ -732,7 +748,22 @@ class DownloadsViewModel @Inject constructor(
                 },
             )
         }
-        spotiFlacUiPrefs.edit().putString(KEY_SPOTIFLAC_OUTPUT_FORMAT, format.name).apply()
+        spotiFlacUiPrefs.edit().putString(KEY_SPOTIFLAC_OUTPUT_FORMAT, format.name).putBoolean(KEY_DOLBY_ATMOS_MODE, false).apply()
+    }
+
+    /** Save as Dolby Atmos: its own request, made only when chosen here. */
+    fun selectDolbyAtmosMode() {
+        if (_state.value.isSpotiFlacDownloading || !_state.value.phonePlaysDolby) return
+        _state.update {
+            it.copy(
+                dolbyAtmosMode = true,
+                report = null,
+                error = null,
+                errorDetails = null,
+                message = "Downloads will get the Dolby Atmos version, with the FLAC (up to 24/96) for when Atmos cannot play.",
+            )
+        }
+        spotiFlacUiPrefs.edit().putBoolean(KEY_DOLBY_ATMOS_MODE, true).apply()
     }
 
     fun setSoulseekSearchMode(mode: SoulseekSearchMode) {
@@ -1280,7 +1311,9 @@ class DownloadsViewModel @Inject constructor(
             return
         }
         lastSpotiFlacTrack = track
-        val requestedFormat = _state.value.spotiFlacOutputFormat
+        val wantsAtmos = _state.value.dolbyAtmosMode
+        // Atmos mode: the FLAC the Atmos version belongs to, at the best quality kept.
+        val requestedFormat = if (wantsAtmos) SpotiFlacOutputFormat.FLAC_HI_RES_96 else _state.value.spotiFlacOutputFormat
         _state.update {
             it.copy(
                 isSpotiFlacDownloading = true,
@@ -1357,9 +1390,9 @@ class DownloadsViewModel @Inject constructor(
                     originalTrackId = downloaded.originalTrackId,
                     isrc = downloaded.isrc,
                 )
-                // The song is saved; its Dolby Atmos version, when a source has one, comes next.
-                if (downloaded.outputFormat.isLosslessOutput) {
-                    val outcome = dolby.fetch(track, saved.uri, saved.displayName, emptyList(), SpotiFlacRequestOwner.DOWNLOADS) { progress ->
+                // Save as Dolby Atmos: the FLAC is saved; its Atmos version, when a source has one, comes next.
+                if (wantsAtmos && downloaded.outputFormat.isLosslessOutput) {
+                    val outcome = dolby.fetch(track, saved.uri, saved.displayName, emptyList(), SpotiFlacRequestOwner.DOWNLOADS, asked = true) { progress ->
                         _state.update { it.copy(spotiFlacTransfer = progress, message = progress.detail ?: "Looking for the Dolby Atmos version…") }
                     }
                     _state.update { it.copy(dolbyNote = outcome.note, dolbyKept = outcome.version != null) }
@@ -2057,6 +2090,7 @@ class DownloadsViewModel @Inject constructor(
 
     companion object {
         private const val KEY_SPOTIFLAC_OUTPUT_FORMAT = "spotiflac_output_format"
+        private const val KEY_DOLBY_ATMOS_MODE = "spotiflac_dolby_atmos_mode"
         /** Primary provider in the existing isolated SpotiFLAC route. */
         private const val SPOTIFLAC_PREFLIGHT_PROVIDER = "tidal-web"
         private const val MAX_FAST_FALLBACK_SOURCES = 10

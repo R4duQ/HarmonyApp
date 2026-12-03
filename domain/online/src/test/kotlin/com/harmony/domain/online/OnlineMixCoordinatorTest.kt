@@ -216,7 +216,6 @@ class OnlineMixCoordinatorTest {
     fun eachOutcomeKeepsItsOwnMeaning() = runTest {
         val outcomes = ArrayDeque<PrepareOutcome>(listOf(
             PrepareOutcome.NotAvailable("no lossless copy"),
-            PrepareOutcome.NotVerified("Tidal needs sign-in"),
             PrepareOutcome.RejectedAudio("not lossless: AAC"),
             PrepareOutcome.Held("mobile data"),
         ))
@@ -227,18 +226,45 @@ class OnlineMixCoordinatorTest {
         val byId = c.state.value.candidates.associateBy { it.videoId.take(2) }
         assertEquals(CandidateStage.NOT_AVAILABLE, byId["r1"]!!.stage)
         assertEquals(Availability.ABSENT, byId["r1"]!!.availability)
-        assertEquals(CandidateStage.NOT_VERIFIED, byId["r2"]!!.stage)
-        assertEquals("not confirmed absent", Availability.UNKNOWN, byId["r2"]!!.availability)
-        assertEquals(CandidateStage.REJECTED_AUDIO, byId["r3"]!!.stage)
-        assertEquals(CandidateStage.HELD, byId["r4"]!!.stage)
-        assertEquals("mobile data", byId["r4"]!!.detail)
-        assertTrue(c.take(key, 5).isEmpty())
+        assertEquals(CandidateStage.REJECTED_AUDIO, byId["r2"]!!.stage)
+        assertEquals(CandidateStage.HELD, byId["r3"]!!.stage)
+        assertEquals("mobile data", byId["r3"]!!.detail)
+        // r4 was prepared meanwhile, and waits to be taken.
+        assertEquals(listOf("r4000000000"), c.take(key, 5).map { it.candidate.videoId })
         // The pause over (mobile data allowed again, say), the held one is tried again.
         advanceTimeBy(OnlineMixCoordinator.HELD_RETRY_MS + 1)
         runCurrent()
-        assertEquals(CandidateStage.READY, c.state.value.candidates.first { it.videoId.startsWith("r4") }.stage)
+        assertEquals(CandidateStage.READY, c.state.value.candidates.first { it.videoId.startsWith("r3") }.stage)
         // The final outcomes stay final.
         assertEquals(CandidateStage.NOT_AVAILABLE, c.state.value.candidates.first().stage)
+    }
+
+    @Test
+    fun aSignInWaitsInsteadOfTurningEverySongAway() = runTest {
+        var signedIn = false
+        val preparer = FakePreparer { t -> if (signedIn) FakePreparer.ready(t) else PrepareOutcome.NotVerified("tidal-web needs sign-in or verification") }
+        val (c, _, _) = coordinator(preparer = preparer)
+        c.start(key, MixSource.ONLINE, SEED) { emptySet() }
+        runCurrent()
+        // One song asked; the others would get the same answer, so they wait.
+        assertEquals(listOf("r1000000000"), preparer.calls)
+        val first = c.state.value.candidates.first()
+        assertEquals(CandidateStage.NOT_VERIFIED, first.stage)
+        assertEquals("not confirmed absent", Availability.UNKNOWN, first.availability)
+        assertTrue(c.state.value.candidates.drop(1).all { it.stage == CandidateStage.FOUND })
+        assertEquals(StopReason.NEEDS_SIGN_IN, (c.state.value.progress() as OnlineProgress.Stopped).reason)
+        // Still not signed in: asked again after the pause, with the same song.
+        advanceTimeBy(OnlineMixCoordinator.VERIFY_RETRY_MS + 1)
+        runCurrent()
+        assertEquals(listOf("r1000000000", "r1000000000"), preparer.calls)
+        // Signed in (Downloads reports the finished check): the mix carries on at once.
+        signedIn = true
+        c.retryAfterSignIn()
+        runCurrent()
+        assertEquals(CandidateStage.READY, c.state.value.candidates.first().stage)
+        assertEquals(listOf("r1000000000"), c.take(key, 5).map { it.candidate.videoId })
+        runCurrent()
+        assertEquals(CandidateStage.READY, c.state.value.candidates[1].stage)
     }
 
     @Test

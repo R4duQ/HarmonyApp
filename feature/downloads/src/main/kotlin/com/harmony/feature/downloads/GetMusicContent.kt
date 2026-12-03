@@ -98,6 +98,7 @@ internal class GetMusicActions(
     val onGetIdentified: () -> Unit = {},
     val onCancelSpotiFlac: () -> Unit = {},
     val onFormat: (SpotiFlacOutputFormat) -> Unit = {},
+    val onDolbyAtmos: () -> Unit = {},
     val onOpenVerification: (String) -> Unit = {},
     val onRefreshVerification: () -> Unit = {},
     val onCheckAndRetry: () -> Unit = {},
@@ -270,8 +271,15 @@ internal fun SpotiFlacSongs(state: DownloadsViewModel.State, actions: GetMusicAc
             Text(stringResource(R.string.get_save_as), style = RoomType.labelSmall, color = r.muted)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 SpotiFlacOutputFormat.entries.forEach { format ->
-                    RoomChip(stringResource(format.plainLabel()), selected = state.spotiFlacOutputFormat == format, onClick = { actions.onFormat(format) })
+                    RoomChip(stringResource(format.plainLabel()), selected = !state.dolbyAtmosMode && state.spotiFlacOutputFormat == format, onClick = { actions.onFormat(format) })
                 }
+                // Its own request, only when chosen; only on a phone that can play it.
+                if (state.phonePlaysDolby) {
+                    RoomChip(stringResource(R.string.get_save_dolby), selected = state.dolbyAtmosMode, onClick = actions.onDolbyAtmos)
+                }
+            }
+            if (state.dolbyAtmosMode) {
+                Text(stringResource(R.string.get_save_dolby_body), style = RoomType.bodySmall, color = r.muted)
             }
         }
     }

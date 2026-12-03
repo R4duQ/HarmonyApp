@@ -35,6 +35,8 @@
     <string name="get_search">Caută</string>
     <string name="get_identify">Identifică o melodie</string>
     <string name="get_save_as">Salvează ca</string>
+    <string name="get_save_dolby">Dolby Atmos</string>
+    <string name="get_save_dolby_body">Versiunea Dolby Atmos de pe Tidal sau Amazon, cu FLAC-ul melodiei (până la 24/96) pentru când Atmos nu se poate reda. O melodie fără Atmos primește doar FLAC-ul.</string>
     <string name="get_format_cd">Fără pierderi (calitate CD)</string>
     <string name="get_format_hires">Hi-Res, până la 24-bit / 96 kHz</string>
     <string name="get_format_mp3">MP3 320 kbps</string>
@@ -46,7 +48,7 @@
     <string name="get_atmos_badge">ATMOS</string>
     <string name="get_checking_sources">Verific sursele fără pierderi…</string>
     <string name="get_check_needed">%1$s cere o verificare rapidă în browser.</string>
-    <string name="get_check_needed_body">Poți căuta acum. Descărcarea așteaptă verificarea.</string>
+    <string name="get_check_needed_body">Până atunci, piesele vin din celelalte surse.</string>
     <string name="get_paused_until_check">Descărcarea e pe pauză și continuă singură după verificare.</string>
     <string name="get_open_browser">Deschide browserul</string>
     <string name="get_check_again">Am făcut-o, verifică iar</string>

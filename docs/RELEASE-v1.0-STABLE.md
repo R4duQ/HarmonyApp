@@ -4,6 +4,26 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 189 — Tidal again, Dolby Atmos when you choose it, online mixes that wait for sign-in
+
+- **Tidal is asked first again.** Every download used to start with whichever source
+  delivered the last song, so after one song from Amazon, Tidal was only asked when Amazon
+  failed and was never used again. Downloads follow the order again: Tidal first.
+- **Tidal's check shows up.** When Tidal asks for a check in the browser and another source
+  delivers the song, Downloads keeps "Tidal wants a quick check in your browser" with its
+  **Open browser** button until it is done. Before, the check was dropped with the finished
+  download. The line under it now says songs come from the other sources meanwhile.
+- **Dolby Atmos is its own choice.** *Save as* in Downloads has a fourth choice, **Dolby
+  Atmos** (on phones with a Dolby decoder): the song's FLAC up to 24/96, for when Atmos
+  cannot play, then its Atmos version from Tidal or Amazon. FLAC CD, FLAC max 24/96 and MP3
+  never ask for Atmos any more. Albums and Discover ask for it only with **Dolby Atmos for
+  albums and Discover** in Settings, now off.
+- **An online mix waits for a sign-in instead of turning every song away.** When a source
+  wanted sign-in or a check, the mix tried each recommendation in turn, marked them all and
+  never tried them again. Now it waits (your library plays, and the queue says a download
+  service needs sign-in), asks again every three minutes with the same song, and carries on
+  as soon as the check is finished in Downloads.
+
 ## Build 188 — See Dolby Atmos before you download
 
 - **Search results say ATMOS** when Tidal or Amazon has a Dolby Atmos version of that exact

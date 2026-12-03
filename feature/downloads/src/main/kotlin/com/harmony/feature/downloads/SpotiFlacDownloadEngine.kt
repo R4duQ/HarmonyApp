@@ -16,6 +16,10 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -130,6 +134,17 @@ class SpotiFlacDownloadEngine @Inject constructor(
     val verificationEvents: Flow<SpotiFlacVerificationCallbackResult> =
         verificationEventChannel.asSharedFlow()
 
+    // A source that asked for a check while another one delivered the song. The
+    // download did not wait for it, but the check is still the listener's to do,
+    // or that source is never used again: Downloads shows it until it is done.
+    private val setAsideVerificationState = MutableStateFlow<SpotiFlacVerificationChallenge?>(null)
+    val setAsideVerification: StateFlow<SpotiFlacVerificationChallenge?> = setAsideVerificationState.asStateFlow()
+
+    private fun clearSetAsideVerification(providerId: String?) {
+        if (providerId.isNullOrBlank()) return
+        setAsideVerificationState.update { if (it?.providerId.equals(providerId, ignoreCase = true)) null else it }
+    }
+
     // A provider callback must outlive the Activity that receives it. Browsers
     // are free to recreate or finish the host Activity while returning through
     // a custom scheme; tying grant exchange to lifecycleScope can therefore
@@ -221,11 +236,6 @@ class SpotiFlacDownloadEngine @Inject constructor(
     /** The providers whose packages were installed and loaded this run, in priority order. */
     @Volatile private var availableProviders: List<String> = PROVIDER_PRIORITY
     @Volatile private var providerQualityOptions: Map<String, List<SpotiFlacQualityOption>> = emptyMap()
-    // Persist only the provider ID (never auth/session material) so an Android
-    // process recreation during browser verification does not forget that Tidal
-    // was the last healthy provider and suddenly lead with Deezer on the retry.
-    @Volatile private var lastSuccessfulProviderId: String? =
-        providerPrefs.getString(KEY_LAST_SUCCESSFUL_PROVIDER, null)
     @Volatile private var gatewayCooldownUntilElapsedMs: Long = 0L
 
     suspend fun download(
@@ -641,6 +651,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
         require(normalized.isNotBlank()) { "Provider id is required for SpotiFLAC verification." }
         ensureReady { }
         return withProviderStateExclusive { readVerificationChallengeNative(normalized) }
+            .also { if (it.authenticated || !it.pending) clearSetAsideVerification(normalized) }
     }
 
     /**
@@ -735,7 +746,10 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 callbackUrl = callbackUrl,
             )
         }
-        if (result.accepted) clearPersistedCallbackState(providerId)
+        if (result.accepted) {
+            clearPersistedCallbackState(providerId)
+            clearSetAsideVerification(result.providerId.ifBlank { providerId })
+        }
         verificationEventChannel.tryEmit(result)
         return result
     }
@@ -1368,7 +1382,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                             } else usableFile
                             response.put(HARMONY_VALIDATED_FILE_PATH, accepted.absolutePath)
                             diagnostics.put(attemptDiagnostic)
-                            rememberSuccessfulProvider(reportedProvider)
+                            noteDelivered(reportedProvider, deferredVerification)
                             return response
                         } catch (failure: SpotiFlacException) {
                             if (failure.errorType != "flac_quality_limit_failed") throw failure
@@ -1690,21 +1704,22 @@ class SpotiFlacDownloadEngine @Inject constructor(
         put("elapsed_ms", response.optLong("elapsed_ms", -1L))
     }
 
-    private fun providerOrderForDownload(): List<String> {
-        val usable = availableProviders
-        val preferred = lastSuccessfulProviderId
-        if (preferred.isNullOrBlank() || preferred !in usable) return usable
-        return buildList(usable.size) {
-            add(preferred)
-            usable.filterTo(this) { it != preferred }
-        }
-    }
+    /**
+     * Always the priority order (Tidal first). The source that delivered the last
+     * song used to lead every later download, so one song from Amazon, while Tidal
+     * waited for a check, meant Tidal was never asked again and its check never
+     * came up.
+     */
+    private fun providerOrderForDownload(): List<String> = availableProviders
 
-    private fun rememberSuccessfulProvider(providerId: String?) {
-        if (!providerId.isNullOrBlank() && providerId in PROVIDER_PRIORITY) {
-            lastSuccessfulProviderId = providerId
-            providerPrefs.edit().putString(KEY_LAST_SUCCESSFUL_PROVIDER, providerId).apply()
-        }
+    /** A source delivered: its own check is evidently done; one another source asked for stays shown. */
+    private fun noteDelivered(providerId: String?, setAside: SpotiFlacException?) {
+        clearSetAsideVerification(providerId)
+        val challenge = actionableVerification(setAside)?.let { failure ->
+            failure.verificationChallenge ?: failure.provider?.let { SpotiFlacVerificationChallenge(providerId = it, pending = true) }
+        }?.copy(verificationUrl = setAside?.verificationUrl, pending = true, authenticated = false) ?: return
+        if (challenge.providerId.equals(providerId, ignoreCase = true)) return
+        setAsideVerificationState.value = challenge
     }
 
     private fun rememberPendingVerificationTrack(
@@ -3816,7 +3831,6 @@ class SpotiFlacDownloadEngine @Inject constructor(
         private const val MIN_GATEWAY_COOLDOWN_SECONDS = 5L
         private const val MAX_GATEWAY_COOLDOWN_SECONDS = 600L
         private const val PROVIDER_STATE_PREFS = "spotiflac_provider_state"
-        private const val KEY_LAST_SUCCESSFUL_PROVIDER = "last_successful_lossless_provider"
         private const val KEY_PENDING_VERIFICATION_TRACK = "pending_verification_track"
         private const val KEY_PENDING_CALLBACK_PROVIDER = "pending_callback_provider"
         private const val KEY_PENDING_CALLBACK_STATE_DIGEST = "pending_callback_state_digest"

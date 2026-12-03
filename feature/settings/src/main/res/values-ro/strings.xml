@@ -74,6 +74,6 @@
     <string name="settings_dolby">Dolby Atmos</string>
     <string name="settings_dolby_body">Melodiile care au o versiune Dolby Atmos se aud din ea, prin decodorul Dolby al telefonului. Oprit, fiecare melodie se aude din fișierul ei.</string>
     <string name="settings_dolby_no_decoder">Telefonul acesta nu are decodor Dolby, așa că fiecare melodie se aude din fișierul ei.</string>
-    <string name="settings_dolby_downloads">Descarcă și Dolby Atmos</string>
-    <string name="settings_dolby_downloads_body">După FLAC-ul unei melodii, Harmony descarcă și versiunea ei Dolby Atmos de pe Tidal sau Amazon, când o au. Se păstrează lângă FLAC și ocupă mai mult spațiu.</string>
+    <string name="settings_dolby_downloads">Dolby Atmos pentru albume și Discover</string>
+    <string name="settings_dolby_downloads_body">După FLAC-ul fiecărei melodii dintr-un album sau o listă Discover, Harmony cere și versiunea Dolby Atmos de la Tidal sau Amazon. Oprit: doar FLAC-ul. Pentru o singură melodie, alege Dolby Atmos la Salvează ca în Descărcări.</string>
 </resources>
