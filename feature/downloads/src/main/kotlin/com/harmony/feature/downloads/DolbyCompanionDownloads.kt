@@ -27,9 +27,14 @@ class DolbyCompanionDownloads @Inject constructor(
     /** What came of asking: the version kept, or none, with a line that says why. */
     class Outcome(val version: DolbyVersion?, val note: String)
 
+    /** Whether this phone has a decoder for any Dolby format Harmony downloads. */
+    fun phoneCanPlay(): Boolean = DolbyCodec.entries.any(versions::canDecode)
+
     /**
      * [songUri] is the FLAC just saved; [subfolders] mirror its folders. Never
      * throws but for cancellation: no Dolby version is a normal answer.
+     * [asked]: the listener chose Dolby Atmos for this download (Downloads' own
+     * mode), so the album and Discover setting does not apply.
      */
     suspend fun fetch(
         track: IdentifiedTrack,
@@ -37,13 +42,15 @@ class DolbyCompanionDownloads @Inject constructor(
         fileName: String,
         subfolders: List<String>,
         owner: SpotiFlacRequestOwner,
+        asked: Boolean = false,
         onProgress: (SpotiFlacTransferProgress) -> Unit,
     ): Outcome {
-        if (!versions.downloadsWanted()) {
+        if (asked && !phoneCanPlay()) return Outcome(null, "No Dolby Atmos: this phone has no Dolby decoder.")
+        if (!asked && !versions.downloadsWanted()) {
             return Outcome(
                 null,
                 if (DolbyCodec.entries.none(versions::canDecode)) "No Dolby Atmos: this phone has no Dolby decoder."
-                else "No Dolby Atmos: it is off in Settings (Also get Dolby Atmos).",
+                else "No Dolby Atmos: it is off in Settings (Dolby Atmos for albums and Discover).",
             )
         }
         val downloaded = try {

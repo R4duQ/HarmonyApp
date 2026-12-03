@@ -74,6 +74,6 @@
     <string name="settings_dolby">Dolby Atmos</string>
     <string name="settings_dolby_body">Songs that have a Dolby Atmos version play from it, through this phone\'s Dolby decoder. Off plays every song from its own file.</string>
     <string name="settings_dolby_no_decoder">This phone has no Dolby decoder, so every song plays from its own file.</string>
-    <string name="settings_dolby_downloads">Also get Dolby Atmos</string>
-    <string name="settings_dolby_downloads_body">After a song\'s FLAC, Harmony also downloads its Dolby Atmos version from Tidal or Amazon when they have one. It is kept next to the FLAC and takes more space.</string>
+    <string name="settings_dolby_downloads">Dolby Atmos for albums and Discover</string>
+    <string name="settings_dolby_downloads_body">After each song\'s FLAC in an album or a Discover playlist, Harmony also asks Tidal or Amazon for its Dolby Atmos version. Off: only the FLAC. For a single song, choose Dolby Atmos under Save as in Downloads.</string>
 </resources>

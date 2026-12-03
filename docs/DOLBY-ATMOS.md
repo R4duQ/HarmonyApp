@@ -11,6 +11,7 @@ be checked on a phone. Every claim names the file it comes from.
 | What the library keeps | **Both.** The FLAC stays the song's own file; the Atmos file is another version of the same song, linked to it. |
 | Where Atmos comes from | **Tidal** (Dolby Atmos: Dolby Digital Plus with Atmos objects) and **Amazon** (Dolby Digital Plus, then AC-4). |
 | First step | Download, play, and show it: the "Dolby Atmos" tag in Now Playing and an "ATMOS" mark in the library. |
+| When it is asked for | **Only when chosen.** For a single song, *Save as → Dolby Atmos* in Downloads; FLAC CD, FLAC max 24/96 and MP3 never make a Dolby request. Albums and Discover only with *Dolby Atmos for albums and Discover* (off by default). |
 
 ## How it works
 
@@ -20,9 +21,12 @@ itself ships none; they come with the phone (most Samsung, Xiaomi, OnePlus,
 Motorola and Sony phones have Dolby Digital Plus). Pixel phones have none. An
 E-AC-3 decoder without the Atmos (JOC) part still plays an Atmos file's 5.1 bed.
 
-**Downloading.** After a song's FLAC is saved (a single song from Downloads,
-album downloads and Discover playlists), `DolbyCompanionDownloads` asks the
-engine for its Dolby version (`SpotiFlacDownloadEngine.downloadDolby`):
+**Downloading.** Atmos is its own request, made only when it was chosen:
+*Save as → Dolby Atmos* for a single song in Downloads (shown only on a phone
+with a Dolby decoder), or the albums-and-Discover setting. That download first
+saves the song's FLAC (up to 24/96), the file that plays wherever Atmos cannot,
+then `DolbyCompanionDownloads` asks the engine for its Dolby version
+(`SpotiFlacDownloadEngine.downloadDolby`):
 
 - Only sources whose package offers a Dolby quality the phone can decode are
   asked (`SpotiFlacProviderQuality.selectDolby`): Tidal's `DOLBY_ATMOS`, then
@@ -86,9 +90,9 @@ card shows the codec, sample rate, channels (5.1, 7.1) and bitrate. The
 library's song list marks those songs "ATMOS" ("DOLBY" for Dolby Digital Plus
 without Atmos).
 
-**Settings.** *Playback → Dolby Atmos* (on) and *Adding music → Also get Dolby
-Atmos* (on). On a phone without a decoder both say so, and nothing extra is
-downloaded.
+**Settings.** *Playback → Dolby Atmos* (on) and *Adding music → Dolby Atmos
+for albums and Discover* (off). On a phone without a decoder both say so, the
+*Save as* choice is not shown, and nothing extra is downloaded.
 
 ## Left out, on purpose, for now
 

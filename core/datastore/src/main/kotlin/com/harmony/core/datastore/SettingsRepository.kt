@@ -83,7 +83,7 @@ data class UserSettings(
      * Downloads also get a song's Dolby Atmos version, next to the FLAC, when
      * the source has one and this phone can play it. On by default.
      */
-    val dolbyDownloads: Boolean = true,
+    val dolbyDownloads: Boolean = false,
 )
 
 /**
@@ -165,7 +165,7 @@ class SettingsRepository @Inject constructor(
             onlineMixOnMobileData = p[Keys.ONLINE_MIX_MOBILE] ?: false,
             onlineMixAutoKeep = p[Keys.ONLINE_MIX_AUTO_KEEP] ?: false,
             dolbyPlayback = p[Keys.DOLBY_PLAYBACK] ?: true,
-            dolbyDownloads = p[Keys.DOLBY_DOWNLOADS] ?: true,
+            dolbyDownloads = p[Keys.DOLBY_DOWNLOADS] ?: false,
         )
     }
 

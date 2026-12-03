@@ -141,6 +141,7 @@ fun DownloadsScreen(
         onGetIdentified = viewModel::requestDownloadForIdentifiedTrack,
         onCancelSpotiFlac = viewModel::cancelSpotiFlacDownload,
         onFormat = viewModel::setSpotiFlacOutputFormat,
+        onDolbyAtmos = viewModel::selectDolbyAtmosMode,
         onOpenVerification = { url ->
             if (openProviderVerificationBrowser(context, url)) viewModel.providerVerificationOpened()
             else viewModel.providerVerificationLaunchFailed()
