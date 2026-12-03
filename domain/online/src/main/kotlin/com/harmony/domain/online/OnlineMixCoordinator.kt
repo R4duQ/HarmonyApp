@@ -184,6 +184,17 @@ class OnlineMixCoordinator(
         return picks
     }
 
+    /** A sign-in or check was just completed: the song that waited for it is tried again now. */
+    fun retryAfterSignIn() {
+        val now = clock()
+        _state.update { s ->
+            s.copy(candidates = s.candidates.map { c ->
+                if (c.stage == CandidateStage.NOT_VERIFIED && c.retryAtMillis != null) c.copy(retryAtMillis = now) else c
+            })
+        }
+        wake.trySend(Unit)
+    }
+
     override fun onFastSkip(session: MixSessionKey, videoId: String) {
         val s = _state.value
         if (s.session != session) return
@@ -373,13 +384,21 @@ class OnlineMixCoordinator(
             val now = clock()
             val readyAhead = s.candidates.count { it.stage == CandidateStage.READY }
             if (readyAhead >= LOOKAHEAD) { wake.receive(); continue }
-            val next = s.candidates.firstOrNull { c ->
+            // A source asked for sign-in or a check: every other song would get the same
+            // answer, so the mix waits and asks again with that song, instead of turning
+            // the whole list away one by one (and never asking again).
+            val verify = s.candidates.firstOrNull { it.stage == CandidateStage.NOT_VERIFIED && it.retryAtMillis != null }
+            val next = if (verify != null) {
+                verify.takeIf { it.retryAtMillis!! <= now }
+            } else s.candidates.firstOrNull { c ->
                 c.stage == CandidateStage.FOUND ||
                     ((c.stage == CandidateStage.RETRY_LATER || c.stage == CandidateStage.HELD) && c.retryAtMillis != null && c.retryAtMillis <= now)
             }
             if (next == null) {
                 val soonest = s.candidates.mapNotNull { c ->
-                    c.retryAtMillis.takeIf { c.stage == CandidateStage.RETRY_LATER || c.stage == CandidateStage.HELD }
+                    c.retryAtMillis.takeIf {
+                        c.stage == CandidateStage.RETRY_LATER || c.stage == CandidateStage.HELD || c.stage == CandidateStage.NOT_VERIFIED
+                    }
                 }.minOrNull()
                 val nothingLeft = soonest == null && s.candidates.none { it.ready }
                 if (nothingLeft && expansions < MAX_EXPANSIONS) {
@@ -482,7 +501,8 @@ class OnlineMixCoordinator(
                 is PrepareOutcome.Ready -> c.copy(stage = CandidateStage.READY, audio = outcome.audio, availability = Availability.CONFIRMED,
                     detail = outcome.audio.let { a -> listOfNotNull(a.codec, a.bitDepth?.let { "$it-bit" }, a.sampleRateHz?.let { "${it / 1000.0} kHz" }).joinToString(" · ") })
                 is PrepareOutcome.NotAvailable -> c.copy(stage = CandidateStage.NOT_AVAILABLE, availability = Availability.ABSENT, detail = outcome.reason)
-                is PrepareOutcome.NotVerified -> c.copy(stage = CandidateStage.NOT_VERIFIED, detail = outcome.reason)
+                is PrepareOutcome.NotVerified -> c.copy(stage = CandidateStage.NOT_VERIFIED, detail = outcome.reason,
+                    retryAtMillis = now + VERIFY_RETRY_MS)
                 is PrepareOutcome.RejectedAudio -> c.copy(stage = CandidateStage.REJECTED_AUDIO, detail = outcome.reason)
                 is PrepareOutcome.TemporaryError -> c.copy(stage = CandidateStage.RETRY_LATER, detail = outcome.reason,
                     retryAtMillis = if (attempts >= MAX_ATTEMPTS) null else now + (outcome.retryAfterMs ?: (RETRY_BASE_MS shl (attempts - 1))))
@@ -565,6 +585,8 @@ class OnlineMixCoordinator(
         const val MAX_ATTEMPTS = 3
         const val RETRY_BASE_MS = 30_000L
         const val HELD_RETRY_MS = 60_000L
+        /** How long the mix waits before asking again after a source wanted sign-in or a check. */
+        const val VERIFY_RETRY_MS = 3 * 60_000L
         const val IDENTIFY_TTL_MS = 7 * 24 * 3_600_000L
         const val NOT_FOUND_TTL_MS = 24 * 3_600_000L
         const val RADIO_TTL_MS = 30 * 60_000L

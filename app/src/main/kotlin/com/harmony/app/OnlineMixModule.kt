@@ -31,6 +31,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -60,6 +61,7 @@ object OnlineMixModule {
         fingerprinter: FileFingerprinter,
         taste: TasteMemory,
         guesser: GeminiNanoGuesser,
+        engine: com.harmony.feature.downloads.SpotiFlacDownloadEngine,
     ): OnlineMixFeed {
         val country = Locale.getDefault().country.takeIf { it.length == 2 }
         val transport = UrlConnectionTransport()
@@ -67,6 +69,13 @@ object OnlineMixModule {
             transport,
             location = country,
             onError = { what, error -> DiagnosticsLog.error("ONLINE_MIX", what, error) },
+        )
+        val scope = CoroutineScope(
+            SupervisorJob() + Dispatchers.Default +
+                CoroutineExceptionHandler { _, error ->
+                    Log.e("ONLINE_MIX", "online mix stopped", error)
+                    DiagnosticsLog.error("ONLINE_MIX", "online mix stopped", error)
+                },
         )
         return OnlineMixCoordinator(
             catalog = catalog,
@@ -88,20 +97,17 @@ object OnlineMixModule {
             },
             // Nothing that goes wrong online may take the app down: it is logged, and the
             // coordinator reports it as the mix's state (the library's mix plays on).
-            scope = CoroutineScope(
-                SupervisorJob() + Dispatchers.Default +
-                    CoroutineExceptionHandler { _, error ->
-                        Log.e("ONLINE_MIX", "online mix stopped", error)
-                        DiagnosticsLog.error("ONLINE_MIX", "online mix stopped", error)
-                    },
-            ),
+            scope = scope,
             // Ids, counts and timings only.
             log = { line ->
                 Log.i("ONLINE_MIX", line)
                 DiagnosticsLog.line("ONLINE_MIX", line.removePrefix("ONLINE_MIX "))
             },
             onError = { what, error -> DiagnosticsLog.error("ONLINE_MIX", what, error) },
-        )
+        ).also { coordinator ->
+            // A check finished in Downloads: the mix that waited for it carries on now.
+            scope.launch { engine.verificationEvents.collect { if (it.accepted) coordinator.retryAfterSignIn() } }
+        }
     }
 }
 

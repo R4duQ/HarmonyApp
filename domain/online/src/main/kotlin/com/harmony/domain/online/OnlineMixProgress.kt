@@ -61,10 +61,11 @@ fun OnlineMixState.progress(): OnlineProgress = when (val s = seed) {
         when {
             preparing != null -> OnlineProgress.Preparing(preparing.track, preparing.progress)
             ready != null -> OnlineProgress.Ready(ready.track)
+            // The mix waits for that sign-in before trying any other song.
+            candidates.any { it.stage == CandidateStage.NOT_VERIFIED } -> OnlineProgress.Stopped(StopReason.NEEDS_SIGN_IN)
             candidates.isEmpty() || candidates.any {
                 it.stage == CandidateStage.FOUND || (it.stage == CandidateStage.RETRY_LATER && it.retryAtMillis != null)
             } -> OnlineProgress.Working
-            candidates.any { it.stage == CandidateStage.NOT_VERIFIED } -> OnlineProgress.Stopped(StopReason.NEEDS_SIGN_IN)
             candidates.any { it.stage == CandidateStage.HELD } -> {
                 val detail = candidates.first { it.stage == CandidateStage.HELD }.detail
                 if (detail.orEmpty().contains("wi-fi", ignoreCase = true)) OnlineProgress.Stopped(StopReason.WAITING_FOR_WIFI)
