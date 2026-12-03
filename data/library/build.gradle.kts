@@ -14,6 +14,7 @@ dependencies {
     implementation(libs.paging.runtime)
     implementation(projects.core.model)
     implementation(projects.core.common)
+    implementation(projects.core.datastore) // Dolby playback/download switches
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)

@@ -60,7 +60,8 @@ object PlaybackProvidesModule {
         @ApplicationContext context: Context,
         artworkCache: ArtworkCache,
         remoteMedia: com.harmony.playback.service.connect.RemoteMedia,
-    ): HarmonyPlayer = HarmonyPlayer(context, artworkCache, remoteMedia)
+        dolby: com.harmony.domain.library.dolby.DolbyVersionRepository,
+    ): HarmonyPlayer = HarmonyPlayer(context, artworkCache, remoteMedia, dolby)
 
 }
 

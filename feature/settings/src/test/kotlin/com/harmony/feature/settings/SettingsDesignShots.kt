@@ -41,7 +41,7 @@ class SettingsDesignShots {
             override suspend fun upsert(tracks: List<ScannedTrack>) {}
             override suspend fun removeByUris(uris: List<String>) {}
         }
-        val vm = SettingsViewModel(SettingsRepository(rule.activity.applicationContext), ScanLibraryUseCase(scanner, writer))
+        val vm = SettingsViewModel(SettingsRepository(rule.activity.applicationContext), ScanLibraryUseCase(scanner, writer), { true })
         rule.mainClock.autoAdvance = false
         rule.setContent { HarmonyTheme(darkTheme = false, dynamicColors = false) { SettingsScreen(onBack = {}, viewModel = vm) } }
         repeat(8) { Thread.sleep(120); rule.mainClock.advanceTimeBy(500); rule.waitForIdle() }

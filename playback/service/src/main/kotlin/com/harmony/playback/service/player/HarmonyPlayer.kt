@@ -16,6 +16,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.mp3.Mp3Extractor
 import com.harmony.core.eq.AudioOutputMonitor
@@ -29,6 +30,8 @@ import com.harmony.core.media.artwork.ArtworkProvider
 import com.harmony.core.model.EqSettings
 import com.harmony.core.model.ReplayGainMode
 import com.harmony.core.model.Song
+import com.harmony.domain.library.dolby.DolbyVersion
+import com.harmony.domain.library.dolby.DolbyVersionRepository
 import com.harmony.domain.playback.AudioLevels
 import com.harmony.domain.playback.ClarityLive
 import com.harmony.domain.playback.ClarityTelemetrySource
@@ -73,6 +76,8 @@ class HarmonyPlayer(
     private val artworkCache: ArtworkCache,
     /** A computer's songs in the queue (Universal Queue, stage 6): read from the phone's copy or the computer. */
     private val remoteMedia: com.harmony.playback.service.connect.RemoteMedia? = null,
+    /** Songs' Dolby versions: a song plays from its own when there is one this phone can decode. */
+    private val dolby: DolbyVersionRepository? = null,
 ) {
 
     /** One ExoPlayer and the equalizer engine in its sink. */
@@ -105,6 +110,14 @@ class HarmonyPlayer(
     private val outputMonitor: AudioOutputMonitor
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /**
+     * The songs (by their own file's URI) whose Dolby version the players were
+     * given, and the ones whose Dolby version failed to play this session and
+     * so play from their own file. Main thread only, like the players.
+     */
+    private val dolbyInUse = mutableMapOf<String, DolbyVersion>()
+    private val dolbyRefused = mutableSetOf<String>()
 
     init {
         engines = listOf(buildEngine(handleAudioFocus = true), buildEngine(handleAudioFocus = false))
@@ -168,7 +181,7 @@ class HarmonyPlayer(
             setEqEnabled(false)
         }
         val exo = ExoPlayer.Builder(context, renderersFactory(equalizer))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSources(), resilientExtractors()))
+            .setMediaSourceFactory(dolbyAware(DefaultMediaSourceFactory(dataSources(), resilientExtractors())))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -216,6 +229,19 @@ class HarmonyPlayer(
             error,
         )
         EqDebug.decoderError(error.errorCodeName, position, error.cause?.message)
+
+        // A Dolby version that will not play: the same song from its own file, at the same spot.
+        val failedItem = player.currentMediaItem
+        val ownUri = failedItem?.localConfiguration?.uri?.toString()
+        if (ownUri != null && dolbyInUse.remove(ownUri) != null) {
+            dolbyRefused += ownUri
+            Log.w(TAG, "The Dolby version of item $index did not play; playing its own file.")
+            // A different cache key makes the players build the source again (see dolbyAware).
+            player.replaceMediaItem(index, failedItem.buildUpon().setCustomCacheKey(OWN_FILE_KEY).build())
+            player.seekTo(index, position)
+            player.prepare()
+            return
+        }
 
         // A corrupt frame in an offline file: hop 200 ms past it and play on,
         // rather than retry the same spot (which fails again) and lose the
@@ -312,6 +338,8 @@ class HarmonyPlayer(
     }
 
     private fun replayGainDbFor(item: MediaItem?): Float {
+        // The song's ReplayGain was measured on its own file; a Dolby mix is levelled differently.
+        if (item?.localConfiguration?.uri?.toString() in dolbyInUse) return 0f
         val song = item?.mediaId?.let(songsById::get)
         val extras = item?.mediaMetadata?.extras
         val track = ReplayGainMetadata.gain(extras, ReplayGainMetadata.TRACK) ?: song?.replayGainTrackDb
@@ -429,6 +457,44 @@ class HarmonyPlayer(
         val base: androidx.media3.datasource.DataSource.Factory =
             remoteMedia?.let { RemoteMediaDataSource.Factory(it, http) } ?: http
         return androidx.media3.datasource.DefaultDataSource.Factory(context, base)
+    }
+
+    /**
+     * Gives the players a song's Dolby version in place of its own file, when
+     * [DolbyVersionRepository.playableFor] has one. Only what is decoded
+     * changes: the queue keeps the song's own item and URI, so the session,
+     * Connect and the history see the same song as before.
+     */
+    private fun dolbyAware(base: MediaSource.Factory): MediaSource.Factory = object : MediaSource.Factory by base {
+        override fun createMediaSource(mediaItem: MediaItem): MediaSource =
+            base.createMediaSource(dolbyItemFor(mediaItem) ?: mediaItem)
+    }
+
+    private fun dolbyItemFor(item: MediaItem): MediaItem? {
+        val repository = dolby ?: return null
+        val local = item.localConfiguration ?: return null
+        val ownUri = local.uri.toString()
+        if (local.customCacheKey == OWN_FILE_KEY || ownUri in dolbyRefused) return null
+        val version = repository.playableFor(ownUri) ?: return null.also { dolbyInUse.remove(ownUri) }
+        // A Dolby file deleted since it was downloaded: the song plays from its own file,
+        // and the version is forgotten. Anything passing (a busy provider) tries the version;
+        // if that fails, recoverFrom falls back.
+        val readable = try {
+            context.contentResolver.openAssetFileDescriptor(android.net.Uri.parse(version.uri), "r")
+                ?.also { it.close() } != null
+        } catch (_: java.io.FileNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            true
+        }
+        if (!readable) {
+            scope.launch(Dispatchers.IO) { runCatching { repository.forget(version.uri) } }
+            return null
+        }
+        dolbyInUse[ownUri] = version
+        return item.buildUpon().setUri(version.uri).setMimeType(null).build()
     }
 
     private fun resilientExtractors(): DefaultExtractorsFactory = DefaultExtractorsFactory()
@@ -579,6 +645,8 @@ class HarmonyPlayer(
         const val WATCHDOG_EVERY_MS = 1_000L
         const val STALL_AFTER_MS = 3_000L
         const val MAX_NUDGES_PER_ITEM = 5
+        /** Marks a song's item that must play from its own file (its Dolby version failed). */
+        const val OWN_FILE_KEY = "harmony:own-file"
 
         /** Errors that mean "this stretch of the file is bad", where hopping past it helps. */
         val CORRUPT_STRETCH_ERRORS = setOf(

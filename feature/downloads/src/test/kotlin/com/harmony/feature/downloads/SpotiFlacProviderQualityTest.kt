@@ -77,4 +77,34 @@ class SpotiFlacProviderQualityTest {
     @Test fun explicitlyNonLosslessOptionsAreExcludedEvenWithKnownNames() {
         assertNull(SpotiFlacProviderQuality.select("tidal-web", hiRes, listOf(SpotiFlacQualityOption("HI_RES_LOSSLESS", "spatial"))))
     }
+
+    // -- A song's Dolby version --------------------------------------------------
+
+    private val anyDolby: (com.harmony.domain.library.dolby.DolbyCodec) -> Boolean = { true }
+
+    @Test fun dolbyAsksTidalForAtmosAndAmazonForDolbyDigitalPlus() {
+        assertEquals("DOLBY_ATMOS", SpotiFlacProviderQuality.selectDolby("tidal-web", tidal, anyDolby))
+        // Amazon's AC-4 is never asked for: it can't be checked after decryption.
+        assertEquals("eac3", SpotiFlacProviderQuality.selectDolby("amazon", amazon, anyDolby))
+    }
+
+    @Test fun dolbyOnlyWhenThePhoneHasTheDecoder() {
+        assertNull(SpotiFlacProviderQuality.selectDolby("tidal-web", tidal) { false })
+        assertNull(SpotiFlacProviderQuality.selectDolby("amazon", amazon) { false })
+    }
+
+    @Test fun dolbyNeverFromSourcesWithoutIt() {
+        assertNull(SpotiFlacProviderQuality.selectDolby("qobuz-web", qobuz, anyDolby))
+        assertNull(SpotiFlacProviderQuality.selectDolby("deezer", listOf(SpotiFlacQualityOption("LOSSLESS", "lossless")), anyDolby))
+        // A package that stopped offering it.
+        assertNull(SpotiFlacProviderQuality.selectDolby("tidal-web", tidal.drop(1), anyDolby))
+        assertNull(SpotiFlacProviderQuality.selectDolby("tidal-web", null, anyDolby))
+    }
+
+    @Test fun aSongsOwnDownloadStillNeverGetsAtmos() {
+        for (format in SpotiFlacOutputFormat.entries) {
+            assertNotEquals("DOLBY_ATMOS", SpotiFlacProviderQuality.select("tidal-web", format, tidal))
+            assertNotEquals("eac3", SpotiFlacProviderQuality.select("amazon", format, amazon))
+        }
+    }
 }

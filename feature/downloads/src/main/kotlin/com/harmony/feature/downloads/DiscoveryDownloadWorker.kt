@@ -34,6 +34,7 @@ class DiscoveryDownloadWorker @AssistedInject constructor(
     private val soulseek: SoulseekClient,
     private val records: DownloadRecordDao,
     statusCenter: DownloadStatusCenter,
+    private val dolby: DolbyCompanionDownloads,
 ) : CoroutineWorker(context, parameters) {
     private val publisher = statusCenter.forOwner(album = true)
     private val batchId get() = inputData.getString("batch") ?: error("Missing playlist selection")
@@ -158,12 +159,14 @@ class DiscoveryDownloadWorker @AssistedInject constructor(
         try {
             var provider: String? = null; var username: String? = null
             val file: File; val extension: String
+            var fromEngine = false
             if (source == DownloadSource.SPOTIFLAC) {
                 val result = spoti.download(track, format, SpotiFlacRequestOwner.DISCOVERY_DOWNLOAD) { p ->
                     publisher.publishActive(ActiveDownload(song.title, "SpotiFLAC", p.detail ?: p.stage.label, p.fraction))
                     DiscoveryTransferProgress.report(batchId, song.key, song.title, p.fraction)
                 }
                 file = result.tempFile; extension = result.outputFormat.extension; provider = result.provider
+                fromEngine = true
             } else {
                 check(soulseek.connectionState.value.status == SoulseekConnectionStatus.CONNECTED) { "Connect Soulseek in Downloads, then resume here." }
                 val preference = if (format == SpotiFlacOutputFormat.MP3_320) SoulseekFormatPreference.MP3_ONLY else SoulseekFormatPreference.FLAC_ONLY
@@ -186,7 +189,7 @@ class DiscoveryDownloadWorker @AssistedInject constructor(
                 "Downloaded recording has a different duration. It was not imported."
             }
             val name = "${song.artist} - ${song.title}.$extension"
-            withContext(NonCancellable + Dispatchers.IO) {
+            val savedUri = withContext(NonCancellable + Dispatchers.IO) {
                 val saved = if (extension == "mp3") downloads.publishStagedMp3(file, name) else downloads.publishStagedFlac(file, name)
                 staged = null
                 update { it.copy(uris = it.uris + (song.key to saved.uri.toString()), errors = it.errors - song.key) }
@@ -194,6 +197,13 @@ class DiscoveryDownloadWorker @AssistedInject constructor(
                     source = source.name, provider = provider, format = extension.uppercase(), bitDepth = info.bitDepth,
                     sampleRateHz = info.sampleRateHz, fileSizeBytes = saved.sizeBytes, downloadedAt = System.currentTimeMillis(),
                     soulseekUsername = username, originalTrackId = song.key, isrc = song.isrc))
+                saved.uri
+            }
+            // The song is in the library; its Dolby version, when a source has one, comes next.
+            if (fromEngine && extension == "flac") {
+                dolby.fetch(track, savedUri, name, emptyList(), SpotiFlacRequestOwner.DISCOVERY_DOWNLOAD) { p ->
+                    publisher.publishActive(ActiveDownload(song.title, "SpotiFLAC", p.detail ?: "Dolby Atmos version…", p.fraction))
+                }
             }
         } finally { staged?.delete() }
     }

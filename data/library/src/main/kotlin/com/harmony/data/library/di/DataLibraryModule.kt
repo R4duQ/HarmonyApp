@@ -47,4 +47,8 @@ abstract class DataLibraryModule {
 
     @Binds @Singleton
     abstract fun bindFavoritesRepository(impl: FavoritesRepositoryImpl): FavoritesRepository
+
+    @Binds @Singleton
+    abstract fun bindDolbyVersions(impl: com.harmony.data.library.DolbyVersionRepositoryImpl):
+        com.harmony.domain.library.dolby.DolbyVersionRepository
 }

@@ -424,6 +424,21 @@ private fun CentreCard(
                                 .padding(horizontal = 7.dp, vertical = 2.dp),
                         )
                     }
+                    LocalSongBadge.current(song)?.let { badge ->
+                        Text(
+                            badge,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                            color = palette.accent,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .clip(CircleShape)
+                                .border(1.dp, palette.accent.copy(alpha = 0.5f), CircleShape)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
                     Text(
                         formatDuration(song.durationMs),
                         fontSize = 11.sp,

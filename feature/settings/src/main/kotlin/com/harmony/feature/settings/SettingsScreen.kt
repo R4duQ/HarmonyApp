@@ -72,7 +72,11 @@ import javax.inject.Inject
 class SettingsViewModel @Inject constructor(
     private val settings: SettingsRepository,
     private val scanLibrary: ScanLibraryUseCase,
+    decoders: com.harmony.domain.library.dolby.DolbyDecoders,
 ) : ViewModel() {
+
+    /** Whether this phone has a Dolby decoder at all (Atmos plays only through it). */
+    val phonePlaysDolby: Boolean = com.harmony.domain.library.dolby.DolbyCodec.entries.any(decoders::canDecode)
 
     val state: StateFlow<UserSettings> = settings.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserSettings())
@@ -128,6 +132,8 @@ class SettingsViewModel @Inject constructor(
 
     fun setOnlineMixSource(source: String) = launch { settings.setOnlineMixSource(source) }
     fun setKeepPlayingAfterSwipe(on: Boolean) = launch { settings.setKeepPlayingAfterSwipe(on) }
+    fun setDolbyPlayback(on: Boolean) = launch { settings.setDolbyPlayback(on) }
+    fun setDolbyDownloads(on: Boolean) = launch { settings.setDolbyDownloads(on) }
     fun setCrossfade(seconds: Int) = launch { settings.setCrossfadeSeconds(seconds) }
     fun setReplayGain(mode: ReplayGainMode) = launch { settings.setReplayGainMode(mode) }
     fun setSmartFamiliarity(value: Float) = launch { settings.setSmartShuffleFamiliarity(value) }
@@ -237,6 +243,11 @@ fun SettingsScreen(
                 stringResource(if (state.keepPlayingAfterSwipe) R.string.settings_keep_playing_on else R.string.settings_keep_playing_off),
                 state.keepPlayingAfterSwipe, viewModel::setKeepPlayingAfterSwipe,
             )
+            SettingSwitch(
+                stringResource(R.string.settings_dolby),
+                stringResource(if (viewModel.phonePlaysDolby) R.string.settings_dolby_body else R.string.settings_dolby_no_decoder),
+                state.dolbyPlayback, viewModel::setDolbyPlayback,
+            )
             SettingLink(stringResource(R.string.settings_sound), stringResource(R.string.settings_sound_body), onOpenEqualizer)
         }
 
@@ -289,6 +300,11 @@ fun SettingsScreen(
         SettingsSection(stringResource(R.string.settings_adding)) {
             SettingSwitch(stringResource(R.string.settings_parallel), stringResource(R.string.settings_parallel_body),
                 state.experimentalParallelDownloads, viewModel::setExperimentalParallelDownloads)
+            SettingSwitch(
+                stringResource(R.string.settings_dolby_downloads),
+                stringResource(if (viewModel.phonePlaysDolby) R.string.settings_dolby_downloads_body else R.string.settings_dolby_no_decoder),
+                state.dolbyDownloads, viewModel::setDolbyDownloads,
+            )
             Text(stringResource(R.string.settings_sources_note), style = T.bodySmall, color = r.muted,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         }

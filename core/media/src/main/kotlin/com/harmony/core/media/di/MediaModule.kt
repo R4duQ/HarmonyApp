@@ -18,6 +18,11 @@ abstract class MediaBindsModule {
     @Binds
     @Singleton
     abstract fun bindMediaScanGateway(impl: LibraryScanner): MediaScanGateway
+
+    @Binds
+    @Singleton
+    abstract fun bindDolbyDecoders(impl: com.harmony.core.media.dolby.AndroidDolbyDecoders):
+        com.harmony.domain.library.dolby.DolbyDecoders
 }
 
 @Module

@@ -72,6 +72,7 @@ class AlbumDownloadWorker @AssistedInject constructor(
     private val analysis: AnalysisRepository,
     private val settings: SettingsRepository,
     private val playback: com.harmony.domain.playback.PlaybackController,
+    private val dolby: DolbyCompanionDownloads,
     downloadStatusCenter: DownloadStatusCenter,
 ) : CoroutineWorker(context, parameters) {
     private val status = downloadStatusCenter.forOwner(album = true)
@@ -449,7 +450,7 @@ class AlbumDownloadWorker @AssistedInject constructor(
             val name = AlbumFiles.trackFileName(track, multiDisc, extension)
             val folders = AlbumFiles.albumFolders(album.artist, album.title)
             // Finish the short publish/checkpoint transaction even if Pause is tapped during the copy.
-            withContext(NonCancellable + Dispatchers.IO) {
+            val savedUri = withContext(NonCancellable + Dispatchers.IO) {
                 val saved = if (extension == "mp3") downloads.publishStagedMp3(file, name, folders)
                     else downloads.publishStagedFlac(file, name, folders)
                 staged = null
@@ -459,8 +460,16 @@ class AlbumDownloadWorker @AssistedInject constructor(
                     source = album.source, provider = provider, format = extension.uppercase(), bitDepth = info.bitDepth,
                     sampleRateHz = info.sampleRateHz, fileSizeBytes = saved.sizeBytes,
                     downloadedAt = System.currentTimeMillis(), soulseekUsername = username, originalTrackId = track.id, isrc = null))
+                saved.uri
             }
             downloaded?.let { spoti.reportImported(it, android.os.SystemClock.elapsedRealtime() - importStartedAt) }
+            // The song is in the library; its Dolby version, when a source has one, comes next.
+            if (downloaded != null && extension == "flac") {
+                dolby.fetch(identified, savedUri, name, folders, SpotiFlacRequestOwner.ALBUM_DOWNLOAD) { p ->
+                    live.show(track.id, ActiveDownload(track.title, displaySource(), p.detail ?: "Dolby Atmos version…", p.fraction, album.id,
+                        trackId = track.id, bytesPerSecond = if (p.downloadedBytes > 0) speed.sample(p.downloadedBytes) else 0L))
+                }
+            }
         } finally { staged?.delete() }
     }
 

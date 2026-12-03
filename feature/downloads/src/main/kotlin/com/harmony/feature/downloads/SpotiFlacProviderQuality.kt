@@ -36,4 +36,26 @@ internal object SpotiFlacProviderQuality {
         "deezer" -> listOf("LOSSLESS")
         else -> emptyList()
     }.map { SpotiFlacQualityOption(it, "lossless") }
+
+    /**
+     * The quality that asks [providerId] for the song's Dolby version, or null
+     * when it has none this phone can play. Tidal's Atmos is Dolby Digital Plus
+     * with Atmos objects; Amazon's "eac3" is Dolby Digital Plus. Amazon's AC-4
+     * is not asked for: Harmony checks an Amazon file by decoding it in full
+     * after decryption, and its FFmpeg has no AC-4 decoder, so a wrongly
+     * decrypted AC-4 file could not be told apart.
+     */
+    fun selectDolby(
+        providerId: String,
+        advertised: List<SpotiFlacQualityOption>?,
+        canDecode: (com.harmony.domain.library.dolby.DolbyCodec) -> Boolean,
+    ): String? {
+        val spatial = advertised.orEmpty().filter { it.kind.equals("spatial", ignoreCase = true) }
+        fun offered(id: String) = spatial.firstOrNull { it.id.equals(id, ignoreCase = true) }?.id
+        return when (providerId) {
+            "tidal-web" -> offered("DOLBY_ATMOS")?.takeIf { canDecode(com.harmony.domain.library.dolby.DolbyCodec.EAC3_JOC) }
+            "amazon" -> offered("eac3")?.takeIf { canDecode(com.harmony.domain.library.dolby.DolbyCodec.EAC3) }
+            else -> null
+        }
+    }
 }

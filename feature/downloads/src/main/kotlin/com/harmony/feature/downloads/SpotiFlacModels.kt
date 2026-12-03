@@ -99,6 +99,9 @@ data class SpotiFlacDownloadedFile(
     val codec: String?,
     val isrc: String?,
     val originalTrackId: String?,
+    /** Set for a song's Dolby version (SpotiFlacDownloadEngine.downloadDolby): what the file holds. */
+    val dolbyCodec: com.harmony.domain.library.dolby.DolbyCodec? = null,
+    val channels: Int? = null,
 )
 
 data class StagedAudioInfo(

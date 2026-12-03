@@ -19,6 +19,8 @@ internal object AmazonDownloadFinalizer {
         response: JSONObject,
         source: File,
         jobDir: File,
+        /** What Amazon was asked for: FLAC/ALAC normally, E-AC-3 for a song's Dolby version. */
+        acceptedCodecs: Set<String> = LOSSLESS_CODECS,
         execute: suspend (List<String>) -> Execution,
     ): Completed {
         if (provider != "amazon") throw Failure("provider", "This finalizer only handles Amazon Music.")
@@ -58,8 +60,12 @@ internal object AmazonDownloadFinalizer {
             ))
             if (!validation.success) throw Failure("decode", "Amazon's audio could not be decoded completely. Retry the download.")
             val codec = INPUT_CODEC.find(validation.output)?.groupValues?.get(1)?.lowercase(Locale.ROOT)
-            if (codec !in setOf("flac", "alac")) {
-                throw Failure("codec", "Amazon did not return verified lossless FLAC or ALAC audio for this download.")
+            if (codec == null || codec !in acceptedCodecs) {
+                throw Failure(
+                    "codec",
+                    if (acceptedCodecs == LOSSLESS_CODECS) "Amazon did not return verified lossless FLAC or ALAC audio for this download."
+                    else "Amazon did not return the Dolby audio asked for.",
+                )
             }
             completed = true
             return Completed(output, checkNotNull(codec))
@@ -91,6 +97,8 @@ internal object AmazonDownloadFinalizer {
         return decoded?.takeIf { it.size == 16 }?.joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
+    val LOSSLESS_CODECS = setOf("flac", "alac")
+    val DOLBY_CODECS = setOf("eac3")
     private val STRATEGIES = setOf("", "ffmpeg.mov_key", "ffmpeg_mov_key", "mov_decryption_key", "mp4_decryption_key", "ffmpeg.mp4_decryption_key")
     private val INPUT_FORMATS = setOf("", "mov", "mp4", "m4a", "mov,mp4,m4a,3gp,3g2,mj2")
     private val INPUT_CODEC = Regex("Stream #0:[^\\r\\n]*?\\bAudio:\\s*([A-Za-z0-9_]+)")

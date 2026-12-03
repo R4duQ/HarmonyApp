@@ -63,6 +63,26 @@ class AmazonDownloadFinalizerTest {
         assertEquals(0, temp.root.listFiles()!!.count { it.name.startsWith("harmony-amazon-") })
     }
 
+    @Test fun aDolbyVersionIsKeptOnlyAsDolbyDigitalPlus() = runBlocking {
+        var calls = 0
+        val result = AmazonDownloadFinalizer.finish("amazon", response(), source(), temp.root, AmazonDownloadFinalizer.DOLBY_CODECS) { args ->
+            if (++calls == 1) mp4(File(args.last()))
+            AmazonDownloadFinalizer.Execution(true, codec("eac3"))
+        }
+        assertEquals("eac3", result.codec)
+        // Asked for Dolby, a FLAC is not what was asked for either; and the default stays lossless-only.
+        for ((accepted, actual) in listOf(AmazonDownloadFinalizer.DOLBY_CODECS to "flac", AmazonDownloadFinalizer.LOSSLESS_CODECS to "eac3")) {
+            var n = 0
+            val f = failure {
+                AmazonDownloadFinalizer.finish("amazon", response(), source(), temp.root, accepted) { args ->
+                    if (++n == 1) mp4(File(args.last()))
+                    AmazonDownloadFinalizer.Execution(true, codec(actual))
+                }
+            }
+            assertEquals("codec", f.stage)
+        }
+    }
+
     @Test fun neverRunsForOtherProviders() = runBlocking {
         for (provider in listOf("tidal-web", "qobuz-web", "deezer")) {
             val f = failure { AmazonDownloadFinalizer.finish(provider, response(), source(), temp.root) { error("must not execute") } }

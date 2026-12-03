@@ -1,5 +1,6 @@
 package com.harmony.feature.downloads
 
+import com.harmony.domain.library.dolby.DolbyFolders
 import kotlinx.coroutines.ensureActive
 
 import android.app.DownloadManager
@@ -613,6 +614,38 @@ class MusicDownloadRepository @Inject constructor(
             }
         }
 
+    /**
+     * Saves a song's Dolby version where the library scan leaves it out
+     * (DolbyFolders): "Music/Harmony/Dolby Atmos/<artist>/<album>", or a
+     * "Harmony Dolby Atmos" folder inside the chosen download folder. It is
+     * reached through its song, so it is never listed twice.
+     */
+    suspend fun publishStagedDolby(tempFile: File, suggestedFileName: String, subfolders: List<String> = emptyList()): ConvertedFlac =
+        withContext(Dispatchers.IO) {
+            val requestedName = sanitizeFileName(suggestedFileName).let {
+                if (it.endsWith(".m4a", ignoreCase = true)) it else "$it.m4a"
+            }
+            try {
+                val folders = AlbumFiles.folders(subfolders)
+                val customFolder = selectedDownloadFolderUri()
+                val destination = if (customFolder == null) {
+                    publishAudioToMediaStore(
+                        tempFile, requestedName, "audio/mp4", "Dolby Atmos", folders,
+                        base = "${Environment.DIRECTORY_MUSIC}/${DolbyFolders.MEDIA_STORE_PARENT}/${DolbyFolders.MEDIA_STORE_NAME}",
+                    )
+                } else {
+                    publishAudioToTree(tempFile, requestedName, "audio/mp4", "Dolby Atmos", customFolder, listOf(DolbyFolders.TREE_NAME) + folders)
+                }
+                val size = context.contentResolver.openAssetFileDescriptor(destination, "r")
+                    ?.use { it.length }
+                    ?.takeIf { it >= 0L }
+                    ?: tempFile.length()
+                ConvertedFlac(destination, requestedName, size)
+            } finally {
+                runCatching { tempFile.delete() }
+            }
+        }
+
     /** Publish a locally encoded SpotiFLAC MP3 through the same download folder. */
     suspend fun publishStagedMp3(tempFile: File, suggestedFileName: String, subfolders: List<String> = emptyList()): ConvertedFlac =
         withContext(Dispatchers.IO) {
@@ -1014,12 +1047,13 @@ class MusicDownloadRepository @Inject constructor(
         mimeType: String,
         formatLabel: String,
         subfolders: List<String> = emptyList(),
+        base: String = "${Environment.DIRECTORY_MUSIC}/Harmony/Downloads",
     ): Uri {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Audio.Media.DISPLAY_NAME, requestedName)
             put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
-            put(MediaStore.Audio.Media.RELATIVE_PATH, AlbumFiles.relativePath("${Environment.DIRECTORY_MUSIC}/Harmony/Downloads", subfolders))
+            put(MediaStore.Audio.Media.RELATIVE_PATH, AlbumFiles.relativePath(base, subfolders))
             put(MediaStore.Audio.Media.IS_PENDING, 1)
         }
         val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)

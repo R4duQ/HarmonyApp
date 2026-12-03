@@ -156,6 +156,7 @@ import com.harmony.feature.player.neu.NeuTool
 import com.harmony.feature.player.neu.NeuTools
 import com.harmony.feature.player.neu.asPlayerPalette
 import com.harmony.feature.player.neu.audioFields
+import com.harmony.feature.player.neu.AudioFact
 import com.harmony.feature.player.neu.interStyle
 import com.harmony.feature.player.neu.neuPalette
 import com.harmony.core.model.PlayerState
@@ -248,13 +249,22 @@ fun NowPlayingScreen(
 
     val song = state.currentSong
     val context = LocalContext.current
+    val dolbyPlayable by viewModel.dolbyPlayable.collectAsStateWithLifecycle()
+    // On a computer (Connect) the song's own file plays there, not the phone's Dolby version.
+    val dolbyVersion = song?.takeIf { connectState.active == null }
+        ?.let { dolbyPlayable[com.harmony.domain.library.dolby.DolbyKeys.song(it.uri)] }
     val audioInfo by produceState<MiniPlayerAudioInfo?>(
         initialValue = song?.let { MiniPlayerAudioInfo.initial(it) },
         key1 = song?.id,
         key2 = song?.uri,
+        key3 = dolbyVersion,
     ) {
         // Show the metadata already stored on Song immediately, then refine
         // it off the main thread from the actual audio track/container.
+        if (dolbyVersion != null) {
+            value = MiniPlayerAudioInfo.dolby(dolbyVersion)
+            return@produceState
+        }
         value = song?.let { MiniPlayerAudioInfo.initial(it) }
         value = song?.let { resolveMiniPlayerAudioInfo(context, it) }
     }
@@ -598,7 +608,14 @@ internal fun ColumnScope.NowPlayingBody(
     var menuOpen by remember { mutableStateOf(false) }
     var showDetails by rememberSaveable { mutableStateOf(false) }
     val tag = formatTagFor(audioInfo, song?.bitDepth)
-    val fields = audioInfo?.let { audioFields(it.format, it.sampleRateHz, song?.bitDepth, it.bitrateKbps) }.orEmpty()
+    val fields = audioInfo?.let { info ->
+        if (info.dolby != null) {
+            // Dolby audio has no bit depth; its channels say more.
+            audioFields(info.format, info.sampleRateHz, null, info.bitrateKbps).map { fact ->
+                if (fact.label == "BIT DEPTH") AudioFact("CHANNELS", info.channels?.let(::channelLayout) ?: "—") else fact
+            }
+        } else audioFields(info.format, info.sampleRateHz, song?.bitDepth, info.bitrateKbps)
+    }.orEmpty()
     val gestureScope = rememberCoroutineScope()
     val still = com.harmony.core.ui.theme.reducedMotion
     val anchor = remember { DetailsAnchor() }

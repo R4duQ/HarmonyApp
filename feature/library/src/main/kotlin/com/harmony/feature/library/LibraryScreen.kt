@@ -461,6 +461,23 @@ private fun SongsTab(
     palette: EditorialPalette,
     arcMode: Boolean,
 ) {
+    val dolbyPlayable by viewModel.dolbyPlayable.collectAsStateWithLifecycle()
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.harmony.core.ui.component.LocalSongBadge provides { song ->
+            dolbyPlayable[com.harmony.domain.library.dolby.DolbyKeys.song(song.uri)]
+                ?.let { if (it.codec.isAtmos) "ATMOS" else "DOLBY" }
+        },
+    ) { SongsTabContent(viewModel, songs, palette, arcMode) }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun SongsTabContent(
+    viewModel: LibraryViewModel,
+    songs: LazyPagingItems<Song>,
+    palette: EditorialPalette,
+    arcMode: Boolean,
+) {
     var addToPlaylistSongId by remember { mutableStateOf<Long?>(null) }
     if (songs.itemCount == 0) {
         EmptyState(

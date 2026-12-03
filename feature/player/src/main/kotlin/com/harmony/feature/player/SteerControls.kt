@@ -205,6 +205,11 @@ internal fun pickReason(decision: QueuedDecision?): String? = decision?.let {
  */
 internal fun formatTagFor(info: MiniPlayerAudioInfo?, bitDepth: Int?): Pair<String, String>? {
     info ?: return null
+    info.dolby?.let { codec ->
+        // "Dolby Atmos": the version the phone decodes, not the song's FLAC.
+        val spoken = listOfNotNull(codec.label, info.channels?.let(::channelLayout)?.let { "$it channels" }).joinToString(", ")
+        return codec.label to spoken
+    }
     val khz = info.sampleRateHz?.takeIf { it > 0 }?.let { hz ->
         val k = hz / 1000.0
         if (k % 1.0 == 0.0) k.toInt().toString() else "%.1f".format(java.util.Locale.ROOT, k)
@@ -280,4 +285,14 @@ internal fun ReasonFormatLine(
         }
         if (tag != null) com.harmony.core.ui.room.FormatTag(tag.first, spoken = tag.second)
     }
+}
+
+/** 6 → "5.1", 8 → "7.1", 2 → "2.0"; others as a count. */
+internal fun channelLayout(channels: Int): String = when (channels) {
+    1 -> "1.0"
+    2 -> "2.0"
+    3 -> "2.1"
+    6 -> "5.1"
+    8 -> "7.1"
+    else -> channels.toString()
 }
