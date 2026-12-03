@@ -201,9 +201,10 @@ class DiscoveryDownloadWorker @AssistedInject constructor(
             }
             // The song is in the library; its Dolby version, when a source has one, comes next.
             if (fromEngine && extension == "flac") {
-                dolby.fetch(track, savedUri, name, emptyList(), SpotiFlacRequestOwner.DISCOVERY_DOWNLOAD) { p ->
+                val outcome = dolby.fetch(track, savedUri, name, emptyList(), SpotiFlacRequestOwner.DISCOVERY_DOWNLOAD) { p ->
                     publisher.publishActive(ActiveDownload(song.title, "SpotiFLAC", p.detail ?: "Dolby Atmos version…", p.fraction))
                 }
+                android.util.Log.i("HarmonyDolby", "${song.title}: ${outcome.note}")
             }
         } finally { staged?.delete() }
     }

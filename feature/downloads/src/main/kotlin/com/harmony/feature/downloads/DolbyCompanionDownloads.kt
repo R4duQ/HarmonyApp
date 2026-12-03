@@ -2,6 +2,7 @@ package com.harmony.feature.downloads
 
 import android.net.Uri
 import android.util.Log
+import com.harmony.domain.library.dolby.DolbyCodec
 import com.harmony.domain.library.dolby.DolbyVersion
 import com.harmony.domain.library.dolby.DolbyVersionRepository
 import kotlinx.coroutines.CancellationException
@@ -23,9 +24,12 @@ class DolbyCompanionDownloads @Inject constructor(
     private val downloads: MusicDownloadRepository,
     private val versions: DolbyVersionRepository,
 ) {
+    /** What came of asking: the version kept, or none, with a line that says why. */
+    class Outcome(val version: DolbyVersion?, val note: String)
+
     /**
-     * Returns the version kept, or null when there is none (or it is not wanted).
-     * [songUri] is the FLAC just saved; [subfolders] mirror its folders.
+     * [songUri] is the FLAC just saved; [subfolders] mirror its folders. Never
+     * throws but for cancellation: no Dolby version is a normal answer.
      */
     suspend fun fetch(
         track: IdentifiedTrack,
@@ -34,17 +38,27 @@ class DolbyCompanionDownloads @Inject constructor(
         subfolders: List<String>,
         owner: SpotiFlacRequestOwner,
         onProgress: (SpotiFlacTransferProgress) -> Unit,
-    ): DolbyVersion? {
-        if (!versions.downloadsWanted()) return null
+    ): Outcome {
+        if (!versions.downloadsWanted()) {
+            return Outcome(
+                null,
+                if (DolbyCodec.entries.none(versions::canDecode)) "No Dolby Atmos: this phone has no Dolby decoder."
+                else "No Dolby Atmos: it is off in Settings (Also get Dolby Atmos).",
+            )
+        }
         val downloaded = try {
             engine.downloadDolby(track, owner, versions::canDecode, onProgress)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
-            Log.i(TAG, "No Dolby version kept: ${(e as? SpotiFlacException)?.errorType ?: e.javaClass.simpleName}")
-            return null
+            val type = (e as? SpotiFlacException)?.errorType ?: e.javaClass.simpleName
+            Log.i(TAG, "No Dolby version kept: $type")
+            return Outcome(null, noteFor(e as? SpotiFlacException, type))
         }
-        val codec = downloaded.dolbyCodec ?: run { downloaded.tempFile.delete(); return null }
+        val codec = downloaded.dolbyCodec ?: run {
+            downloaded.tempFile.delete()
+            return Outcome(null, "No Dolby Atmos: the file was not Dolby audio (no_dolby_version).")
+        }
         return try {
             val importStartedAt = android.os.SystemClock.elapsedRealtime()
             val saved = downloads.publishStagedDolby(downloaded.tempFile, fileName.substringBeforeLast('.') + ".m4a", subfolders)
@@ -59,18 +73,36 @@ class DolbyCompanionDownloads @Inject constructor(
             )
             versions.record(version)
             engine.reportImported(downloaded, android.os.SystemClock.elapsedRealtime() - importStartedAt)
-            version
+            Outcome(version, "${codec.label} kept, from ${providerName(downloaded.provider)}.")
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
             Log.w(TAG, "The Dolby version could not be saved", e)
-            null
+            Outcome(null, "No Dolby Atmos: it downloaded but could not be saved (${e.javaClass.simpleName}).")
         } finally {
             downloaded.tempFile.delete()
         }
     }
 
+    private fun noteFor(e: SpotiFlacException?, type: String): String = when (type) {
+        "no_dolby_source" -> "No Dolby Atmos: no installed source offers it (Tidal's or Amazon's package does not list Dolby Atmos). ($type)"
+        "no_dolby_version" -> "No Dolby Atmos: ${providerName(e?.provider)} sent no Dolby audio for this song. ($type)"
+        "amazon_finalization_failed" -> {
+            val stage = e?.technicalDetails?.let { STAGE.find(it)?.groupValues?.get(1) } ?: "unknown"
+            "No Dolby Atmos: ${e?.message?.trim()?.removeSuffix(".") ?: "Amazon's file could not be finished"}. ($type, $stage)"
+        }
+        else -> "No Dolby Atmos: ${e?.message?.trim()?.removeSuffix(".") ?: "the request failed"}. ($type)"
+    }
+
+    private fun providerName(id: String?) = when (id) {
+        "tidal-web", "tidal" -> "Tidal"
+        "amazon" -> "Amazon"
+        null, "" -> "the source"
+        else -> id
+    }
+
     private companion object {
         const val TAG = "HarmonyDolby"
+        val STAGE = Regex("\"amazon_stage\"\\s*:\\s*\"([a-z0-9_]+)\"")
     }
 }

@@ -31,6 +31,7 @@ class DownloadsViewModel @Inject constructor(
     private val spectralInspector: SpectralInspector,
     private val soulseekClient: SoulseekClient,
     private val spotiFlacEngine: SpotiFlacDownloadEngine,
+    private val dolby: DolbyCompanionDownloads,
     private val downloadRecordDao: DownloadRecordDao,
     private val scanLibrary: ScanLibraryUseCase,
     private val settings: SettingsRepository,
@@ -1351,6 +1352,12 @@ class DownloadsViewModel @Inject constructor(
                     originalTrackId = downloaded.originalTrackId,
                     isrc = downloaded.isrc,
                 )
+                // The song is saved; its Dolby Atmos version, when a source has one, comes next.
+                val dolbyNote = if (downloaded.outputFormat.isLosslessOutput) {
+                    dolby.fetch(track, saved.uri, saved.displayName, emptyList(), SpotiFlacRequestOwner.DOWNLOADS) { progress ->
+                        _state.update { it.copy(spotiFlacTransfer = progress, message = progress.detail ?: "Looking for the Dolby Atmos version…") }
+                    }.note
+                } else null
                 _state.update {
                     it.copy(
                         isSpotiFlacDownloading = false,
@@ -1369,6 +1376,7 @@ class DownloadsViewModel @Inject constructor(
                     fileNameOverride = saved.displayName,
                     source = DownloadSource.SPOTIFLAC,
                 )
+                if (dolbyNote != null) _state.update { it.copy(message = listOfNotNull(it.message, dolbyNote).joinToString(" ")) }
             } catch (cancelled: CancellationException) {
                 _state.update {
                     it.copy(
