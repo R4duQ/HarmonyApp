@@ -4,6 +4,16 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 187 — Dolby Atmos for single songs, and why a song has none
+
+- **A song downloaded on its own gets its Dolby Atmos version too,** like album and Discover
+  downloads already did.
+- **Every download says what came of its Atmos:** "Dolby Atmos kept, from Tidal." or "No Dolby
+  Atmos:" with the reason and a code: no Dolby decoder on this phone, switched off in Settings,
+  no installed source offers Atmos, the source sent none for this song, or which of Amazon's
+  steps failed. A single song shows it on its result line in Downloads; an album, under each
+  downloaded song.
+
 ## Build 186 — Dolby Atmos
 
 On a phone with a Dolby decoder (most Samsung, Xiaomi, OnePlus, Motorola and Sony phones;
