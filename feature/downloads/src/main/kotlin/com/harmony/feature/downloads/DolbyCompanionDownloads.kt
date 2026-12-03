@@ -60,6 +60,8 @@ class DolbyCompanionDownloads @Inject constructor(
         } catch (e: Exception) {
             val type = (e as? SpotiFlacException)?.errorType ?: e.javaClass.simpleName
             Log.i(TAG, "No Dolby version kept: $type")
+            // A source wants a check: Downloads shows it, with its button, until it is done.
+            (e as? SpotiFlacException)?.let(engine::setAside)
             return Outcome(null, noteFor(e as? SpotiFlacException, type))
         }
         val codec = downloaded.dolbyCodec ?: run {
@@ -94,6 +96,7 @@ class DolbyCompanionDownloads @Inject constructor(
     private fun noteFor(e: SpotiFlacException?, type: String): String = when (type) {
         "no_dolby_source" -> "No Dolby Atmos: no installed source offers it (Tidal's or Amazon's package does not list Dolby Atmos). ($type)"
         "no_dolby_version" -> "No Dolby Atmos: ${providerName(e?.provider)} sent no Dolby audio for this song. ($type)"
+        "verification_required" -> "No Dolby Atmos: ${providerName(e?.provider)} wants a check first (above). Then download the song again. ($type)"
         "amazon_finalization_failed" -> {
             val stage = e?.technicalDetails?.let { STAGE.find(it)?.groupValues?.get(1) } ?: "unknown"
             "No Dolby Atmos: ${e?.message?.trim()?.removeSuffix(".") ?: "Amazon's file could not be finished"}. ($type, $stage)"

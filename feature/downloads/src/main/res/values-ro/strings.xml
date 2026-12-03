@@ -49,6 +49,8 @@
     <string name="get_checking_sources">Verific sursele fără pierderi…</string>
     <string name="get_check_needed">%1$s cere o verificare rapidă în browser.</string>
     <string name="get_check_needed_body">Până atunci, piesele vin din celelalte surse.</string>
+    <string name="get_check_no_page">Nu a dat încă o pagină de deschis. Până atunci, piesele vin din celelalte surse.</string>
+    <string name="get_check_ask_page">Cere din nou</string>
     <string name="get_paused_until_check">Descărcarea e pe pauză și continuă singură după verificare.</string>
     <string name="get_open_browser">Deschide browserul</string>
     <string name="get_check_again">Am făcut-o, verifică iar</string>

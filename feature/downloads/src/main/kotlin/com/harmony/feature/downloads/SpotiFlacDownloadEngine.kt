@@ -1,5 +1,7 @@
 package com.harmony.feature.downloads
 
+import com.harmony.core.common.crash.DiagnosticsLog
+
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
@@ -1192,6 +1194,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     put("requested_output_format", if (dolby != null) "DOLBY" else outputFormat.name)
                     put("eligible_providers", JSONArray(listOf(currentProvider)))
                 }
+                logAttempt(currentProvider, providerQuality, response)
 
                 if (response.optBoolean("success", false)) {
                     // SpotiFLAC's official host has a post-download finalization
@@ -1700,7 +1703,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
         put("success", response.optBoolean("success", false))
         put("provider", response.optString("service").ifBlank { response.optString("provider") })
         put("error_type", response.optString("error_type"))
-        put("error", response.optString("error").ifBlank { response.optString("message") })
+        put("error", response.optString("error").ifBlank { response.optString("error_message") }.ifBlank { response.optString("message") })
         put("elapsed_ms", response.optLong("elapsed_ms", -1L))
     }
 
@@ -1715,11 +1718,38 @@ class SpotiFlacDownloadEngine @Inject constructor(
     /** A source delivered: its own check is evidently done; one another source asked for stays shown. */
     private fun noteDelivered(providerId: String?, setAside: SpotiFlacException?) {
         clearSetAsideVerification(providerId)
-        val challenge = actionableVerification(setAside)?.let { failure ->
-            failure.verificationChallenge ?: failure.provider?.let { SpotiFlacVerificationChallenge(providerId = it, pending = true) }
-        }?.copy(verificationUrl = setAside?.verificationUrl, pending = true, authenticated = false) ?: return
-        if (challenge.providerId.equals(providerId, ignoreCase = true)) return
+        if (setAside != null && !setAside.provider.equals(providerId, ignoreCase = true)) setAside(setAside)
+    }
+
+    /**
+     * Keeps a source's check on the Downloads screen when a download went on
+     * without it (another source delivered, or only the Dolby version was
+     * missed). With no page to open, Downloads offers to ask the source again.
+     */
+    fun setAside(failure: SpotiFlacException) {
+        if (!failure.errorType.equals("verification_required", ignoreCase = true)) return
+        val provider = failure.provider ?: failure.verificationChallenge?.providerId ?: return
+        val challenge = (failure.verificationChallenge ?: SpotiFlacVerificationChallenge(providerId = provider)).copy(
+            providerId = provider,
+            verificationUrl = failure.verificationUrl ?: failure.verificationChallenge?.verificationUrl,
+            pending = true,
+            authenticated = false,
+        )
+        DiagnosticsLog.line("DOWNLOAD", "check set aside provider=$provider page=${challenge.verificationUrl != null}")
         setAsideVerificationState.value = challenge
+    }
+
+    /** One line per source asked, for the diagnostics log: never a URL, key or token. */
+    private fun logAttempt(provider: String, quality: String, response: JSONObject) {
+        val ok = response.optBoolean("success", false)
+        val type = response.optString("error_type")
+        val message = response.optString("error").ifBlank { response.optString("error_message") }.ifBlank { response.optString("message") }
+        val page = type.equals("verification_required", ignoreCase = true) && extractSafeVerificationUrl(response) != null
+        DiagnosticsLog.line(
+            "DOWNLOAD",
+            "source=$provider quality=$quality " + if (ok) "ok" else
+                "failed type=${type.ifBlank { "?" }} page=$page error=${SpotiFlacRedaction.redact(message).take(160).replace('\n', ' ')}",
+        )
     }
 
     private fun rememberPendingVerificationTrack(
@@ -2312,6 +2342,10 @@ class SpotiFlacDownloadEngine @Inject constructor(
         // guessing a flow type from arbitrary JSON keys.
         val typedPending = runCatching {
             nativeControl { backend.pendingAuth(providerId) }
+        }.onFailure { failure ->
+            if (failure is CancellationException) throw failure
+            DiagnosticsLog.line("DOWNLOAD", "check page not read provider=$providerId " +
+                "${failure.javaClass.simpleName}: ${SpotiFlacRedaction.redact(failure.message.orEmpty()).take(160)}")
         }.getOrNull()
         val typedExtensionId = typedPending?.extensionId?.trim().orEmpty()
         val typedAuthUrlRaw = typedPending?.authUrl?.trim().orEmpty()

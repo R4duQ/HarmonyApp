@@ -297,7 +297,8 @@ private fun ProviderReadiness(state: DownloadsViewModel.State, actions: GetMusic
     val url = challenge?.verificationUrl ?: state.spotiFlacVerificationUrl
     val provider = providerName(state.spotiFlacVerificationProvider ?: challenge?.providerId)
     when {
-        state.spotiFlacPreflightReady || challenge?.authenticated == true -> Unit
+        challenge?.authenticated == true -> Unit
+        state.spotiFlacPreflightReady && challenge?.pending != true -> Unit
         state.isCheckingSpotiFlacVerification -> Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(Modifier.size(16.dp), color = Room.muted, strokeWidth = 2.dp)
             Spacer(Modifier.width(8.dp))
@@ -309,6 +310,14 @@ private fun ProviderReadiness(state: DownloadsViewModel.State, actions: GetMusic
             body = stringResource(R.string.get_check_needed_body),
             action = stringResource(R.string.get_open_browser),
             onAction = { actions.onOpenVerification(url) },
+        )
+        // The source asked for a check but gave no page yet: ask it again for one.
+        challenge?.pending == true -> StatusLine(
+            StatusTone.Waiting,
+            title = stringResource(R.string.get_check_needed, provider),
+            body = stringResource(R.string.get_check_no_page),
+            action = stringResource(R.string.get_check_ask_page),
+            onAction = actions.onRefreshVerification,
         )
         else -> Unit
     }
