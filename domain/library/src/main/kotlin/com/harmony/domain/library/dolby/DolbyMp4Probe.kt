@@ -71,7 +71,12 @@ object DolbyMp4Probe {
             val stsd = child(source, stbl, "stsd") ?: continue
             // full box (4) + entry_count (4), then the sample entries
             val entry = children(source, stsd.bodyStart + 8, stsd.end).firstOrNull() ?: continue
-            return sampleEntry(source, entry)
+            val info = sampleEntry(source, entry)
+            // dec3 without the Atmos flag: the frames themselves may still say so.
+            if (info.codec == DolbyCodec.EAC3 && !info.encrypted && framesCarryAtmos(source)) {
+                return info.copy(codec = DolbyCodec.EAC3_JOC)
+            }
+            return info
         }
         return null
     }
@@ -138,6 +143,104 @@ object DolbyMp4Probe {
         // reserved (7) + flag_ec3_extension_type_a (1), then complexity_index_type_a (8).
         val joc = bits.remaining >= 8 && (bits.read(8) and 0x01) == 1
         return Dec3(joc, sampleRate, channels)
+    }
+
+    /**
+     * Whether the first E-AC-3 frames say Atmos objects ride along. Some files
+     * leave the flag out of `dec3`; the encoder also writes it into each frame's
+     * own header (ETSI TS 102 366 Annex E: addbsi, whose first byte ends with
+     * flag_ec3_extension_type_a, the same flag as in `dec3`). Reads the start of
+     * the first `mdat`, where the first frames are.
+     */
+    private fun framesCarryAtmos(source: Source): Boolean {
+        val mdat = children(source, 0, source.size).firstOrNull { it.type == "mdat" } ?: return false
+        val length = (mdat.end - mdat.bodyStart).coerceAtMost(FRAME_SCAN_BYTES.toLong()).toInt()
+        if (length < 8) return false
+        return eac3FramesCarryAtmos(source.read(mdat.bodyStart, length))
+    }
+
+    /** [data] starts at (or within a few bytes before) an E-AC-3 frame; reads its first independent frames. */
+    internal fun eac3FramesCarryAtmos(data: ByteArray): Boolean {
+        var at = (0 until minOf(data.size - 1, 64)).firstOrNull {
+            data[it] == 0x0B.toByte() && data[it + 1] == 0x77.toByte()
+        } ?: return false
+        var independent = 0
+        while (at + 6 <= data.size && independent < 4) {
+            if (data[at] != 0x0B.toByte() || data[at + 1] != 0x77.toByte()) return false
+            val header = Bits(data.copyOfRange(at, minOf(data.size, at + 64)))
+            header.skip(16)
+            val streamType = header.read(2)
+            val substream = header.read(3)
+            val frameBytes = (header.read(11) + 1) * 2
+            if (streamType == 0 && substream == 0) {
+                when (eac3FrameAtmos(data.copyOfRange(at, minOf(data.size, at + frameBytes)))) {
+                    true -> return true
+                    false -> independent++
+                    null -> return false
+                }
+            }
+            at += frameBytes
+        }
+        return false
+    }
+
+    /**
+     * One E-AC-3 frame's header, read up to addbsi as FFmpeg's decoder reads it
+     * (eac3dec.c): true when it carries the Atmos flag, false when not, null when
+     * it is not an E-AC-3 frame or ends early.
+     */
+    internal fun eac3FrameAtmos(frame: ByteArray): Boolean? {
+        val b = Bits(frame)
+        if (b.read(16) != 0x0B77) return null
+        val streamType = b.read(2)
+        b.skip(3) // substreamid
+        b.skip(11) // frmsiz
+        val fscod = b.read(2)
+        val blocks = if (fscod == 3) { b.skip(2); 6 } else intArrayOf(1, 2, 3, 6)[b.read(2)]
+        val acmod = b.read(3)
+        val lfe = b.read(1)
+        val bsid = b.read(5)
+        if (bsid !in 11..16) return null
+        val programs = if (acmod == 0) 2 else 1
+        repeat(programs) {
+            b.skip(5) // dialnorm
+            if (b.read(1) == 1) b.skip(8) // compr
+        }
+        if (streamType == 1 && b.read(1) == 1) b.skip(16) // chanmap
+        if (b.read(1) == 1) { // mixing metadata
+            if (acmod > 2) {
+                b.skip(2) // dmixmod
+                if (acmod and 1 != 0) b.skip(6) // centre mix levels
+                if (acmod and 4 != 0) b.skip(6) // surround mix levels
+            }
+            if (lfe == 1 && b.read(1) == 1) b.skip(5)
+            if (streamType == 0) {
+                repeat(programs) { if (b.read(1) == 1) b.skip(6) } // program scale
+                if (b.read(1) == 1) b.skip(6) // external program scale
+                when (b.read(2)) { // mixdef
+                    1 -> b.skip(5)
+                    2 -> b.skip(12)
+                    3 -> b.skip((b.read(5) + 2) * 8)
+                }
+                if (acmod < 2) repeat(programs) { if (b.read(1) == 1) b.skip(14) } // pan info
+                if (b.read(1) == 1) repeat(blocks) { if (blocks == 1 || b.read(1) == 1) b.skip(5) } // mix config
+            }
+        }
+        if (b.read(1) == 1) { // informational metadata
+            b.skip(5) // bsmod, copyright, original
+            if (acmod == 2) b.skip(4)
+            if (acmod >= 6) b.skip(2)
+            repeat(programs) { if (b.read(1) == 1) b.skip(8) }
+            if (fscod != 3) b.skip(1)
+        }
+        if (streamType == 0 && blocks != 6) b.skip(1) // convsync
+        if (streamType == 2 && (blocks == 6 || b.read(1) == 1)) b.skip(6)
+        if (b.read(1) == 1) { // addbsie
+            b.skip(6) // addbsil
+            val first = b.read(8)
+            return if (b.overrun) null else (first and 0x01) == 1
+        }
+        return if (b.overrun) null else false
     }
 
     private val CHANNELS_BY_ACMOD = intArrayOf(2, 1, 2, 3, 3, 4, 4, 5)
@@ -211,4 +314,5 @@ object DolbyMp4Probe {
     }
 
     private const val MAX_CHILDREN = 4096
+    private const val FRAME_SCAN_BYTES = 64 * 1024
 }

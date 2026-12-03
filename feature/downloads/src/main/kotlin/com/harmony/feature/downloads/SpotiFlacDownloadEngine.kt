@@ -1118,6 +1118,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
         val sessionRenewed = mutableSetOf<String>()
         // A source whose server said it is busy is asked again after a pause (see BUSY_RETRY_MS).
         val busyRetries = mutableMapOf<String, Int>()
+        // Amazon's AC-4 (its Atmos) that came but could not be finished here: the stage, for the message.
+        var ac4NotFinished: String? = null
 
         try {
             awaitGatewayCooldownIfNeeded(onProgress)
@@ -1294,6 +1296,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
                             attemptDiagnostic.put("host_stage", "amazon_audio_ready")
                             attemptDiagnostic.put("decryption", decryptionInfo.toSafeJson())
                         } catch (failure: AmazonDownloadFinalizer.Failure) {
+                            if (providerQuality.equals("ac4", ignoreCase = true)) ac4NotFinished = failure.stage
+                            DiagnosticsLog.line("DOWNLOAD", "source=amazon quality=$providerQuality finish failed stage=${failure.stage}${failure.detail?.let { " detail=" + it.take(160) }.orEmpty()}")
                             attemptDiagnostic.put("host_stage", "amazon_finalization_failed")
                             attemptDiagnostic.put("amazon_stage", failure.stage)
                             attemptDiagnostic.put("decryption", decryptionInfo.toSafeJson())
@@ -1359,7 +1363,9 @@ class SpotiFlacDownloadEngine @Inject constructor(
                         // Atmos only: Dolby Digital Plus without Atmos objects is surround, not Atmos.
                         val surroundOnly = dolby.atmosOnly && info?.codec != null && !info.encrypted
                         val failureType = if (surroundOnly) "no_atmos_version" else "no_dolby_version"
-                        val failureText = if (surroundOnly) {
+                        val failureText = if (surroundOnly && ac4NotFinished != null) {
+                            "${providerDisplay(reportedProvider)} sent its Dolby Atmos (AC-4), but Harmony could not finish it on this phone ($ac4NotFinished); its Dolby Digital Plus is surround without Atmos."
+                        } else if (surroundOnly) {
                             "${providerDisplay(reportedProvider)} has this song in Dolby Digital Plus surround, not Dolby Atmos."
                         } else {
                             "${providerDisplay(reportedProvider)} returned no Dolby audio Harmony can keep."
@@ -1556,16 +1562,23 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 // The source's own server is busy (Tidal's download API answers "Server busy,
                 // retry shortly"): ask it again after a pause before giving up on it.
                 val busyCount = busyRetries[currentProvider] ?: 0
-                if (errorType != "verification_required" && looksBusy(response) && busyCount < BUSY_RETRY_MS.size) {
+                // Atmos alone: a source that took too long to find its Atmos stream is asked
+                // once more (Tidal's Atmos server is often slow), since nothing else is kept.
+                val slowAtmos = dolby?.atmosOnly == true && errorType == "timeout" && busyCount < 1
+                if (errorType != "verification_required" && (looksBusy(response) || slowAtmos) && busyCount < BUSY_RETRY_MS.size) {
                     busyRetries[currentProvider] = busyCount + 1
                     val waitMs = BUSY_RETRY_MS[busyCount]
-                    DiagnosticsLog.line("DOWNLOAD", "source=$currentProvider busy; asking again in ${waitMs / 1000}s")
+                    DiagnosticsLog.line("DOWNLOAD", "source=$currentProvider ${if (slowAtmos) "slow" else "busy"}; asking again in ${waitMs / 1000}s")
                     cleanupStagingForRetry(jobDir)
                     onProgress(
                         SpotiFlacTransferProgress(
                             SpotiFlacStage.PROVIDERS,
                             provider = currentProvider,
-                            detail = "${providerDisplay(currentProvider)}'s server is busy. Asking again in ${waitMs / 1000} s…",
+                            detail = if (slowAtmos) {
+                                "${providerDisplay(currentProvider)} took too long to find the Dolby Atmos stream. Asking again in ${waitMs / 1000} s…"
+                            } else {
+                                "${providerDisplay(currentProvider)}'s server is busy. Asking again in ${waitMs / 1000} s…"
+                            },
                         ),
                     )
                     delay(waitMs)

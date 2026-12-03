@@ -150,7 +150,7 @@ class DolbyCompanionDownloads @Inject constructor(
     }
 
     private fun atmosMessage(e: SpotiFlacException): String = when (e.errorType) {
-        "no_atmos_version" -> "No Dolby Atmos for this song: ${providerName(e.provider)} has it only in Dolby Digital Plus surround. Nothing was saved; choose a FLAC format to get the song."
+        "no_atmos_version" -> "No Dolby Atmos for this song: ${e.message?.trim()?.removeSuffix(".") ?: "${providerName(e.provider)} has it only in Dolby Digital Plus surround"}. Nothing was saved; choose a FLAC format to get the song."
         "no_dolby_version" -> "No Dolby Atmos for this song: ${providerName(e.provider)} sent no Dolby audio for it. Nothing was saved."
         "no_dolby_source" -> "No Dolby Atmos: neither Tidal nor Amazon offers a Dolby quality in the installed packages. Nothing was saved."
         "no_playable_dolby" -> "No Dolby Atmos: Tidal or Amazon offers it, but this phone has no decoder for those formats. Nothing was saved."

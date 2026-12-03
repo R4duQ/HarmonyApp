@@ -82,6 +82,62 @@ class DolbyMp4ProbeTest {
         assertEquals(DolbyCodec.EAC3_JOC, DolbyMp4Probe.probe(file)!!.codec)
     }
 
+    // -- Atmos read from the frames themselves -------------------------------
+
+    /** The start of the first mdat's payload: the first E-AC-3 frames. */
+    private fun frames(bytes: ByteArray): ByteArray {
+        val mdat = indexOf(bytes, "mdat".toByteArray())
+        return bytes.copyOfRange(mdat + 4, bytes.size)
+    }
+
+    /** [frame] with its single addbsie bit at [at] (0) replaced by addbsie=1, addbsil=1 and the Atmos byte. */
+    private fun withAtmosBits(frame: ByteArray, at: Int, flag: Boolean): ByteArray {
+        val bits = ArrayList<Boolean>(frame.size * 8 + 24)
+        for (i in 0 until frame.size * 8) bits += (frame[i / 8].toInt() shr (7 - i % 8)) and 1 == 1
+        assertFalse("addbsie is 0 in FFmpeg's frame", bits[at])
+        val insert = "1" + "000001" + (if (flag) "00000001" else "00000000") + "00010000"
+        val out = bits.subList(0, at) + insert.map { it == '1' } + bits.subList(at + 1, bits.size)
+        return ByteArray((out.size + 7) / 8).also { bytes ->
+            out.forEachIndexed { i, bit -> if (bit) bytes[i / 8] = (bytes[i / 8].toInt() or (1 shl (7 - i % 8))).toByte() }
+        }
+    }
+
+    @Test fun framesWithoutTheAtmosFlagAreNotAtmos() {
+        // FFmpeg's encoder writes mixing and informational metadata, and never the Atmos flag.
+        for (name in listOf("eac3-51-meta.m4a", "eac3-stereo-meta.m4a", "eac3-mono.m4a", "eac3-5.1.m4a")) {
+            val bytes = fixture(name).readBytes()
+            assertEquals(name, false, DolbyMp4Probe.eac3FrameAtmos(frames(bytes)))
+            assertFalse(name, DolbyMp4Probe.eac3FramesCarryAtmos(frames(bytes)))
+            assertEquals(name, DolbyCodec.EAC3, DolbyMp4Probe.probe(bytes)!!.codec)
+        }
+    }
+
+    @Test fun theAtmosFlagInTheFrameMakesItAtmos() {
+        // 5.1 with mixing metadata (dmixmod, centre and surround levels, LFE flag, the
+        // program fields) and informational metadata (with production info): addbsie is
+        // bit 90 of the frame, counted by hand from the E-AC-3 header layout.
+        val frame = frames(fixture("eac3-51-meta.m4a").readBytes())
+        assertEquals(true, DolbyMp4Probe.eac3FrameAtmos(withAtmosBits(frame, 90, flag = true)))
+        assertEquals(false, DolbyMp4Probe.eac3FrameAtmos(withAtmosBits(frame, 90, flag = false)))
+    }
+
+    @Test fun aFileWhoseDec3LeavesTheFlagOutIsAtmosByItsFrames() {
+        val bytes = fixture("eac3-51-meta.m4a").readBytes()
+        val mdat = indexOf(bytes, "mdat".toByteArray()) + 4
+        // Only the first frame changes (its last bytes of audio drop off; the header is what is read),
+        // and everything after it, moov included, stays where it was.
+        val first = frames(bytes)
+        val frameBytes = ((((first[2].toInt() and 0x07) shl 8) or (first[3].toInt() and 0xFF)) + 1) * 2
+        val atmos = withAtmosBits(first, 90, flag = true).copyOf(frameBytes)
+        val patched = bytes.copyOf().also { atmos.copyInto(it, mdat) }
+        assertEquals(DolbyCodec.EAC3_JOC, DolbyMp4Probe.probe(patched)!!.codec)
+    }
+
+    @Test fun notEac3FramesAreNotRead() {
+        assertNull(DolbyMp4Probe.eac3FrameAtmos("not a frame at all".toByteArray()))
+        assertFalse(DolbyMp4Probe.eac3FramesCarryAtmos(ByteArray(32)))
+    }
+
     // -- building boxes --------------------------------------------------------
 
     private fun mp4(entry: ByteArray): ByteArray =

@@ -47,7 +47,8 @@ asks the engine for its Dolby version (`SpotiFlacDownloadEngine.downloadDolby`):
   with Atmos or nothing, never a stereo file.
 - The file is kept only if it is an MP4 with Dolby audio that is not
   encrypted (`DolbyMp4Probe`, which reads the `ec-3`/`ac-4` sample entry and
-  the Atmos flag in `dec3`). Nothing is converted or re-tagged.
+  the Atmos flag in `dec3`; when `dec3` leaves the flag out, it reads the
+  first E-AC-3 frames' own headers, whose `addbsi` carries the same flag). Nothing is converted or re-tagged.
 - Amazon's Dolby Digital Plus goes through the same decryption step as its
   FLAC (`AmazonDownloadFinalizer`), which decodes the whole result with FFmpeg
   to prove the key was right.
