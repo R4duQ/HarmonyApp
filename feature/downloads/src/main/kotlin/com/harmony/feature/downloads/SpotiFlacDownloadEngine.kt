@@ -237,6 +237,9 @@ class SpotiFlacDownloadEngine @Inject constructor(
     @Volatile private var activeRegistrySummary: String = "provider registry not initialized"
     /** The providers whose packages were installed and loaded this run, in priority order. */
     @Volatile private var availableProviders: List<String> = PROVIDER_PRIORITY
+
+    /** The sources in the order a download asks them (Tidal, Qobuz, Amazon, …). */
+    fun downloadSources(): List<String> = availableProviders
     @Volatile private var providerQualityOptions: Map<String, List<SpotiFlacQualityOption>> = emptyMap()
     @Volatile private var gatewayCooldownUntilElapsedMs: Long = 0L
 
@@ -1653,7 +1656,10 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     // browser page to open) used to end the whole download while the
                     // remaining providers were never asked. Try them first.
                     if (remaining.size > 1) {
-                        deferredVerification = deferredVerification ?: verificationFailure
+                        // Keep the check that has a page to open: a later source's (Amazon's) beats
+                        // an earlier one's that has none (Qobuz's, often).
+                        deferredVerification = deferredVerification?.takeIf { it.verificationUrl != null || verificationUrl == null }
+                            ?: verificationFailure
                         blockedForThisDownload += currentProvider
                         remaining.remove(currentProvider)
                         cleanupStagingForRetry(jobDir)
@@ -1684,7 +1690,9 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 // This provider was the final isolated candidate, so surface its
                 // concrete failure instead of replaying the same request, unless an
                 // earlier provider asked for a verification the user can complete.
-                throw actionableVerification(deferredVerification) ?: friendlyBackendFailure(response, diagnostics)
+                // A check that has no page yet still shows on Downloads, with Ask again.
+                throw actionableVerification(deferredVerification)
+                    ?: friendlyBackendFailure(response, diagnostics).also { deferredVerification?.let(::setAside) }
             }
         } catch (failure: SpotiFlacException) {
             val conversion = lastConversionFailure
@@ -1710,6 +1718,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
         }
 
         actionableVerification(deferredVerification)?.let { throw it }
+        deferredVerification?.let(::setAside)
         val failure = lastFailure ?: JSONObject().apply {
             put("success", false)
             put("error_type", "not_found")
