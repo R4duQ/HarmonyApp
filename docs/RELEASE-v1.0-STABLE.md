@@ -4,6 +4,23 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 186 — Dolby Atmos
+
+On a phone with a Dolby decoder (most Samsung, Xiaomi, OnePlus, Motorola and Sony phones;
+not Pixel). Harmony checks the phone's own decoder list; it bundles no Dolby decoder.
+
+- **Atmos comes with your downloads.** After an album or Discover song's FLAC, Harmony also
+  gets its Dolby Atmos version from Tidal, or Dolby Digital Plus from Amazon, when one exists.
+  It is kept in Music/Harmony/Dolby Atmos, next to the FLAC; the song is listed once.
+- **It plays in Atmos.** A song with an Atmos version plays from it, through the phone's
+  decoder. If that file is gone or will not play, the FLAC takes over at the same moment.
+- **You can see it.** Now Playing says Dolby Atmos and its channels (5.1, 7.1); the library's
+  songs list marks it ATMOS.
+- **Settings → Dolby Atmos** (playback) and **Also get Dolby Atmos** (downloads), both on. A
+  phone without a decoder says so, and downloads nothing extra.
+- Not yet: Amazon's AC-4 Atmos, Atmos for songs downloaded before, and Online Mix. Not tested
+  on a phone yet; docs/DOLBY-ATMOS.md lists what to check.
+
 ## Build 185 — A newer download engine
 
 - **Downloads run on Mornye 5.5.0** (was 5.3.1). From its changes: tags with an ID3v2.4
