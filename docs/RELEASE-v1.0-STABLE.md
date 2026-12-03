@@ -4,6 +4,20 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 192 — Dolby Atmos alone
+
+- **Save as → Dolby Atmos downloads only the Atmos file.** No FLAC comes with it. The
+  file is saved in the download folder as the song itself, with the song's title, artist,
+  album and cover written into it, and the library marks it "ATMOS".
+- **Only real Atmos is kept.** Harmony asks Tidal's Dolby Atmos, then Amazon's AC-4 (its
+  Atmos), then Amazon's Dolby Digital Plus, and keeps that last one only when the file
+  carries Atmos objects. Dolby Digital Plus surround without them (as Blinding Lights came
+  in build 191) is not kept in this mode.
+- **A song with no Atmos saves nothing,** and Downloads says why: no Atmos version, only
+  surround, or a source that wants a check first.
+- Albums and Discover are unchanged: with *Dolby Atmos for albums and Discover* on, they
+  still keep the FLAC and add the Dolby version next to it.
+
 ## Build 191 — Tidal is asked again instead of passed over
 
 - **A stale Tidal session no longer costs the song.** Tidal answered "verify" when its

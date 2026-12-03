@@ -47,18 +47,27 @@ internal object SpotiFlacProviderQuality {
      * FFmpeg decodes, so Harmony decrypts it itself and checks every frame:
      * Mp4Cenc, Ac4FrameCheck); its AC-4 is asked for only when Dolby Digital
      * Plus is not there or not kept.
+     *
+     * [atmosOnly] (Downloads' Dolby Atmos mode) asks Amazon for AC-4 first, its
+     * Atmos; its Dolby Digital Plus comes second and is kept only when the file
+     * carries Atmos objects.
      */
     fun selectDolby(
         providerId: String,
         advertised: List<SpotiFlacQualityOption>?,
         canDecode: (DolbyCodec) -> Boolean,
+        atmosOnly: Boolean = false,
     ): List<String> {
         val spatial = advertised.orEmpty().filter { it.kind.equals("spatial", ignoreCase = true) }
         fun offered(id: String, codec: DolbyCodec) =
             spatial.firstOrNull { it.id.equals(id, ignoreCase = true) }?.id?.takeIf { canDecode(codec) }
         return when (providerId) {
             "tidal-web" -> listOfNotNull(offered("DOLBY_ATMOS", DolbyCodec.EAC3_JOC))
-            "amazon" -> listOfNotNull(offered("eac3", DolbyCodec.EAC3), offered("ac4", DolbyCodec.AC4))
+            "amazon" -> if (atmosOnly) {
+                listOfNotNull(offered("ac4", DolbyCodec.AC4), offered("eac3", DolbyCodec.EAC3_JOC))
+            } else {
+                listOfNotNull(offered("eac3", DolbyCodec.EAC3), offered("ac4", DolbyCodec.AC4))
+            }
             else -> emptyList()
         }
     }

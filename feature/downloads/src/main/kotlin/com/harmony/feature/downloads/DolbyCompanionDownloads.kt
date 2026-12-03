@@ -93,10 +93,75 @@ class DolbyCompanionDownloads @Inject constructor(
         }
     }
 
+    /** A song saved as Dolby Atmos alone: the file, and the version that marks it as Atmos. */
+    class AtmosSong(val saved: ConvertedFlac, val version: DolbyVersion, val provider: String?)
+
+    /** Whether this phone decodes Dolby Atmos (Tidal's E-AC-3 with objects, or AC-4). */
+    fun phonePlaysAtmos(): Boolean = DolbyCodec.entries.filter { it.isAtmos }.any(versions::canDecode)
+
+    /**
+     * Downloads Dolby Atmos alone, as the song itself (Downloads' Dolby Atmos
+     * mode): no FLAC. Saved in the download folder, where the library lists it,
+     * and recorded as its own Dolby version, so it is marked and played as Atmos.
+     * Throws when no source has the song in Atmos, with a message that says why.
+     */
+    suspend fun downloadAtmos(
+        track: IdentifiedTrack,
+        owner: SpotiFlacRequestOwner,
+        onProgress: (SpotiFlacTransferProgress) -> Unit,
+    ): AtmosSong {
+        if (!phonePlaysAtmos()) {
+            throw SpotiFlacException("This phone has no Dolby Atmos decoder, so Harmony does not download Atmos for it.", "no_playable_dolby")
+        }
+        val atmosDecoder: (DolbyCodec) -> Boolean = { it.isAtmos && versions.canDecode(it) }
+        val downloaded = try {
+            engine.downloadAtmos(track, owner, atmosDecoder, onProgress)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: SpotiFlacException) {
+            // A source wants a check: Downloads shows it, with its button, and the error says so.
+            engine.setAside(e)
+            throw if (e.errorType in ATMOS_EXPLAINED) {
+                SpotiFlacException(atmosMessage(e), e.errorType, provider = e.provider, technicalDetails = e.technicalDetails)
+            } else e
+        }
+        val codec = downloaded.dolbyCodec?.takeIf { it.isAtmos } ?: run {
+            downloaded.tempFile.delete()
+            throw SpotiFlacException("The file was not Dolby Atmos, so Harmony did not keep it.", "no_atmos_version", provider = downloaded.provider)
+        }
+        try {
+            val importStartedAt = android.os.SystemClock.elapsedRealtime()
+            val saved = downloads.publishStagedAtmos(downloaded.tempFile, downloaded.suggestedFileName)
+            val version = DolbyVersion(
+                songUri = saved.uri.toString(),
+                uri = saved.uri.toString(),
+                codec = codec,
+                channels = downloaded.channels,
+                sampleRateHz = downloaded.sampleRateHz,
+                provider = downloaded.provider,
+                addedAt = System.currentTimeMillis(),
+            )
+            versions.record(version)
+            engine.reportImported(downloaded, android.os.SystemClock.elapsedRealtime() - importStartedAt)
+            return AtmosSong(saved, version, downloaded.provider)
+        } finally {
+            downloaded.tempFile.delete()
+        }
+    }
+
+    private fun atmosMessage(e: SpotiFlacException): String = when (e.errorType) {
+        "no_atmos_version" -> "No Dolby Atmos for this song: ${providerName(e.provider)} has it only in Dolby Digital Plus surround. Nothing was saved; choose a FLAC format to get the song."
+        "no_dolby_version" -> "No Dolby Atmos for this song: ${providerName(e.provider)} sent no Dolby audio for it. Nothing was saved."
+        "no_dolby_source" -> "No Dolby Atmos: neither Tidal nor Amazon offers a Dolby quality in the installed packages. Nothing was saved."
+        "no_playable_dolby" -> "No Dolby Atmos: Tidal or Amazon offers it, but this phone has no decoder for those formats. Nothing was saved."
+        else -> e.message ?: "No Dolby Atmos for this song."
+    }
+
     private fun noteFor(e: SpotiFlacException?, type: String): String = when (type) {
         "no_dolby_source" -> "No Dolby Atmos: Harmony found no Dolby quality in the installed Tidal or Amazon package (it may not have read their options). ($type)"
         "no_playable_dolby" -> "No Dolby Atmos: Tidal or Amazon offers it, but this phone has no decoder for those Dolby formats. ($type)"
         "no_dolby_version" -> "No Dolby Atmos: ${providerName(e?.provider)} sent no Dolby audio for this song. ($type)"
+        "no_atmos_version" -> "No Dolby Atmos: ${providerName(e?.provider)} has this song only in Dolby Digital Plus surround. ($type)"
         "verification_required" -> "No Dolby Atmos: ${providerName(e?.provider)} wants a check first (above). Then download the song again. ($type)"
         "amazon_finalization_failed" -> {
             val stage = e?.technicalDetails?.let { STAGE.find(it)?.groupValues?.get(1) } ?: "unknown"
@@ -115,5 +180,6 @@ class DolbyCompanionDownloads @Inject constructor(
     private companion object {
         const val TAG = "HarmonyDolby"
         val STAGE = Regex("\"amazon_stage\"\\s*:\\s*\"([a-z0-9_]+)\"")
+        val ATMOS_EXPLAINED = setOf("no_atmos_version", "no_dolby_version", "no_dolby_source", "no_playable_dolby")
     }
 }

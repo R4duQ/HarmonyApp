@@ -96,9 +96,17 @@ class SpotiFlacProviderQualityTest {
         assertEquals(listOf("ac4"), SpotiFlacProviderQuality.selectDolby("amazon", amazon.filterNot { it.id == "eac3" }, anyDolby))
     }
 
+    @Test fun atmosOnlyAsksAmazonForAc4First() {
+        assertEquals(listOf("ac4", "eac3"), SpotiFlacProviderQuality.selectDolby("amazon", amazon, anyDolby, atmosOnly = true))
+        assertEquals(listOf("DOLBY_ATMOS"), SpotiFlacProviderQuality.selectDolby("tidal-web", tidal, anyDolby, atmosOnly = true))
+        // Without an AC-4 decoder, only Dolby Digital Plus that may carry Atmos objects.
+        val noAc4: (com.harmony.domain.library.dolby.DolbyCodec) -> Boolean = { it != com.harmony.domain.library.dolby.DolbyCodec.AC4 }
+        assertEquals(listOf("eac3"), SpotiFlacProviderQuality.selectDolby("amazon", amazon, noAc4, atmosOnly = true))
+    }
+
     @Test fun dolbyOnlyWhenThePhoneHasTheDecoder() {
-        assertEquals(emptyList<String>(), SpotiFlacProviderQuality.selectDolby("tidal-web", tidal) { false })
-        assertEquals(emptyList<String>(), SpotiFlacProviderQuality.selectDolby("amazon", amazon) { false })
+        assertEquals(emptyList<String>(), SpotiFlacProviderQuality.selectDolby("tidal-web", tidal, canDecode = { false }))
+        assertEquals(emptyList<String>(), SpotiFlacProviderQuality.selectDolby("amazon", amazon, canDecode = { false }))
     }
 
     @Test fun dolbyNeverFromSourcesWithoutIt() {
