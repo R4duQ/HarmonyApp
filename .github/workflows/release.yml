@@ -24,7 +24,7 @@ env:
   ANDROID_BUILD_TOOLS: '35.0.0'
   NDK_VERSION: '29.0.14206865'
   # The download runtime (Mornye, Rust), and the NDK Mornye pins for it.
-  MORNYE_TAG: 'v5.3.1'
+  MORNYE_TAG: 'v5.5.0'
   MORNYE_NDK_VERSION: '30.0.16248370'
 
 jobs:
