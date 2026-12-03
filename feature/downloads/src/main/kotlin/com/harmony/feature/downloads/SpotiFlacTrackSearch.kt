@@ -107,8 +107,10 @@ internal class SpotiFlacTrackSearch(
         // The same song from two sources: keep the one the download engine can pin down best
         // (an ISRC, then a Deezer id), then the better score.
         fun rank(c: SpotiFlacSearchCandidate) = (if (c.isrc != null) 2 else 0) + (if (c.metadataId.all(Char::isDigit)) 1 else 0)
+        val atmos = candidate.dolbyAtmos || existing?.dolbyAtmos == true
         if (existing == null || rank(candidate) > rank(existing) ||
-            (rank(candidate) == rank(existing) && candidate.matchScore > existing.matchScore)) found[key] = candidate
+            (rank(candidate) == rank(existing) && candidate.matchScore > existing.matchScore)) found[key] = candidate.copy(dolbyAtmos = atmos)
+        else if (atmos != existing.dolbyAtmos) found[key] = existing.copy(dolbyAtmos = atmos)
     }
 
     /** The engine's track array (see SpotiFLAC's ExtTrackMetadata). */
@@ -137,8 +139,16 @@ internal class SpotiFlacTrackSearch(
                 matchScore = score,
                 source = providerName(provider),
                 isrc = t.optString("isrc").trim().uppercase(Locale.ROOT).takeIf { it.length >= 10 },
+                dolbyAtmos = hasDolbyAtmos(t.opt("audio_modes")),
             )
         }
+    }
+
+    /** Tidal and Amazon name a track's audio modes as "DOLBY_ATMOS", a list of modes, or nothing. */
+    private fun hasDolbyAtmos(modes: Any?): Boolean = when (modes) {
+        is JSONArray -> (0 until modes.length()).any { hasDolbyAtmos(modes.opt(it)) }
+        is String -> modes.split(',', ' ', ';').any { it.trim().uppercase(Locale.ROOT).replace('-', '_') in ATMOS_MODES }
+        else -> false
     }
 
     private fun providerProblem(e: Exception): Exception {
@@ -231,6 +241,7 @@ internal class SpotiFlacTrackSearch(
             else -> id.ifBlank { "SpotiFLAC" }
         }
         private const val LIMIT = 25
+        private val ATMOS_MODES = setOf("DOLBY_ATMOS", "ATMOS")
         private const val VISIBLE = 8
         private const val STRONG = 85
         private const val EXACT = 97

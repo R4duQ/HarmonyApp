@@ -43,6 +43,7 @@
     <string name="get_results">Rezultate</string>
     <string name="get_pick">Alege-o pe asta</string>
     <string name="get_get">Descarcă</string>
+    <string name="get_atmos_badge">ATMOS</string>
     <string name="get_checking_sources">Verific sursele fără pierderi…</string>
     <string name="get_check_needed">%1$s cere o verificare rapidă în browser.</string>
     <string name="get_check_needed_body">Poți căuta acum. Descărcarea așteaptă verificarea.</string>

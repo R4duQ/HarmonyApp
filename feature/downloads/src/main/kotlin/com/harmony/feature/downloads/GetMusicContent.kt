@@ -1,6 +1,8 @@
 package com.harmony.feature.downloads
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -254,6 +256,7 @@ internal fun SpotiFlacSongs(state: DownloadsViewModel.State, actions: GetMusicAc
                             subtitle = listOf(candidate.artist, candidate.album).filter { it.isNotBlank() }.joinToString(" · "),
                             artworkUrl = candidate.thumbnailUrl,
                             durationMs = candidate.durationMs,
+                            badge = if (candidate.dolbyAtmos) stringResource(R.string.get_atmos_badge) else null,
                             selected = selected,
                             busy = selected && (state.isSpotiFlacDownloading || state.isIdentifying),
                             onSelect = { actions.onSelect(candidate) },
@@ -424,6 +427,8 @@ internal fun ResultRow(
     onGet: () -> Unit,
     getLabel: String = stringResource(R.string.get_get),
     showGet: Boolean = true,
+    /** A short mark before the details, e.g. "ATMOS" when the source has a Dolby Atmos version. */
+    badge: String? = null,
 ) {
     val r = Room
     Row(
@@ -447,6 +452,20 @@ internal fun ResultRow(
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, style = RoomType.title, color = if (selected) r.amberText else r.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (badge != null) {
+                Text(
+                    badge,
+                    style = RoomType.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = r.amberText,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .padding(vertical = 2.dp)
+                        .clip(RoundedCornerShape(50))
+                        .border(1.dp, r.amberText, RoundedCornerShape(50))
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                )
+            }
             Text(
                 subtitle + (if (durationMs > 0) " · ${formatDuration(durationMs)}" else ""),
                 style = RoomType.bodySmall, color = r.muted, maxLines = 2, overflow = TextOverflow.Ellipsis,

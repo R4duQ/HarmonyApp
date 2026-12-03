@@ -43,6 +43,7 @@
     <string name="get_results">Results</string>
     <string name="get_pick">Pick this one</string>
     <string name="get_get">Get</string>
+    <string name="get_atmos_badge">ATMOS</string>
     <string name="get_checking_sources">Checking the lossless sources…</string>
     <string name="get_check_needed">%1$s wants a quick check in your browser.</string>
     <string name="get_check_needed_body">You can search now. Downloading waits for the check.</string>
