@@ -233,6 +233,9 @@ internal fun SpotiFlacSongs(state: DownloadsViewModel.State, actions: GetMusicAc
         }
 
         DownloadProblem(state, actions)
+        state.dolbyNote?.let { note ->
+            StatusLine(if (state.dolbyKept) StatusTone.Success else StatusTone.Info, title = note)
+        }
         state.report?.let { QualityVerdict(it) }
 
         when {

@@ -77,6 +77,9 @@ class DownloadsViewModel @Inject constructor(
         val soulseekSourceAttempt: Int = 0,
         val soulseekSourceTotal: Int = 0,
         val spotiFlacTransfer: SpotiFlacTransferProgress? = null,
+        /** What came of the last song's Dolby Atmos version: kept, or why not. */
+        val dolbyNote: String? = null,
+        val dolbyKept: Boolean = false,
         val isSpotiFlacDownloading: Boolean = false,
         /** True only while the just-downloaded SpotiFLAC file is being quality-checked. */
         val isSpotiFlacQualityChecking: Boolean = false,
@@ -1291,6 +1294,8 @@ class DownloadsViewModel @Inject constructor(
                 spotiFlacVerificationUrl = null,
                 spotiFlacVerificationChallenge = null,
                 isCheckingSpotiFlacVerification = false,
+                dolbyNote = null,
+                dolbyKept = false,
                 message = when (requestedFormat) {
                     SpotiFlacOutputFormat.FLAC_LOSSLESS, SpotiFlacOutputFormat.FLAC_HI_RES_96 -> "SpotiFLAC selected. Preparing ${requestedFormat.label}…"
                     SpotiFlacOutputFormat.MP3_320 -> "SpotiFLAC selected. Preparing a lossless source for local MP3 320 kbps encoding…"
@@ -1353,11 +1358,12 @@ class DownloadsViewModel @Inject constructor(
                     isrc = downloaded.isrc,
                 )
                 // The song is saved; its Dolby Atmos version, when a source has one, comes next.
-                val dolbyNote = if (downloaded.outputFormat.isLosslessOutput) {
-                    dolby.fetch(track, saved.uri, saved.displayName, emptyList(), SpotiFlacRequestOwner.DOWNLOADS) { progress ->
+                if (downloaded.outputFormat.isLosslessOutput) {
+                    val outcome = dolby.fetch(track, saved.uri, saved.displayName, emptyList(), SpotiFlacRequestOwner.DOWNLOADS) { progress ->
                         _state.update { it.copy(spotiFlacTransfer = progress, message = progress.detail ?: "Looking for the Dolby Atmos version…") }
-                    }.note
-                } else null
+                    }
+                    _state.update { it.copy(dolbyNote = outcome.note, dolbyKept = outcome.version != null) }
+                }
                 _state.update {
                     it.copy(
                         isSpotiFlacDownloading = false,
@@ -1376,7 +1382,6 @@ class DownloadsViewModel @Inject constructor(
                     fileNameOverride = saved.displayName,
                     source = DownloadSource.SPOTIFLAC,
                 )
-                if (dolbyNote != null) _state.update { it.copy(message = listOfNotNull(it.message, dolbyNote).joinToString(" ")) }
             } catch (cancelled: CancellationException) {
                 _state.update {
                     it.copy(
