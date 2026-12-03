@@ -46,7 +46,7 @@
     <string name="get_atmos_badge">ATMOS</string>
     <string name="get_checking_sources">Checking the lossless sources…</string>
     <string name="get_check_needed">%1$s wants a quick check in your browser.</string>
-    <string name="get_check_needed_body">You can search now. Downloading waits for the check.</string>
+    <string name="get_check_needed_body">Until then, songs come from the other sources.</string>
     <string name="get_paused_until_check">Your download is paused and continues by itself after the check.</string>
     <string name="get_open_browser">Open browser</string>
     <string name="get_check_again">I\'ve done it, check again</string>

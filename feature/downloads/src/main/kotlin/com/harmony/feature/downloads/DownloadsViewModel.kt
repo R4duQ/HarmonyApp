@@ -257,6 +257,13 @@ class DownloadsViewModel @Inject constructor(
                 handleSpotiFlacVerificationResult(result)
             }
         }
+        // A source (Tidal, usually) asked for a check while another one delivered a
+        // song: show the check, or that source stays unused.
+        viewModelScope.launch {
+            spotiFlacEngine.setAsideVerification.collect { challenge ->
+                if (challenge != null && challenge.verificationUrl != null) applyVerificationChallenge(challenge)
+            }
+        }
     }
 
     /** Open the required source selector for the currently identified track. */

@@ -46,7 +46,7 @@
     <string name="get_atmos_badge">ATMOS</string>
     <string name="get_checking_sources">Verific sursele fără pierderi…</string>
     <string name="get_check_needed">%1$s cere o verificare rapidă în browser.</string>
-    <string name="get_check_needed_body">Poți căuta acum. Descărcarea așteaptă verificarea.</string>
+    <string name="get_check_needed_body">Până atunci, piesele vin din celelalte surse.</string>
     <string name="get_paused_until_check">Descărcarea e pe pauză și continuă singură după verificare.</string>
     <string name="get_open_browser">Deschide browserul</string>
     <string name="get_check_again">Am făcut-o, verifică iar</string>
