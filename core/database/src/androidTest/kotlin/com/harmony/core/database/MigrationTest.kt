@@ -69,6 +69,13 @@ class MigrationTest {
         }
     }
 
+    @Test
+    @Throws(IOException::class)
+    fun migrate4To5AddsDolbyVersions() {
+        helper.createDatabase(TEST_DB, 4).close()
+        helper.runMigrationsAndValidate(TEST_DB, 5, true, DatabaseModule.MIGRATION_4_5)
+    }
+
     /**
      * The path a user upgrading from the very first build actually takes.
      * Running the migrations back to back catches the case where each step is
@@ -80,11 +87,12 @@ class MigrationTest {
         helper.createDatabase(TEST_DB, 1).close()
         helper.runMigrationsAndValidate(
             TEST_DB,
-            4,
+            5,
             true,
             DatabaseModule.MIGRATION_1_2,
             DatabaseModule.MIGRATION_2_3,
             DatabaseModule.MIGRATION_3_4,
+            DatabaseModule.MIGRATION_4_5,
         )
     }
 

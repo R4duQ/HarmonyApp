@@ -41,7 +41,12 @@ class LibraryViewModel @Inject constructor(
     private val playSongs: PlaySongsUseCase,
     private val playback: com.harmony.domain.playback.PlaybackController,
     private val fileActions: LibraryFileActions,
+    dolby: com.harmony.domain.library.dolby.DolbyVersionRepository,
 ) : ViewModel() {
+
+    /** Songs that play from their Dolby version on this phone, by DolbyKeys.song. */
+    val dolbyPlayable: kotlinx.coroutines.flow.StateFlow<Map<String, com.harmony.domain.library.dolby.DolbyVersion>> =
+        dolby.playable
 
     fun deleteSong(song: Song) { fileActions.requestDelete(listOf(song)) }
 

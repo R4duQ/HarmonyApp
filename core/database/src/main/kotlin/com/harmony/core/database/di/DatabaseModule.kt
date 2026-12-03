@@ -22,7 +22,7 @@ object DatabaseModule {
     fun provideDatabase(@ApplicationContext context: Context): HarmonyDatabase =
         Room.databaseBuilder(context, HarmonyDatabase::class.java, "harmony.db")
             // WAL (the default) lets the UI read while the scanner writes.
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
             .build()
 
     /**
@@ -110,6 +110,28 @@ object DatabaseModule {
         }
     }
 
+    /** Adds the Dolby versions of songs (DolbyVersionEntity); nothing else changes. */
+    val MIGRATION_4_5 = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `dolby_versions` (
+                    `uri` TEXT NOT NULL,
+                    `songUri` TEXT NOT NULL,
+                    `codec` TEXT NOT NULL,
+                    `channels` INTEGER,
+                    `sampleRateHz` INTEGER,
+                    `bitrateKbps` INTEGER,
+                    `provider` TEXT,
+                    `addedAt` INTEGER NOT NULL,
+                    PRIMARY KEY(`uri`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_dolby_versions_songUri` ON `dolby_versions` (`songUri`)")
+        }
+    }
+
     /**
      * º ª þ Þ ã Ã: Windows-1250 Romanian read as Latin-1. È Ä Ã: the first
      * byte of a UTF-8 ș ț ă î â read as Latin-1.
@@ -123,4 +145,5 @@ object DatabaseModule {
     @Provides fun analysisDao(db: HarmonyDatabase) = db.analysisDao()
     @Provides fun songEditDao(db: HarmonyDatabase) = db.songEditDao()
     @Provides fun downloadRecordDao(db: HarmonyDatabase) = db.downloadRecordDao()
+    @Provides fun dolbyVersionDao(db: HarmonyDatabase) = db.dolbyVersionDao()
 }

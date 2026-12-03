@@ -3,6 +3,7 @@ package com.harmony.core.media.scanner
 import com.harmony.core.common.coroutines.DispatcherProvider
 import com.harmony.core.media.metadata.MetadataExtractor
 import com.harmony.core.media.watcher.MediaChangeWatcher
+import com.harmony.domain.library.dolby.DolbyFolders
 import com.harmony.domain.library.gateway.MediaScanGateway
 import com.harmony.domain.library.model.ScanEvent
 import com.harmony.domain.library.model.ScanKey
@@ -50,7 +51,9 @@ class LibraryScanner @Inject constructor(
         // Enumerate completely before pruning. An unavailable provider must never look empty.
         val mountedBefore = mediaStoreSource.mountedAudioPrefixes()
         val trees = safTreeSource.persistedTreeUris()
-        val allCandidates = mediaStoreSource.queryAll() + safTreeSource.queryAll(trees)
+        // Dolby versions are reached through their song, not listed as songs of their own.
+        val allCandidates = (mediaStoreSource.queryAll() + safTreeSource.queryAll(trees))
+            .filterNot { DolbyFolders.contains(it.folder) }
         val candidates = ScanIdentity.deduplicate(allCandidates, knownByUri.keys)
         val candidateUris = candidates.mapTo(HashSet(candidates.size)) { it.uri }
 

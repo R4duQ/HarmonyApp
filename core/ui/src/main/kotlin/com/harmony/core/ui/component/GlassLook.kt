@@ -771,6 +771,20 @@ private fun GlassSongRowContent(
                     modifier = Modifier.padding(top = 1.dp),
                 )
             }
+            LocalSongBadge.current(song)?.let { badge ->
+                Text(
+                    badge,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp,
+                    color = palette.ink,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .border(1.dp, palette.muted.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
             Text(
                 formatDuration(song.durationMs),
                 fontSize = 12.sp,

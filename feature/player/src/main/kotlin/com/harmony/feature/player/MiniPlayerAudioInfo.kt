@@ -16,6 +16,9 @@ internal data class MiniPlayerAudioInfo(
     val bitrateKbps: Int?,
     val sampleRateHz: Int?,
     val isLossless: Boolean,
+    /** Set when the song plays from its Dolby version: what that file holds. */
+    val dolby: com.harmony.domain.library.dolby.DolbyCodec? = null,
+    val channels: Int? = null,
 ) {
     val summary: String
         get() = buildList {
@@ -25,6 +28,16 @@ internal data class MiniPlayerAudioInfo(
         }.joinToString("  ·  ")
 
     companion object {
+        /** The song's Dolby version, as the player plays it. */
+        fun dolby(version: com.harmony.domain.library.dolby.DolbyVersion): MiniPlayerAudioInfo = MiniPlayerAudioInfo(
+            format = version.codec.label,
+            bitrateKbps = version.bitrateKbps,
+            sampleRateHz = version.sampleRateHz,
+            isLossless = false,
+            dolby = version.codec,
+            channels = version.channels,
+        )
+
         fun initial(song: Song): MiniPlayerAudioInfo {
             val extension = extensionFromName(Uri.parse(song.uri).lastPathSegment)
             return fromResolvedTrack(

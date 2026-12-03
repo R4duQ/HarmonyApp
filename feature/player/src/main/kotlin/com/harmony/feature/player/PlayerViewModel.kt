@@ -42,7 +42,11 @@ class PlayerViewModel @Inject constructor(
     private val settings: SettingsRepository,
     private val connect: com.harmony.domain.playback.ConnectController,
     private val phoneLink: com.harmony.domain.playback.PhoneLinkController,
+    private val dolby: com.harmony.domain.library.dolby.DolbyVersionRepository,
 ) : ViewModel() {
+
+    /** Songs that play from their Dolby version on this phone, by song (see DolbyVersionRepository.playable). */
+    val dolbyPlayable: StateFlow<Map<String, com.harmony.domain.library.dolby.DolbyVersion>> = dolby.playable
 
     val playerState: StateFlow<PlayerState> = playback.playerState
 

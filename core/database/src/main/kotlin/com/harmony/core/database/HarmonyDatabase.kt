@@ -6,6 +6,7 @@ import com.harmony.core.database.dao.AnalysisDao
 import com.harmony.core.database.dao.CollectionDao
 import com.harmony.core.database.dao.HistoryDao
 import com.harmony.core.database.dao.DownloadRecordDao
+import com.harmony.core.database.dao.DolbyVersionDao
 import com.harmony.core.database.dao.PlaylistDao
 import com.harmony.core.database.dao.SongDao
 import com.harmony.core.database.entity.AlbumEntity
@@ -13,6 +14,7 @@ import com.harmony.core.database.entity.AnalysisResultEntity
 import com.harmony.core.database.entity.ArtistEntity
 import com.harmony.core.database.entity.FavoriteEntity
 import com.harmony.core.database.entity.DownloadRecordEntity
+import com.harmony.core.database.entity.DolbyVersionEntity
 import com.harmony.core.database.entity.PlayHistoryEntity
 import com.harmony.core.database.entity.PlaylistEntity
 import com.harmony.core.database.entity.PlaylistSongCrossRef
@@ -28,7 +30,7 @@ import com.harmony.core.database.entity.SongFtsEntity
  * control for exactly that purpose.
  */
 @Database(
-    version = 4,
+    version = 5,
     exportSchema = true,
     entities = [
         SongEntity::class,
@@ -42,6 +44,7 @@ import com.harmony.core.database.entity.SongFtsEntity
         FavoriteEntity::class,
         SongEditEntity::class,
         DownloadRecordEntity::class,
+        DolbyVersionEntity::class,
     ],
     views = [SongEffectiveView::class],
 )
@@ -53,4 +56,5 @@ abstract class HarmonyDatabase : RoomDatabase() {
     abstract fun analysisDao(): AnalysisDao
     abstract fun songEditDao(): com.harmony.core.database.dao.SongEditDao
     abstract fun downloadRecordDao(): DownloadRecordDao
+    abstract fun dolbyVersionDao(): DolbyVersionDao
 }

@@ -77,4 +77,42 @@ class SpotiFlacProviderQualityTest {
     @Test fun explicitlyNonLosslessOptionsAreExcludedEvenWithKnownNames() {
         assertNull(SpotiFlacProviderQuality.select("tidal-web", hiRes, listOf(SpotiFlacQualityOption("HI_RES_LOSSLESS", "spatial"))))
     }
+
+    // -- A song's Dolby version --------------------------------------------------
+
+    private val anyDolby: (com.harmony.domain.library.dolby.DolbyCodec) -> Boolean = { true }
+
+    @Test fun dolbyAsksTidalForAtmosAndAmazonForDolbyDigitalPlus() {
+        assertEquals(listOf("DOLBY_ATMOS"), SpotiFlacProviderQuality.selectDolby("tidal-web", tidal, anyDolby))
+        // Amazon: Dolby Digital Plus first, then AC-4.
+        assertEquals(listOf("eac3", "ac4"), SpotiFlacProviderQuality.selectDolby("amazon", amazon, anyDolby))
+    }
+
+    @Test fun amazonsAc4OnlyOnAPhoneThatDecodesAc4() {
+        val ac4Only: (com.harmony.domain.library.dolby.DolbyCodec) -> Boolean = { it == com.harmony.domain.library.dolby.DolbyCodec.AC4 }
+        assertEquals(listOf("ac4"), SpotiFlacProviderQuality.selectDolby("amazon", amazon, ac4Only))
+        val eac3Only: (com.harmony.domain.library.dolby.DolbyCodec) -> Boolean = { it != com.harmony.domain.library.dolby.DolbyCodec.AC4 }
+        assertEquals(listOf("eac3"), SpotiFlacProviderQuality.selectDolby("amazon", amazon, eac3Only))
+        assertEquals(listOf("ac4"), SpotiFlacProviderQuality.selectDolby("amazon", amazon.filterNot { it.id == "eac3" }, anyDolby))
+    }
+
+    @Test fun dolbyOnlyWhenThePhoneHasTheDecoder() {
+        assertEquals(emptyList<String>(), SpotiFlacProviderQuality.selectDolby("tidal-web", tidal) { false })
+        assertEquals(emptyList<String>(), SpotiFlacProviderQuality.selectDolby("amazon", amazon) { false })
+    }
+
+    @Test fun dolbyNeverFromSourcesWithoutIt() {
+        assertEquals(emptyList<String>(), SpotiFlacProviderQuality.selectDolby("qobuz-web", qobuz, anyDolby))
+        assertEquals(emptyList<String>(), SpotiFlacProviderQuality.selectDolby("deezer", listOf(SpotiFlacQualityOption("LOSSLESS", "lossless")), anyDolby))
+        // A package that stopped offering it.
+        assertEquals(emptyList<String>(), SpotiFlacProviderQuality.selectDolby("tidal-web", tidal.drop(1), anyDolby))
+        assertEquals(emptyList<String>(), SpotiFlacProviderQuality.selectDolby("tidal-web", null, anyDolby))
+    }
+
+    @Test fun aSongsOwnDownloadStillNeverGetsAtmos() {
+        for (format in SpotiFlacOutputFormat.entries) {
+            assertNotEquals("DOLBY_ATMOS", SpotiFlacProviderQuality.select("tidal-web", format, tidal))
+            assertNotEquals("eac3", SpotiFlacProviderQuality.select("amazon", format, amazon))
+        }
+    }
 }
