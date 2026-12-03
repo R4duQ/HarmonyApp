@@ -4,6 +4,28 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 193 — Atmos found in the audio itself, Tidal asked again, every check shown
+
+- **Dolby Digital Plus that carries Atmos is now recognised by its audio.** Some files leave
+  the Atmos flag out of their header box; the encoder also writes it into the start of
+  every audio frame, and Harmony now reads it there. Such a file is kept as Atmos.
+- **Tidal's Atmos gets a second try.** In Dolby Atmos mode, when Tidal takes too long to
+  find the Atmos stream, Harmony asks it once more before moving on.
+- **Why Amazon's AC-4 was not kept is now in the log.** Amazon sent its Atmos (AC-4) for
+  Money, but Harmony's finishing step turned it down without saying why. The diagnostics
+  log now says at which step and what it found, and the message on screen says Amazon sent
+  Atmos that could not be finished, instead of "only Dolby Digital Plus surround".
+- **Every source's check shows before the download.** Downloads used to ask only Tidal
+  whether it wants a browser check; Tidal's session now renews itself, so nothing showed,
+  while Qobuz and Amazon still wanted theirs. Now, when Tidal is ready, Qobuz and Amazon
+  are asked too, and the first one that wants a check shows with **Open browser**. After
+  one check is done, the next source's appears.
+- **A check is no longer lost when the download fails for another reason.** When Tidal was
+  busy and Qobuz and Amazon wanted checks, the error hid the check, and the check Harmony
+  kept was Qobuz's (often without a page) rather than Amazon's (with one). Now the check
+  with a page is kept and stays on screen next to the error, and **Try again** downloads
+  again instead of waiting for that check.
+
 ## Build 192 — Dolby Atmos alone
 
 - **Save as → Dolby Atmos downloads only the Atmos file.** No FLAC comes with it. The

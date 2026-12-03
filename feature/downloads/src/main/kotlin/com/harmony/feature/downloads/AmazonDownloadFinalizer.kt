@@ -12,7 +12,8 @@ internal object AmazonDownloadFinalizer {
     // Output is deliberately not a data class: neither commands nor key material belong in diagnostics.
     class Execution(val success: Boolean, val output: String)
     class Completed(val file: File, val codec: String)
-    class Failure(val stage: String, message: String) : Exception(message)
+    /** [detail]: what exactly went wrong, for the diagnostics log; never key material. */
+    class Failure(val stage: String, message: String, val detail: String? = null) : Exception(message)
 
     suspend fun finish(
         provider: String,
@@ -99,13 +100,16 @@ internal object AmazonDownloadFinalizer {
         val decrypted = try {
             Mp4Cenc.decrypt(bytes, key.chunked(2).map { it.toInt(16).toByte() }.toByteArray())
         } catch (failure: Mp4Cenc.Failure) {
-            throw Failure("ac4_${failure.stage}", "Harmony could not finish Amazon Music's AC-4 audio on this phone.")
+            throw Failure("ac4_${failure.stage}", "Harmony could not finish Amazon Music's AC-4 audio on this phone.", failure.message)
         }
-        if (decrypted.format != "ac-4") throw Failure("codec", "Amazon did not return the Dolby audio asked for.")
+        if (decrypted.format != "ac-4") {
+            throw Failure("codec", "Amazon did not return the Dolby audio asked for.", "format=${decrypted.format.take(8)}")
+        }
+        val shape = "samples=${decrypted.samples.size} encrypted=${decrypted.wasEncrypted} dac4=${decrypted.config?.size ?: 0}"
         when (Ac4FrameCheck.check(bytes, decrypted.samples, decrypted.config, decrypted.wasEncrypted)) {
             Ac4FrameCheck.Verdict.OK -> Unit
-            Ac4FrameCheck.Verdict.WRONG -> throw Failure("decode", "Amazon's audio could not be decoded completely. Retry the download.")
-            Ac4FrameCheck.Verdict.UNVERIFIABLE -> throw Failure("ac4_unverifiable", "Harmony could not check Amazon's AC-4 audio, so it was not kept.")
+            Ac4FrameCheck.Verdict.WRONG -> throw Failure("decode", "Amazon's audio could not be decoded completely. Retry the download.", "frames do not read as AC-4; $shape")
+            Ac4FrameCheck.Verdict.UNVERIFIABLE -> throw Failure("ac4_unverifiable", "Harmony could not check Amazon's AC-4 audio, so it was not kept.", shape)
         }
         output.writeBytes(bytes)
         if (!isMp4(output)) throw Failure("remux", "Amazon's AC-4 audio is not an MP4 file Harmony can keep.")

@@ -292,7 +292,9 @@ internal fun SpotiFlacSongs(state: DownloadsViewModel.State, actions: GetMusicAc
  */
 @Composable
 private fun ProviderReadiness(state: DownloadsViewModel.State, actions: GetMusicActions) {
-    if (state.failedDownloadSource == DownloadSource.SPOTIFLAC && state.error != null) return // DownloadProblem says it
+    // A download stopped for this very check: DownloadProblem says it. A check from a
+    // source that was passed over still shows next to any other error.
+    if (state.failedDownloadSource == DownloadSource.SPOTIFLAC && state.error != null && state.failureNeedsCheck) return
     val challenge = state.spotiFlacVerificationChallenge
     val url = challenge?.verificationUrl ?: state.spotiFlacVerificationUrl
     val provider = providerName(state.spotiFlacVerificationProvider ?: challenge?.providerId)
@@ -331,7 +333,8 @@ private fun ProviderReadiness(state: DownloadsViewModel.State, actions: GetMusic
 internal fun DownloadProblem(state: DownloadsViewModel.State, actions: GetMusicActions) {
     val error = state.error ?: return
     val song = state.identifiedTrack?.title
-    val verification = state.failedDownloadSource == DownloadSource.SPOTIFLAC && state.spotiFlacVerificationProvider != null
+    val verification = state.failedDownloadSource == DownloadSource.SPOTIFLAC && state.failureNeedsCheck &&
+        state.spotiFlacVerificationProvider != null
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (verification) {
             val challenge = state.spotiFlacVerificationChallenge

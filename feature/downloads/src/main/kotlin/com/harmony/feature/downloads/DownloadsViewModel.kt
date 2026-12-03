@@ -102,6 +102,11 @@ class DownloadsViewModel @Inject constructor(
         val isCheckingSpotiFlacVerification: Boolean = false,
         /** True when the primary SpotiFLAC provider can start a download without a browser challenge. */
         val spotiFlacPreflightReady: Boolean = false,
+        /**
+         * The download failed because a source wants its check. Otherwise a check shown
+         * next to an error belongs to a source that was passed over, and stays shown.
+         */
+        val failureNeedsCheck: Boolean = false,
         val downloadHistory: List<DownloadHistoryItem> = emptyList(),
     )
 
@@ -393,11 +398,9 @@ class DownloadsViewModel @Inject constructor(
         when (_state.value.failedDownloadSource) {
             DownloadSource.SOULSEEK -> lastSoulseekCandidate?.let(::startSoulseekDownload)
             DownloadSource.SPOTIFLAC -> {
-                val current = _state.value
-                val verificationPending = current.spotiFlacVerificationChallenge?.let { challenge ->
-                    challenge.pending && !challenge.authenticated
-                } == true
-                if (!current.spotiFlacPreflightReady || verificationPending) {
+                // Only a download that stopped for a check waits for it; any other is asked again
+                // (a source passed over for its check does not hold the others back).
+                if (_state.value.failureNeedsCheck) {
                     checkProviderVerificationAndRetry()
                 } else {
                     lastSpotiFlacTrack?.let(::startSpotiFlacDownload)
@@ -438,6 +441,21 @@ class DownloadsViewModel @Inject constructor(
                 val challenge = spotiFlacEngine.getVerificationChallenge(SPOTIFLAC_PREFLIGHT_PROVIDER)
                 applyVerificationChallenge(challenge)
                 val ready = challenge.authenticated || !challenge.pending
+                // Tidal needs no check: ask the other sources too, so a check any of them
+                // wants (Qobuz's, Amazon's) is shown before the download, not after it.
+                val other = if (ready) firstOtherCheck() else null
+                if (other != null) {
+                    applyVerificationChallenge(other)
+                    _state.update { state ->
+                        state.copy(
+                            spotiFlacPreflightReady = true,
+                            isCheckingSpotiFlacVerification = false,
+                            error = null,
+                            message = "${providerDisplayName(other.providerId)} wants a check before it can be used. Tidal is ready.",
+                        )
+                    }
+                    return@launch
+                }
                 _state.update { state ->
                     state.copy(
                         spotiFlacPreflightReady = ready,
@@ -459,6 +477,25 @@ class DownloadsViewModel @Inject constructor(
                 fail(t, failedSource = DownloadSource.SPOTIFLAC)
             }
         }
+    }
+
+    /**
+     * The first source after Tidal that wants a check, preferring one with a page to
+     * open; null when none does. A source that cannot be asked is skipped.
+     */
+    private suspend fun firstOtherCheck(): SpotiFlacVerificationChallenge? {
+        val pending = spotiFlacEngine.downloadSources()
+            .filterNot { it.equals(SPOTIFLAC_PREFLIGHT_PROVIDER, ignoreCase = true) }
+            .mapNotNull { provider ->
+                try {
+                    spotiFlacEngine.getVerificationChallenge(provider).takeIf { it.pending && !it.authenticated }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        return pending.firstOrNull { it.verificationUrl != null } ?: pending.firstOrNull()
     }
 
     fun providerVerificationOpened() {
@@ -556,6 +593,12 @@ class DownloadsViewModel @Inject constructor(
                     spotiFlacPreflightReady = true,
                     message = "Provider verification completed. Metadata search is now unlocked.",
                 )
+            }
+            // Another source may want its own check: show it now rather than after a download.
+            viewModelScope.launch {
+                val next = runCatching { firstOtherCheck() }.getOrNull()
+                    ?.takeUnless { it.providerId.equals(result.providerId, ignoreCase = true) }
+                if (next != null && !_state.value.isSpotiFlacDownloading) applyVerificationChallenge(next)
             }
         }
     }
@@ -1326,6 +1369,7 @@ class DownloadsViewModel @Inject constructor(
                 failedDownloadSource = null,
                 error = null,
                 errorDetails = null,
+                failureNeedsCheck = false,
                 spotiFlacVerificationProvider = null,
                 spotiFlacVerificationUrl = null,
                 spotiFlacVerificationChallenge = null,
@@ -1446,6 +1490,7 @@ class DownloadsViewModel @Inject constructor(
                 failedDownloadSource = null,
                 error = null,
                 errorDetails = null,
+                failureNeedsCheck = false,
                 spotiFlacVerificationProvider = null,
                 spotiFlacVerificationUrl = null,
                 spotiFlacVerificationChallenge = null,
@@ -2132,6 +2177,8 @@ class DownloadsViewModel @Inject constructor(
     ) {
         val spotiFlac = throwable as? SpotiFlacException
         val verificationRequired = spotiFlac?.errorType.equals("verification_required", ignoreCase = true)
+        // A source passed over for its check stays on screen next to the error.
+        val setAside = if (verificationRequired) null else spotiFlacEngine.setAsideVerification.value
         _state.update {
             it.copy(
                 isIdentifying = if (identifying) false else it.isIdentifying,
@@ -2143,11 +2190,12 @@ class DownloadsViewModel @Inject constructor(
                 showErrorDetails = false,
                 canRetryYouTube = false,
                 failedDownloadSource = failedSource ?: it.failedDownloadSource,
-                spotiFlacVerificationProvider = if (verificationRequired) spotiFlac?.provider else null,
+                failureNeedsCheck = verificationRequired,
+                spotiFlacVerificationProvider = if (verificationRequired) spotiFlac?.provider else setAside?.providerId,
                 spotiFlacVerificationUrl = if (verificationRequired) {
                     spotiFlac?.verificationChallenge?.verificationUrl ?: spotiFlac?.verificationUrl
-                } else null,
-                spotiFlacVerificationChallenge = if (verificationRequired) spotiFlac?.verificationChallenge else null,
+                } else setAside?.verificationUrl,
+                spotiFlacVerificationChallenge = if (verificationRequired) spotiFlac?.verificationChallenge else setAside,
                 spotiFlacPreflightReady = if (verificationRequired &&
                     spotiFlac?.provider.equals(SPOTIFLAC_PREFLIGHT_PROVIDER, ignoreCase = true)
                 ) false else it.spotiFlacPreflightReady,
