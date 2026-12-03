@@ -4,6 +4,18 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 191 — Tidal is asked again instead of passed over
+
+- **A stale Tidal session no longer costs the song.** Tidal answered "verify" when its
+  session had only gone stale; Harmony renewed it without a browser, but had already moved
+  on to Qobuz and Amazon. Now Tidal is asked again in the same download.
+- **A busy Tidal server gets two more tries.** When Tidal's download server answers
+  "Server busy" or "temporarily unavailable", Harmony asks again after 5 and 15 seconds
+  before passing it over for that song.
+- **The diagnostics log says whether a check is really waiting.** A `check` line follows
+  each "verify" answer: whether the check is still pending and whether it has a page. (In
+  build 190, `page=false` only looked inside the download answer and was misleading.)
+
 ## Build 190 — Why a source was skipped, and every check with a button
 
 - **The diagnostics log says what each source answered.** Every download writes one line

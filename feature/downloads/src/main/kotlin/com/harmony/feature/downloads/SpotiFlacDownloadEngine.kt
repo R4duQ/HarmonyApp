@@ -1087,6 +1087,10 @@ class SpotiFlacDownloadEngine @Inject constructor(
         // tried; its challenge is surfaced only if none of them delivers the song.
         var deferredVerification: SpotiFlacException? = null
         var gatewayRateLimitRetries = 0
+        // A source whose session Mornye renewed without a check is asked again, once.
+        val sessionRenewed = mutableSetOf<String>()
+        // A source whose server said it is busy is asked again after a pause (see BUSY_RETRY_MS).
+        val busyRetries = mutableMapOf<String, Int>()
 
         try {
             awaitGatewayCooldownIfNeeded(onProgress)
@@ -1513,13 +1517,51 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     }
                 }
 
+                // The source's own server is busy (Tidal's download API answers "Server busy,
+                // retry shortly"): ask it again after a pause before giving up on it.
+                val busyCount = busyRetries[currentProvider] ?: 0
+                if (errorType != "verification_required" && looksBusy(response) && busyCount < BUSY_RETRY_MS.size) {
+                    busyRetries[currentProvider] = busyCount + 1
+                    val waitMs = BUSY_RETRY_MS[busyCount]
+                    DiagnosticsLog.line("DOWNLOAD", "source=$currentProvider busy; asking again in ${waitMs / 1000}s")
+                    cleanupStagingForRetry(jobDir)
+                    onProgress(
+                        SpotiFlacTransferProgress(
+                            SpotiFlacStage.PROVIDERS,
+                            provider = currentProvider,
+                            detail = "${providerDisplay(currentProvider)}'s server is busy. Asking again in ${waitMs / 1000} s…",
+                        ),
+                    )
+                    delay(waitMs)
+                    continue
+                }
+
                 if (errorType == "verification_required") {
                     // Verification state lives in SpotiFLAC's pending-auth store,
                     // not necessarily in DownloadByStrategy's JSON response. Read
                     // the exported pending-auth API before surfacing the challenge.
+                    // Reading it also renews the source's session when no check is needed.
                     val providerId = currentProvider
                     val pendingAuth = providerId?.let {
                         runCatching { readVerificationChallengeNative(it) }.getOrNull()
+                    }
+                    DiagnosticsLog.line(
+                        "DOWNLOAD",
+                        "check source=$providerId pending=${pendingAuth?.pending} page=${pendingAuth?.verificationUrl != null}",
+                    )
+                    // The package said "verify" (Tidal's VERIFY_REQUIRED), but its session was
+                    // only stale: Mornye made a new one without a check. Ask the same source again
+                    // instead of passing it over for this song.
+                    if (pendingAuth != null && !pendingAuth.pending && sessionRenewed.add(currentProvider)) {
+                        cleanupStagingForRetry(jobDir)
+                        onProgress(
+                            SpotiFlacTransferProgress(
+                                SpotiFlacStage.PROVIDERS,
+                                provider = currentProvider,
+                                detail = "Renewed the ${providerDisplay(currentProvider)} session. Asking again…",
+                            ),
+                        )
+                        continue
                     }
                     val verificationUrl = pendingAuth?.verificationUrl ?: extractSafeVerificationUrl(response)
                     val effectiveChallenge = pendingAuth?.copy(verificationUrl = verificationUrl)
@@ -1761,12 +1803,17 @@ class SpotiFlacDownloadEngine @Inject constructor(
         val ok = response.optBoolean("success", false)
         val type = response.optString("error_type")
         val message = response.optString("error").ifBlank { response.optString("error_message") }.ifBlank { response.optString("message") }
-        val page = type.equals("verification_required", ignoreCase = true) && extractSafeVerificationUrl(response) != null
         DiagnosticsLog.line(
             "DOWNLOAD",
             "source=$provider quality=$quality " + if (ok) "ok" else
-                "failed type=${type.ifBlank { "?" }} page=$page error=${SpotiFlacRedaction.redact(message).take(160).replace('\n', ' ')}",
+                "failed type=${type.ifBlank { "?" }} error=${SpotiFlacRedaction.redact(message).take(240).replace('\n', ' ')}",
         )
+    }
+
+    /** The source's server answered that it is busy or down for now, not that the song is missing. */
+    private fun looksBusy(response: JSONObject): Boolean {
+        val text = listOf("error", "error_message", "message").joinToString(" ") { response.optString(it) }.lowercase(Locale.ROOT)
+        return BUSY_MARKERS.any { it in text }
     }
 
     private fun rememberPendingVerificationTrack(
@@ -3878,6 +3925,9 @@ class SpotiFlacDownloadEngine @Inject constructor(
         private const val ARTWORK_CONNECT_TIMEOUT_MS = 12_000
         private const val ARTWORK_READ_TIMEOUT_MS = 20_000
         private const val MAX_GATEWAY_RATE_LIMIT_AUTO_RETRIES = 1
+        /** Pauses before asking a busy source again; then it is passed over for this song. */
+        private val BUSY_RETRY_MS = longArrayOf(5_000L, 15_000L)
+        private val BUSY_MARKERS = listOf("server busy", "temporarily unavailable", "retry shortly", "service unavailable")
         private const val DEFAULT_GATEWAY_COOLDOWN_SECONDS = 60L
         private const val MIN_GATEWAY_COOLDOWN_SECONDS = 5L
         private const val MAX_GATEWAY_COOLDOWN_SECONDS = 600L
