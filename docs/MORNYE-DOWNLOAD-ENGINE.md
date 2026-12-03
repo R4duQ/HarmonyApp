@@ -10,7 +10,7 @@ read from.
 | APK | Runtime | Source pin | Where it is set |
 |---|---|---|---|
 | Stable | SpotiFLAC 4.9.6, Go (GoMobile, `libgojni.so`) | tag `v4.9.6` **must be** commit `c0f6a60706607151d278a4d22ea2fd874b191cb1`, or the build stops (stage 1) | `scripts/ci/build-spotiflac-backend.sh`, `feature/downloads/src/stable/.../GoSpotiFlacBackend.kt` |
-| Mornye | Mornye 5.3.1, Rust (UniFFI/JNA, `libmornye_mobile.so`) | tag `v5.3.1` **must be** commit `e7a8f754a618d28ab0baf88ada3f65ab9d41534a`, or the build stops (stage 1) | `scripts/ci/build-mornye-backend.sh`, `feature/downloads/src/mornye/.../MornyeSpotiFlacBackend.kt` |
+| Mornye | Mornye 5.5.0, Rust (UniFFI/JNA, `libmornye_mobile.so`) | tag `v5.5.0` **must be** commit `80b0232ee36a709fcf6a1e8ca4d8182321f319ee`, or the build stops (stage 1) | `scripts/ci/build-mornye-backend.sh`, `feature/downloads/src/mornye/.../MornyeSpotiFlacBackend.kt` |
 
 Both run the same four provider packages (Tidal, Qobuz, Deezer, Amazon) from the
 Mornye-Extension registry; pinned fallback packages are at
@@ -47,6 +47,15 @@ All in `feature/downloads/src/main/kotlin/com/harmony/feature/downloads/`.
    `publishStagedFlac` (350).
 
 ## What the runtime does (Mornye `e7a8f754`, `rust_backend/crates/`)
+
+Read at 5.3.1 (`e7a8f754`). Between it and 5.5.0 (`80b0232e`) the transfer,
+resume, progress and cancel code below did not change (`download.rs`,
+`download/store.rs`, `core/src/downloads.rs`, `transfer_policy.rs` are the same).
+The planner in `backend/downloads.rs` changed only in its fallback (a song's own
+source provider is tried during fallback) and adds `providers_tried` to its
+answers; Harmony names one provider per call with `use_fallback` off, and
+ignores the new field. UniFFI became a Cargo feature of the mobile crate, on by
+default, so the Android build and its Kotlin bindings are as before.
 
 - **Provider selection.** `extensions/src/backend/downloads.rs`:
   `download_by_strategy` (61) → `plan_download` (168). `selected =

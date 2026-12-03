@@ -11,13 +11,13 @@ set -euo pipefail
 # bindings come from the same source. Intended for GitHub-hosted Ubuntu runners
 # and local Linux builds.
 
-MORNYE_TAG="${MORNYE_TAG:-v5.3.1}"
+MORNYE_TAG="${MORNYE_TAG:-v5.5.0}"
 # The commit the tag must point at. A tag can be moved; a commit cannot. When
 # MORNYE_TAG changes, this changes with it (and THIRD_PARTY_NOTICES.md).
 MORNYE_COMMIT="${MORNYE_COMMIT:-}"
 if [[ -z "$MORNYE_COMMIT" ]]; then
   case "$MORNYE_TAG" in
-    v5.3.1) MORNYE_COMMIT="e7a8f754a618d28ab0baf88ada3f65ab9d41534a" ;;
+    v5.5.0) MORNYE_COMMIT="80b0232ee36a709fcf6a1e8ca4d8182321f319ee" ;;
     *)
       echo "ERROR: no pinned commit for Mornye $MORNYE_TAG; set MORNYE_COMMIT to the reviewed commit" >&2
       exit 17

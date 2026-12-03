@@ -40,8 +40,11 @@ Upstream license files and copyright notices remain authoritative for the respec
 
 ## Mornye downloads on Android
 
-- Mornye 5.3.1 (MIT), copyright (c) 2026 zarzet.
-  Source: https://github.com/mornyeapp/Mornye/tree/e7a8f754a618d28ab0baf88ada3f65ab9d41534a
+- Mornye 5.5.0 (GNU LGPL, version 3 only: LGPL-3.0-only), copyright 2026 zarzet.
+  Source: https://github.com/spotiflacapp/SpotiFLAC-Mobile/tree/80b0232ee36a709fcf6a1e8ca4d8182321f319ee
+  (LICENSE and COPYING there hold the full terms). Harmony loads it as a separate
+  shared library (libmornye_mobile.so), which can be replaced by one built from that
+  source or a modified version of it.
   The Rust runtime (rust_backend) and its Kotlin bindings are built from source by
   scripts/ci/build-mornye-backend.sh and are not committed as binaries.
 

@@ -4,6 +4,16 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 185 — A newer download engine
+
+- **Downloads run on Mornye 5.5.0** (was 5.3.1). From its changes: tags with an ID3v2.4
+  extended header are read correctly, FLAC and Ogg files keep their track and disc totals in
+  their own fields, fewer lookups fail when only secure DNS can find a host, a cancelled
+  download stops sooner, and its checks run faster. (The engine library itself is larger:
+  28.5 MB against 24.8 MB.)
+- Nothing changes in how Harmony picks a provider, resumes a transfer or tags a file.
+- The licence notice for Mornye now says what its source says: LGPL-3.0-only.
+
 ## Build 184 — Your phone, on your computer
 
 Needs the new Harmony for Windows (release `desktop-v1.0`), on the same Wi-Fi and paired.
