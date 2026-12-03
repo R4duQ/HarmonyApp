@@ -4,6 +4,21 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 190 — Why a source was skipped, and every check with a button
+
+- **The diagnostics log says what each source answered.** Every download writes one line
+  per source asked (Tidal, Amazon, …): the quality, and either `ok` or the error, its type
+  and whether a check page came with it. A song that came from Amazon used to leave no
+  trace of why Tidal was passed over.
+- **A source's check shows even without a page.** When Tidal asks for a check but gives no
+  page to open, Downloads still says so, with **Ask again**, which asks it for the page;
+  then **Open browser** appears. Such a check used to be dropped without a word.
+- **A check during the Dolby Atmos step has a button.** It shows on Downloads like any
+  other, and the Atmos note points to it.
+- **"No Dolby Atmos" names the right cause.** "The sources offer no Dolby quality" and
+  "this phone cannot play the Dolby formats they offer" (`no_playable_dolby`) are no longer
+  the same message.
+
 ## Build 189 — Tidal again, Dolby Atmos when you choose it, online mixes that wait for sign-in
 
 - **Tidal is asked first again.** Every download used to start with whichever source

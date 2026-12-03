@@ -269,7 +269,7 @@ class DownloadsViewModel @Inject constructor(
         // song: show the check, or that source stays unused.
         viewModelScope.launch {
             spotiFlacEngine.setAsideVerification.collect { challenge ->
-                if (challenge != null && challenge.verificationUrl != null) applyVerificationChallenge(challenge)
+                if (challenge != null) applyVerificationChallenge(challenge)
             }
         }
     }
@@ -1397,6 +1397,8 @@ class DownloadsViewModel @Inject constructor(
                     }
                     _state.update { it.copy(dolbyNote = outcome.note, dolbyKept = outcome.version != null) }
                 }
+                // The download started by clearing the last check; one still waiting comes back.
+                spotiFlacEngine.setAsideVerification.value?.let(::applyVerificationChallenge)
                 _state.update {
                     it.copy(
                         isSpotiFlacDownloading = false,

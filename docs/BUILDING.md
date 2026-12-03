@@ -38,7 +38,7 @@ do not upload local SDK settings or signing material.
 
 The release workflow runs when a version tag is pushed, or manually from the
 Actions tab (Publish Android Release, Run workflow) with the tag as input. For this
-release the tag is `v1.0`; it must match `app/build.gradle.kts` (`versionCode = 189`).
+release the tag is `v1.0`; it must match `app/build.gradle.kts` (`versionCode = 190`).
 Configure these repository Actions secrets before triggering a signed build:
 
 - `HARMONY_KEYSTORE_BASE64`
