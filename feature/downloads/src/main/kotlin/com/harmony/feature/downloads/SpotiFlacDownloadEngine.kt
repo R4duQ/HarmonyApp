@@ -1111,7 +1111,24 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     List(qualities.size) { provider }
                 }.toMutableList()
                 if (remaining.isEmpty()) {
-                    throw SpotiFlacException("No source offers a Dolby version this phone can play.", "no_dolby_source")
+                    // Two different causes: the packages offer no Dolby quality at all, or
+                    // they do and this phone has a decoder for none of those formats.
+                    val offered = availableProviders.flatMap { provider ->
+                        SpotiFlacProviderQuality.selectDolby(provider, providerQualityOptions[provider]) { true }
+                            .map { "$provider:$it" }
+                    }
+                    if (offered.isNotEmpty()) {
+                        throw SpotiFlacException(
+                            "The sources offer Dolby, but this phone has no decoder for those formats.",
+                            "no_playable_dolby",
+                            technicalDetails = "offered=${offered.joinToString()}",
+                        )
+                    }
+                    throw SpotiFlacException(
+                        "No installed source offers a Dolby quality.",
+                        "no_dolby_source",
+                        technicalDetails = "providers=${availableProviders.joinToString()}; quality options read=${providerQualityOptions.keys.joinToString()}",
+                    )
                 }
             }
             var attemptIndex = 0

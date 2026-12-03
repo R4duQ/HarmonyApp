@@ -94,7 +94,8 @@ class DolbyCompanionDownloads @Inject constructor(
     }
 
     private fun noteFor(e: SpotiFlacException?, type: String): String = when (type) {
-        "no_dolby_source" -> "No Dolby Atmos: no installed source offers it (Tidal's or Amazon's package does not list Dolby Atmos). ($type)"
+        "no_dolby_source" -> "No Dolby Atmos: Harmony found no Dolby quality in the installed Tidal or Amazon package (it may not have read their options). ($type)"
+        "no_playable_dolby" -> "No Dolby Atmos: Tidal or Amazon offers it, but this phone has no decoder for those Dolby formats. ($type)"
         "no_dolby_version" -> "No Dolby Atmos: ${providerName(e?.provider)} sent no Dolby audio for this song. ($type)"
         "verification_required" -> "No Dolby Atmos: ${providerName(e?.provider)} wants a check first (above). Then download the song again. ($type)"
         "amazon_finalization_failed" -> {
