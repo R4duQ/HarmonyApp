@@ -646,6 +646,27 @@ class MusicDownloadRepository @Inject constructor(
             }
         }
 
+    /**
+     * Saves a Dolby Atmos file as a song of its own (Downloads' Dolby Atmos mode):
+     * in the download folder, where the library scan lists it like any song.
+     */
+    suspend fun publishStagedAtmos(tempFile: File, suggestedFileName: String, subfolders: List<String> = emptyList()): ConvertedFlac =
+        withContext(Dispatchers.IO) {
+            val requestedName = sanitizeFileName(suggestedFileName).let {
+                if (it.endsWith(".m4a", ignoreCase = true)) it else "$it.m4a"
+            }
+            try {
+                val destination = publishAudio(tempFile, requestedName, "audio/mp4", "Dolby Atmos", AlbumFiles.folders(subfolders))
+                val size = context.contentResolver.openAssetFileDescriptor(destination, "r")
+                    ?.use { it.length }
+                    ?.takeIf { it >= 0L }
+                    ?: tempFile.length()
+                ConvertedFlac(destination, requestedName, size)
+            } finally {
+                runCatching { tempFile.delete() }
+            }
+        }
+
     /** Publish a locally encoded SpotiFLAC MP3 through the same download folder. */
     suspend fun publishStagedMp3(tempFile: File, suggestedFileName: String, subfolders: List<String> = emptyList()): ConvertedFlac =
         withContext(Dispatchers.IO) {

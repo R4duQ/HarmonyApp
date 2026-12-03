@@ -8,7 +8,7 @@ be checked on a phone. Every claim names the file it comes from.
 | Question | Decision |
 |---|---|
 | Who decodes Atmos | **The phone's own Dolby decoder.** Harmony bundles no Dolby decoder (no larger app, no Dolby licensing question). A phone without one plays the song's FLAC. |
-| What the library keeps | **Both.** The FLAC stays the song's own file; the Atmos file is another version of the same song, linked to it. |
+| What the library keeps | **Albums and Discover: both.** The FLAC stays the song's own file; the Atmos file is another version of the same song, linked to it. **Save as → Dolby Atmos: the Atmos file alone**, as the song itself, with no FLAC. |
 | Where Atmos comes from | **Tidal** (Dolby Atmos: Dolby Digital Plus with Atmos objects) and **Amazon** (Dolby Digital Plus, then AC-4). |
 | First step | Download, play, and show it: the "Dolby Atmos" tag in Now Playing and an "ATMOS" mark in the library. |
 | When it is asked for | **Only when chosen.** For a single song, *Save as → Dolby Atmos* in Downloads; FLAC CD, FLAC max 24/96 and MP3 never make a Dolby request. Albums and Discover only with *Dolby Atmos for albums and Discover* (off by default). |
@@ -23,10 +23,23 @@ E-AC-3 decoder without the Atmos (JOC) part still plays an Atmos file's 5.1 bed.
 
 **Downloading.** Atmos is its own request, made only when it was chosen:
 *Save as → Dolby Atmos* for a single song in Downloads (shown only on a phone
-with a Dolby decoder), or the albums-and-Discover setting. That download first
-saves the song's FLAC (up to 24/96), the file that plays wherever Atmos cannot,
-then `DolbyCompanionDownloads` asks the engine for its Dolby version
-(`SpotiFlacDownloadEngine.downloadDolby`):
+with an Atmos decoder), or the albums-and-Discover setting.
+
+*Save as → Dolby Atmos* downloads the Atmos file alone
+(`DolbyCompanionDownloads.downloadAtmos`, `SpotiFlacDownloadEngine.downloadAtmos`):
+no FLAC. It asks Tidal's `DOLBY_ATMOS`, then Amazon's `ac4`, then Amazon's
+`eac3`, and keeps a file only when it is Atmos: AC-4, or Dolby Digital Plus
+whose `dec3` carries Atmos objects. Dolby Digital Plus surround without them is
+not kept. The file is saved in the download folder as a song of its own, with
+the song's tags and cover written into it (`Mp4MetadataWriter`: an iTunes item
+list in `moov`, with every chunk and fragment offset after it moved to match;
+the audio is copied byte for byte), and it is recorded as its own Dolby
+version, so the library marks it "ATMOS" and Now Playing shows "Dolby Atmos".
+A song with no Atmos saves nothing, and Downloads says why.
+
+The albums-and-Discover setting first saves the song's FLAC (up to 24/96), the
+file that plays wherever Atmos cannot, then `DolbyCompanionDownloads.fetch`
+asks the engine for its Dolby version (`SpotiFlacDownloadEngine.downloadDolby`):
 
 - Only sources whose package offers a Dolby quality the phone can decode are
   asked (`SpotiFlacProviderQuality.selectDolby`): Tidal's `DOLBY_ATMOS`, then

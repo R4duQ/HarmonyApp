@@ -280,8 +280,33 @@ class SpotiFlacDownloadEngine @Inject constructor(
         }
     }
 
-    /** What a Dolby request carries into the provider plan. */
-    private class DolbyRequest(val canDecode: (com.harmony.domain.library.dolby.DolbyCodec) -> Boolean)
+    /**
+     * Downloads only a song's Dolby Atmos (Downloads' Dolby Atmos mode): Tidal's
+     * Atmos, or Amazon's AC-4 and then its Dolby Digital Plus, kept only when the
+     * file carries Atmos objects. Surround without them is not kept. The file is
+     * a song of its own, so it gets the song's tags and cover (Mp4MetadataWriter).
+     */
+    suspend fun downloadAtmos(
+        track: IdentifiedTrack,
+        requestOwner: SpotiFlacRequestOwner,
+        canDecode: (com.harmony.domain.library.dolby.DolbyCodec) -> Boolean,
+        onProgress: (SpotiFlacTransferProgress) -> Unit,
+    ): SpotiFlacDownloadedFile {
+        val albumWork = requestOwner in ALBUM_OWNERS
+        return DownloadEngineGate.run(albumWork, parallel = if (albumWork) parallelDownloads else 1) {
+            adoptProviderUpdate()
+            downloadExclusive(track, SpotiFlacOutputFormat.FLAC_LOSSLESS, requestOwner, onProgress, DolbyRequest(canDecode, atmosOnly = true))
+        }
+    }
+
+    /** What a Dolby request carries into the provider plan; [atmosOnly] keeps Atmos alone. */
+    private class DolbyRequest(
+        val canDecode: (com.harmony.domain.library.dolby.DolbyCodec) -> Boolean,
+        val atmosOnly: Boolean = false,
+    ) {
+        fun keeps(codec: com.harmony.domain.library.dolby.DolbyCodec?): Boolean =
+            codec != null && (!atmosOnly || codec.isAtmos)
+    }
 
     /**
      * Moves to a newer provider set found in the background, but only between
@@ -436,17 +461,19 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 val dolbyFile = resolveOutputFile(jobDir, response.optString(HARMONY_VALIDATED_FILE_PATH))
                     ?: throw SpotiFlacException("The Dolby version could not be found after its download.", "missing_output")
                 val info = com.harmony.domain.library.dolby.DolbyMp4Probe.probe(dolbyFile)
-                    ?.takeIf { it.codec != null && !it.encrypted }
+                    ?.takeIf { dolby.keeps(it.codec) && !it.encrypted }
                     ?: throw SpotiFlacException("The downloaded file is not Dolby audio Harmony can keep.", "no_dolby_version", provider = provider)
                 val title = response.optString("title").ifBlank { track.title.ifBlank { track.sourceTitle } }
                 val artist = response.optString("artist").ifBlank { track.artist }
+                // A song of its own: it carries the song's tags and cover, as a FLAC would.
+                val keptFile = if (dolby.atmosOnly) tagAtmosFile(dolbyFile, track, response, jobDir, info.codec, provider, onProgress) else dolbyFile
                 timeline.add(DownloadTimeline.Phase.FINALIZE, SystemClock.elapsedRealtime() - finalizingSince)
                 disposition = StagingLeases.Disposition.KEEP_OUTPUT
                 outcome = "downloaded"
                 if (handedOut.size > TIMELINES_KEPT) handedOut.clear()
-                handedOut[dolbyFile.path] = itemId to timeline
+                handedOut[keptFile.path] = itemId to timeline
                 return@coroutineScope SpotiFlacDownloadedFile(
-                    tempFile = dolbyFile,
+                    tempFile = keptFile,
                     suggestedFileName = sanitizeFileName(
                         listOf(artist, title).filter(String::isNotBlank).joinToString(" - ").ifBlank { dolbyFile.nameWithoutExtension },
                     ) + ".m4a",
@@ -1110,7 +1137,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
             if (dolby != null) {
                 // Only the sources that have a Dolby version this phone can play.
                 remaining = remaining.flatMap { provider ->
-                    val qualities = SpotiFlacProviderQuality.selectDolby(provider, providerQualityOptions[provider], dolby.canDecode)
+                    val qualities = SpotiFlacProviderQuality.selectDolby(provider, providerQualityOptions[provider], dolby.canDecode, dolby.atmosOnly)
                     dolbyQualities[provider] = qualities
                     List(qualities.size) { provider }
                 }.toMutableList()
@@ -1118,7 +1145,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     // Two different causes: the packages offer no Dolby quality at all, or
                     // they do and this phone has a decoder for none of those formats.
                     val offered = availableProviders.flatMap { provider ->
-                        SpotiFlacProviderQuality.selectDolby(provider, providerQualityOptions[provider]) { true }
+                        SpotiFlacProviderQuality.selectDolby(provider, providerQualityOptions[provider], canDecode = { true })
                             .map { "$provider:$it" }
                     }
                     if (offered.isNotEmpty()) {
@@ -1325,15 +1352,24 @@ class SpotiFlacDownloadEngine @Inject constructor(
                             put("dolby_encrypted", info?.encrypted ?: false)
                         }
                         diagnostics.put(attemptDiagnostic)
-                        if (file != null && info?.codec != null && !info.encrypted) {
+                        if (file != null && dolby.keeps(info?.codec) && info?.encrypted == false) {
                             response.put(HARMONY_VALIDATED_FILE_PATH, file.absolutePath)
                             return response
                         }
+                        // Atmos only: Dolby Digital Plus without Atmos objects is surround, not Atmos.
+                        val surroundOnly = dolby.atmosOnly && info?.codec != null && !info.encrypted
+                        val failureType = if (surroundOnly) "no_atmos_version" else "no_dolby_version"
+                        val failureText = if (surroundOnly) {
+                            "${providerDisplay(reportedProvider)} has this song in Dolby Digital Plus surround, not Dolby Atmos."
+                        } else {
+                            "${providerDisplay(reportedProvider)} returned no Dolby audio Harmony can keep."
+                        }
+                        DiagnosticsLog.line("DOWNLOAD", "dolby source=$reportedProvider quality=$providerQuality codec=${info?.codec?.name ?: "none"} kept=false")
                         lastFailure = JSONObject().apply {
                             put("success", false)
-                            put("error_type", "no_dolby_version")
+                            put("error_type", failureType)
                             put("provider", reportedProvider)
-                            put("error", "${providerDisplay(reportedProvider)} returned no Dolby audio Harmony can keep.")
+                            put("error", failureText)
                         }
                         if (remaining.size > 1) {
                             blockedForThisDownload += currentProvider
@@ -1343,8 +1379,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
                             continue
                         }
                         throw SpotiFlacException(
-                            message = "${providerDisplay(reportedProvider)} returned no Dolby audio Harmony can keep.",
-                            errorType = "no_dolby_version",
+                            message = failureText,
+                            errorType = failureType,
                             provider = reportedProvider,
                             technicalDetails = buildAudioFailureDetails(reportedProvider, null, diagnostics, activeRegistrySummary),
                         )
@@ -3520,6 +3556,59 @@ class SpotiFlacDownloadEngine @Inject constructor(
         }
 
         if (source.absolutePath != output.absolutePath) runCatching { source.delete() }
+        output
+    }
+
+    /**
+     * Gives a Dolby Atmos file kept as a song of its own the song's tags and
+     * cover, as enrichNativeFlacMetadata does for a FLAC. The audio is not
+     * touched; a file that cannot be tagged, or that no longer reads as the same
+     * Dolby audio afterwards, is kept as it came.
+     */
+    private suspend fun tagAtmosFile(
+        source: File,
+        track: IdentifiedTrack,
+        response: JSONObject,
+        jobDir: File,
+        codec: com.harmony.domain.library.dolby.DolbyCodec?,
+        provider: String?,
+        onProgress: (SpotiFlacTransferProgress) -> Unit,
+    ): File = withContext(Dispatchers.IO) {
+        val albumTags = track.albumTags
+        val tags = FlacMetadataWriter.Tags(
+            title = track.title.ifBlank { track.sourceTitle }.ifBlank { response.optString("title") }.trim(),
+            artist = track.artist.ifBlank { response.optString("artist") }.trim(),
+            album = track.album.ifBlank { response.optString("album_name").ifBlank { response.optString("album") } }.trim(),
+            albumArtist = albumTags?.albumArtist?.trim().orEmpty(),
+            isrc = (track.isrc ?: response.optString("isrc")).trim(),
+            trackNumber = albumTags?.trackNumber ?: 0,
+            totalTracks = albumTags?.totalTracks ?: 0,
+            discNumber = albumTags?.discNumber ?: 0,
+            totalDiscs = albumTags?.totalDiscs ?: 0,
+            date = albumTags?.releaseDate?.trim().orEmpty(),
+        )
+        val artworkUrl = track.thumbnailUrl?.takeIf(String::isNotBlank)
+            ?: response.optString("cover_url").takeIf(String::isNotBlank)
+            ?: response.optString("artwork_url").takeIf(String::isNotBlank)
+        if (tags.isEmpty && artworkUrl == null) return@withContext source
+        onProgress(
+            SpotiFlacTransferProgress(
+                stage = SpotiFlacStage.FINALIZING,
+                provider = provider,
+                detail = "Adding the song's tags and cover to the Dolby Atmos file…",
+            ),
+        )
+        val artwork = artworkUrl?.let { url -> runCatching { downloadArtworkForFlac(url) }.getOrNull() }
+        val output = File(jobDir, "harmony-tagged-${UUID.randomUUID()}.m4a").also { it.delete() }
+        val written = runCatching { Mp4MetadataWriter.rewrite(source, output, tags, artwork) }.getOrDefault(false)
+        val same = written && com.harmony.domain.library.dolby.DolbyMp4Probe.probe(output)
+            ?.let { it.codec == codec && !it.encrypted } == true
+        DiagnosticsLog.line("DOWNLOAD", "atmos tags written=$written cover=${artwork != null} kept=${if (same) "tagged" else "as it came"}")
+        if (!same) {
+            runCatching { output.delete() }
+            return@withContext source
+        }
+        runCatching { source.delete() }
         output
     }
 

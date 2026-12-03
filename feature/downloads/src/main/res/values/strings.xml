@@ -36,7 +36,7 @@
     <string name="get_identify">Identify a song</string>
     <string name="get_save_as">Save as</string>
     <string name="get_save_dolby">Dolby Atmos</string>
-    <string name="get_save_dolby_body">The Dolby Atmos version from Tidal or Amazon, with the song\'s FLAC (up to 24/96) for when Atmos cannot play. A song with no Atmos version gets only the FLAC.</string>
+    <string name="get_save_dolby_body">Only the Dolby Atmos file, from Tidal or Amazon: no FLAC. Surround without Atmos is not kept, and a song with no Atmos version saves nothing.</string>
     <string name="get_format_cd">Lossless (CD quality)</string>
     <string name="get_format_hires">Hi-Res, up to 24-bit / 96 kHz</string>
     <string name="get_format_mp3">MP3 320 kbps</string>

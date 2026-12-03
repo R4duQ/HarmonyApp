@@ -119,8 +119,8 @@ class DownloadsViewModel @Inject constructor(
             spotiFlacOutputFormat = SpotiFlacOutputFormat.fromName(
                 spotiFlacUiPrefs.getString(KEY_SPOTIFLAC_OUTPUT_FORMAT, null),
             ),
-            phonePlaysDolby = dolby.phoneCanPlay(),
-            dolbyAtmosMode = dolby.phoneCanPlay() && spotiFlacUiPrefs.getBoolean(KEY_DOLBY_ATMOS_MODE, false),
+            phonePlaysDolby = dolby.phonePlaysAtmos(),
+            dolbyAtmosMode = dolby.phonePlaysAtmos() && spotiFlacUiPrefs.getBoolean(KEY_DOLBY_ATMOS_MODE, false),
         )
     )
     val state: StateFlow<State> = _state.asStateFlow()
@@ -760,7 +760,7 @@ class DownloadsViewModel @Inject constructor(
                 report = null,
                 error = null,
                 errorDetails = null,
-                message = "Downloads will get the Dolby Atmos version, with the FLAC (up to 24/96) for when Atmos cannot play.",
+                message = "Downloads will save only the Dolby Atmos file, with no FLAC. A song with no Atmos version saves nothing.",
             )
         }
         spotiFlacUiPrefs.edit().putBoolean(KEY_DOLBY_ATMOS_MODE, true).apply()
@@ -1311,9 +1311,12 @@ class DownloadsViewModel @Inject constructor(
             return
         }
         lastSpotiFlacTrack = track
-        val wantsAtmos = _state.value.dolbyAtmosMode
-        // Atmos mode: the FLAC the Atmos version belongs to, at the best quality kept.
-        val requestedFormat = if (wantsAtmos) SpotiFlacOutputFormat.FLAC_HI_RES_96 else _state.value.spotiFlacOutputFormat
+        // Atmos mode: the Dolby Atmos file alone, no FLAC.
+        if (_state.value.dolbyAtmosMode) {
+            startAtmosDownload(track)
+            return
+        }
+        val requestedFormat = _state.value.spotiFlacOutputFormat
         _state.update {
             it.copy(
                 isSpotiFlacDownloading = true,
@@ -1390,13 +1393,6 @@ class DownloadsViewModel @Inject constructor(
                     originalTrackId = downloaded.originalTrackId,
                     isrc = downloaded.isrc,
                 )
-                // Save as Dolby Atmos: the FLAC is saved; its Atmos version, when a source has one, comes next.
-                if (wantsAtmos && downloaded.outputFormat.isLosslessOutput) {
-                    val outcome = dolby.fetch(track, saved.uri, saved.displayName, emptyList(), SpotiFlacRequestOwner.DOWNLOADS, asked = true) { progress ->
-                        _state.update { it.copy(spotiFlacTransfer = progress, message = progress.detail ?: "Looking for the Dolby Atmos version…") }
-                    }
-                    _state.update { it.copy(dolbyNote = outcome.note, dolbyKept = outcome.version != null) }
-                }
                 // The download started by clearing the last check; one still waiting comes back.
                 spotiFlacEngine.setAsideVerification.value?.let(::applyVerificationChallenge)
                 _state.update {
@@ -1431,6 +1427,85 @@ class DownloadsViewModel @Inject constructor(
                 fail(t, failedSource = DownloadSource.SPOTIFLAC)
             } finally {
                 runCatching { stagingDir?.deleteRecursively() }
+            }
+        }
+    }
+
+    /**
+     * Downloads' Dolby Atmos mode: only the song's Dolby Atmos file is saved, as
+     * the song itself (DolbyCompanionDownloads.downloadAtmos). No FLAC; a song
+     * that has no Atmos saves nothing and says why.
+     */
+    private fun startAtmosDownload(track: IdentifiedTrack) {
+        _state.update {
+            it.copy(
+                isSpotiFlacDownloading = true,
+                isSpotiFlacQualityChecking = false,
+                spotiFlacTransfer = SpotiFlacTransferProgress(SpotiFlacStage.PREPARING),
+                report = null,
+                failedDownloadSource = null,
+                error = null,
+                errorDetails = null,
+                spotiFlacVerificationProvider = null,
+                spotiFlacVerificationUrl = null,
+                spotiFlacVerificationChallenge = null,
+                isCheckingSpotiFlacVerification = false,
+                dolbyNote = null,
+                dolbyKept = false,
+                message = "Looking for the Dolby Atmos version…",
+            )
+        }
+        spotiFlacDownloadJob = viewModelScope.launch {
+            try {
+                val song = dolby.downloadAtmos(track, SpotiFlacRequestOwner.DOWNLOADS) { progress ->
+                    _state.update { it.copy(spotiFlacTransfer = progress, message = progress.detail ?: progress.stage.label) }
+                }
+                recordDownload(
+                    uri = song.saved.uri.toString(),
+                    title = track.title.ifBlank { track.sourceTitle },
+                    artist = track.artist,
+                    source = DownloadSource.SPOTIFLAC,
+                    provider = song.provider,
+                    format = song.version.codec.label,
+                    sampleRateHz = song.version.sampleRateHz,
+                    fileSizeBytes = song.saved.sizeBytes,
+                    isrc = track.isrc,
+                )
+                val from = when (song.provider) {
+                    "tidal-web", "tidal" -> "Tidal"
+                    "amazon" -> "Amazon"
+                    null, "" -> "the source"
+                    else -> song.provider
+                }
+                val channels = song.version.channels?.let { " · $it channels" }.orEmpty()
+                // The download started by clearing the last check; one still waiting comes back.
+                spotiFlacEngine.setAsideVerification.value?.let(::applyVerificationChallenge)
+                _state.update {
+                    it.copy(
+                        isSpotiFlacDownloading = false,
+                        dolbyNote = "Dolby Atmos saved, from $from$channels. Only the Atmos file was kept.",
+                        dolbyKept = true,
+                        spotiFlacTransfer = (it.spotiFlacTransfer ?: SpotiFlacTransferProgress(SpotiFlacStage.COMPLETED)).copy(
+                            stage = SpotiFlacStage.COMPLETED,
+                            fraction = 1f,
+                            provider = song.provider,
+                            detail = "Complete · Dolby Atmos saved",
+                        ),
+                        message = "Dolby Atmos saved to ${it.downloadFolderLabel}. It is ready for the library scanner.",
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                _state.update {
+                    it.copy(
+                        isSpotiFlacDownloading = false,
+                        isSpotiFlacQualityChecking = false,
+                        spotiFlacTransfer = null,
+                        message = "Dolby Atmos download cancelled.",
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update { it.copy(isSpotiFlacDownloading = false, isSpotiFlacQualityChecking = false, spotiFlacTransfer = null) }
+                fail(t, failedSource = DownloadSource.SPOTIFLAC)
             }
         }
     }
