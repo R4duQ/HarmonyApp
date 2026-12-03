@@ -177,6 +177,8 @@ object AlbumBatches {
                 detail = when {
                     track.error != null && (phase == AlbumTrackPhase.FAILED || phase == AlbumTrackPhase.VERIFY) -> track.error
                     transfer != null -> transfer.detail
+                    // A downloaded song keeps one note: what came of its Dolby Atmos version.
+                    track.error != null && phase.done -> track.error
                     else -> null
                 },
             )

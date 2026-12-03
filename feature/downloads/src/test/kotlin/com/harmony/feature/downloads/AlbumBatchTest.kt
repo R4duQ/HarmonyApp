@@ -46,6 +46,18 @@ class AlbumBatchTest {
         assertEquals("3.4 MB/s", transferSpeedLabel(batch.bytesPerSecond))
     }
 
+    @Test fun aDownloadedSongSaysWhatCameOfItsDolbyAtmos() {
+        val note = "No Dolby Atmos: Tidal sent no Dolby audio for this song. (no_dolby_version)"
+        val rows = listOf(saved(tracks[0]).copy(error = note), saved(tracks[1]).copy(error = "Dolby Atmos kept, from Tidal."), saved(tracks[2]), tracks[3])
+        val batch = AlbumBatches.of(album(rows), AlbumWork.NONE, processing = false, live = null)
+        assertEquals(note, batch.tracks[0].detail)
+        assertEquals("Dolby Atmos kept, from Tidal.", batch.tracks[1].detail)
+        assertNull(batch.tracks[2].detail)
+        // A note is not a failure.
+        assertEquals(0, batch.failed)
+        assertTrue(batch.tracks[0].phase.done && !batch.tracks[0].canRetry)
+    }
+
     @Test fun anotherAlbumsProgressNeverLeaksIntoThisOne() {
         val live = ActiveDownload("Other", "Mornye", "Downloading", 0.9f, albumId = "b", trackId = "2", bytesPerSecond = 1_000L)
         val rows = listOf(tracks[0], tracks[1].copy(status = AlbumTrackStatus.DOWNLOADING), tracks[2], tracks[3])

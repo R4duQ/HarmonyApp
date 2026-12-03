@@ -465,10 +465,12 @@ class AlbumDownloadWorker @AssistedInject constructor(
             downloaded?.let { spoti.reportImported(it, android.os.SystemClock.elapsedRealtime() - importStartedAt) }
             // The song is in the library; its Dolby version, when a source has one, comes next.
             if (downloaded != null && extension == "flac") {
-                dolby.fetch(identified, savedUri, name, folders, SpotiFlacRequestOwner.ALBUM_DOWNLOAD) { p ->
+                val outcome = dolby.fetch(identified, savedUri, name, folders, SpotiFlacRequestOwner.ALBUM_DOWNLOAD) { p ->
                     live.show(track.id, ActiveDownload(track.title, displaySource(), p.detail ?: "Dolby Atmos version…", p.fraction, album.id,
                         trackId = track.id, bytesPerSecond = if (p.downloadedBytes > 0) speed.sample(p.downloadedBytes) else 0L))
                 }
+                // Shown under the downloaded song (AlbumBatches), so "why no Atmos?" has an answer.
+                albums.updateTrack(album.id, track.id) { it.copy(error = outcome.note) }
             }
         } finally { staged?.delete() }
     }

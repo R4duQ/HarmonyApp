@@ -20,9 +20,9 @@ itself ships none; they come with the phone (most Samsung, Xiaomi, OnePlus,
 Motorola and Sony phones have Dolby Digital Plus). Pixel phones have none. An
 E-AC-3 decoder without the Atmos (JOC) part still plays an Atmos file's 5.1 bed.
 
-**Downloading.** After a song's FLAC is saved (album downloads and Discover
-playlists), `DolbyCompanionDownloads` asks the engine for its Dolby version
-(`SpotiFlacDownloadEngine.downloadDolby`):
+**Downloading.** After a song's FLAC is saved (a single song from Downloads,
+album downloads and Discover playlists), `DolbyCompanionDownloads` asks the
+engine for its Dolby version (`SpotiFlacDownloadEngine.downloadDolby`):
 
 - Only sources whose package offers a Dolby quality the phone can decode are
   asked (`SpotiFlacProviderQuality.selectDolby`): Tidal's `DOLBY_ATMOS`, then
@@ -45,6 +45,12 @@ playlists), `DolbyCompanionDownloads` asks the engine for its Dolby version
 - No Dolby version is the normal answer for most songs: it never fails the
   song's download, never asks for a sign-in, and never clears one the FLAC is
   waiting for.
+
+Every song then says what came of it: "Dolby Atmos kept, from Tidal.", or
+"No Dolby Atmos:" with the reason and its code (`no_dolby_source`,
+`no_dolby_version`, `amazon_finalization_failed` with the step, …). A single
+song shows it in the result line on Downloads; an album, under each song in
+its download sheet; Discover writes it to the log (tag `HarmonyDolby`).
 
 It is saved to `Music/Harmony/Dolby Atmos/<artist>/<album>/`, or a
 `Harmony Dolby Atmos` folder inside a download folder you chose
@@ -82,6 +88,7 @@ downloaded.
 
 - **Songs downloaded before.** Atmos comes with new downloads; there is no
   "get Atmos for this album" yet.
+- **Online Mix.** Its songs stream; none of them is downloaded for Atmos.
 - **Atmos files you already have.** A Dolby file outside Harmony's folders is
   an ordinary song, as before; it is not linked to a FLAC of the same song.
 - **Harmony for Windows.** Unchanged.
