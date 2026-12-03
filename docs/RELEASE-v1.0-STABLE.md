@@ -9,7 +9,8 @@ update over any of them. Library, playlists and settings are kept.
 - **Downloads run on Mornye 5.5.0** (was 5.3.1). From its changes: tags with an ID3v2.4
   extended header are read correctly, FLAC and Ogg files keep their track and disc totals in
   their own fields, fewer lookups fail when only secure DNS can find a host, a cancelled
-  download stops sooner, and the engine is smaller and faster at its checks.
+  download stops sooner, and its checks run faster. (The engine library itself is larger:
+  28.5 MB against 24.8 MB.)
 - Nothing changes in how Harmony picks a provider, resumes a transfer or tags a file.
 - The licence notice for Mornye now says what its source says: LGPL-3.0-only.
 
