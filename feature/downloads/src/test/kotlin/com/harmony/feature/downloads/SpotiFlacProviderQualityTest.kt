@@ -83,22 +83,30 @@ class SpotiFlacProviderQualityTest {
     private val anyDolby: (com.harmony.domain.library.dolby.DolbyCodec) -> Boolean = { true }
 
     @Test fun dolbyAsksTidalForAtmosAndAmazonForDolbyDigitalPlus() {
-        assertEquals("DOLBY_ATMOS", SpotiFlacProviderQuality.selectDolby("tidal-web", tidal, anyDolby))
-        // Amazon's AC-4 is never asked for: it can't be checked after decryption.
-        assertEquals("eac3", SpotiFlacProviderQuality.selectDolby("amazon", amazon, anyDolby))
+        assertEquals(listOf("DOLBY_ATMOS"), SpotiFlacProviderQuality.selectDolby("tidal-web", tidal, anyDolby))
+        // Amazon: Dolby Digital Plus first, then AC-4.
+        assertEquals(listOf("eac3", "ac4"), SpotiFlacProviderQuality.selectDolby("amazon", amazon, anyDolby))
+    }
+
+    @Test fun amazonsAc4OnlyOnAPhoneThatDecodesAc4() {
+        val ac4Only: (com.harmony.domain.library.dolby.DolbyCodec) -> Boolean = { it == com.harmony.domain.library.dolby.DolbyCodec.AC4 }
+        assertEquals(listOf("ac4"), SpotiFlacProviderQuality.selectDolby("amazon", amazon, ac4Only))
+        val eac3Only: (com.harmony.domain.library.dolby.DolbyCodec) -> Boolean = { it != com.harmony.domain.library.dolby.DolbyCodec.AC4 }
+        assertEquals(listOf("eac3"), SpotiFlacProviderQuality.selectDolby("amazon", amazon, eac3Only))
+        assertEquals(listOf("ac4"), SpotiFlacProviderQuality.selectDolby("amazon", amazon.filterNot { it.id == "eac3" }, anyDolby))
     }
 
     @Test fun dolbyOnlyWhenThePhoneHasTheDecoder() {
-        assertNull(SpotiFlacProviderQuality.selectDolby("tidal-web", tidal) { false })
-        assertNull(SpotiFlacProviderQuality.selectDolby("amazon", amazon) { false })
+        assertEquals(emptyList<String>(), SpotiFlacProviderQuality.selectDolby("tidal-web", tidal) { false })
+        assertEquals(emptyList<String>(), SpotiFlacProviderQuality.selectDolby("amazon", amazon) { false })
     }
 
     @Test fun dolbyNeverFromSourcesWithoutIt() {
-        assertNull(SpotiFlacProviderQuality.selectDolby("qobuz-web", qobuz, anyDolby))
-        assertNull(SpotiFlacProviderQuality.selectDolby("deezer", listOf(SpotiFlacQualityOption("LOSSLESS", "lossless")), anyDolby))
+        assertEquals(emptyList<String>(), SpotiFlacProviderQuality.selectDolby("qobuz-web", qobuz, anyDolby))
+        assertEquals(emptyList<String>(), SpotiFlacProviderQuality.selectDolby("deezer", listOf(SpotiFlacQualityOption("LOSSLESS", "lossless")), anyDolby))
         // A package that stopped offering it.
-        assertNull(SpotiFlacProviderQuality.selectDolby("tidal-web", tidal.drop(1), anyDolby))
-        assertNull(SpotiFlacProviderQuality.selectDolby("tidal-web", null, anyDolby))
+        assertEquals(emptyList<String>(), SpotiFlacProviderQuality.selectDolby("tidal-web", tidal.drop(1), anyDolby))
+        assertEquals(emptyList<String>(), SpotiFlacProviderQuality.selectDolby("tidal-web", null, anyDolby))
     }
 
     @Test fun aSongsOwnDownloadStillNeverGetsAtmos() {

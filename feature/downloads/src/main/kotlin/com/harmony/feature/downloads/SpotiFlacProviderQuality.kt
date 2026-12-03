@@ -1,5 +1,7 @@
 package com.harmony.feature.downloads
 
+import com.harmony.domain.library.dolby.DolbyCodec
+
 /** Only the public capability fields from an installed extension's manifest. */
 internal data class SpotiFlacQualityOption(val id: String, val kind: String = "")
 
@@ -38,24 +40,26 @@ internal object SpotiFlacProviderQuality {
     }.map { SpotiFlacQualityOption(it, "lossless") }
 
     /**
-     * The quality that asks [providerId] for the song's Dolby version, or null
-     * when it has none this phone can play. Tidal's Atmos is Dolby Digital Plus
-     * with Atmos objects; Amazon's "eac3" is Dolby Digital Plus. Amazon's AC-4
-     * is not asked for: Harmony checks an Amazon file by decoding it in full
-     * after decryption, and its FFmpeg has no AC-4 decoder, so a wrongly
-     * decrypted AC-4 file could not be told apart.
+     * The qualities that ask [providerId] for the song's Dolby version, in the
+     * order to try them, or none when it has none this phone can play. Tidal's
+     * Atmos is Dolby Digital Plus with Atmos objects. Amazon has Dolby Digital
+     * Plus ("eac3", checked by decoding it in full) and AC-4 ("ac4", which no
+     * FFmpeg decodes, so Harmony decrypts it itself and checks every frame:
+     * Mp4Cenc, Ac4FrameCheck); its AC-4 is asked for only when Dolby Digital
+     * Plus is not there or not kept.
      */
     fun selectDolby(
         providerId: String,
         advertised: List<SpotiFlacQualityOption>?,
-        canDecode: (com.harmony.domain.library.dolby.DolbyCodec) -> Boolean,
-    ): String? {
+        canDecode: (DolbyCodec) -> Boolean,
+    ): List<String> {
         val spatial = advertised.orEmpty().filter { it.kind.equals("spatial", ignoreCase = true) }
-        fun offered(id: String) = spatial.firstOrNull { it.id.equals(id, ignoreCase = true) }?.id
+        fun offered(id: String, codec: DolbyCodec) =
+            spatial.firstOrNull { it.id.equals(id, ignoreCase = true) }?.id?.takeIf { canDecode(codec) }
         return when (providerId) {
-            "tidal-web" -> offered("DOLBY_ATMOS")?.takeIf { canDecode(com.harmony.domain.library.dolby.DolbyCodec.EAC3_JOC) }
-            "amazon" -> offered("eac3")?.takeIf { canDecode(com.harmony.domain.library.dolby.DolbyCodec.EAC3) }
-            else -> null
+            "tidal-web" -> listOfNotNull(offered("DOLBY_ATMOS", DolbyCodec.EAC3_JOC))
+            "amazon" -> listOfNotNull(offered("eac3", DolbyCodec.EAC3), offered("ac4", DolbyCodec.AC4))
+            else -> emptyList()
         }
     }
 }

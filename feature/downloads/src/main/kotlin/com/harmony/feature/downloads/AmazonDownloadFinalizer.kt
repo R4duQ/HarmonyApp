@@ -19,7 +19,7 @@ internal object AmazonDownloadFinalizer {
         response: JSONObject,
         source: File,
         jobDir: File,
-        /** What Amazon was asked for: FLAC/ALAC normally, E-AC-3 for a song's Dolby version. */
+        /** What Amazon was asked for: FLAC/ALAC normally, E-AC-3 or AC-4 for a song's Dolby version. */
         acceptedCodecs: Set<String> = LOSSLESS_CODECS,
         execute: suspend (List<String>) -> Execution,
     ): Completed {
@@ -39,6 +39,11 @@ internal object AmazonDownloadFinalizer {
         val output = File(jobDir, "harmony-amazon-${UUID.randomUUID()}.m4a")
         var completed = false
         try {
+            if (acceptedCodecs == AC4_CODECS) {
+                finishAc4(source, output, key)
+                completed = true
+                return Completed(output, "ac4")
+            }
             // Input format must precede -i: the provider may name encrypted MOV bytes .flac.
             // Copy the actual codec first; do not turn AAC/other lossy content into fake FLAC.
             val remux = execute(listOf(
@@ -82,6 +87,30 @@ internal object AmazonDownloadFinalizer {
         }
     }
 
+    /**
+     * AC-4, which FFmpeg can neither remux into MP4 nor decode: Harmony decrypts
+     * the file itself (Mp4Cenc) and keeps it only if every frame then reads as
+     * AC-4 should (Ac4FrameCheck), the way a full decode proves the key for the
+     * other formats.
+     */
+    private fun finishAc4(source: File, output: File, key: String) {
+        if (source.length() > MAX_AC4_BYTES) throw Failure("source", "Amazon's AC-4 audio is larger than Harmony expects.")
+        val bytes = source.readBytes()
+        val decrypted = try {
+            Mp4Cenc.decrypt(bytes, key.chunked(2).map { it.toInt(16).toByte() }.toByteArray())
+        } catch (failure: Mp4Cenc.Failure) {
+            throw Failure("ac4_${failure.stage}", "Harmony could not finish Amazon Music's AC-4 audio on this phone.")
+        }
+        if (decrypted.format != "ac-4") throw Failure("codec", "Amazon did not return the Dolby audio asked for.")
+        when (Ac4FrameCheck.check(bytes, decrypted.samples, decrypted.config, decrypted.wasEncrypted)) {
+            Ac4FrameCheck.Verdict.OK -> Unit
+            Ac4FrameCheck.Verdict.WRONG -> throw Failure("decode", "Amazon's audio could not be decoded completely. Retry the download.")
+            Ac4FrameCheck.Verdict.UNVERIFIABLE -> throw Failure("ac4_unverifiable", "Harmony could not check Amazon's AC-4 audio, so it was not kept.")
+        }
+        output.writeBytes(bytes)
+        if (!isMp4(output)) throw Failure("remux", "Amazon's AC-4 audio is not an MP4 file Harmony can keep.")
+    }
+
     private fun isMp4(file: File): Boolean {
         if (!file.isFile || file.length() < 12L) return false
         val header = ByteArray(8)
@@ -99,6 +128,8 @@ internal object AmazonDownloadFinalizer {
 
     val LOSSLESS_CODECS = setOf("flac", "alac")
     val DOLBY_CODECS = setOf("eac3")
+    val AC4_CODECS = setOf("ac4")
+    private const val MAX_AC4_BYTES = 256L * 1024 * 1024
     private val STRATEGIES = setOf("", "ffmpeg.mov_key", "ffmpeg_mov_key", "mov_decryption_key", "mp4_decryption_key", "ffmpeg.mp4_decryption_key")
     private val INPUT_FORMATS = setOf("", "mov", "mp4", "m4a", "mov,mp4,m4a,3gp,3g2,mj2")
     private val INPUT_CODEC = Regex("Stream #0:[^\\r\\n]*?\\bAudio:\\s*([A-Za-z0-9_]+)")

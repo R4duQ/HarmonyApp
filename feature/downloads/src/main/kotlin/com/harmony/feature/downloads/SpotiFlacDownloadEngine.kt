@@ -250,7 +250,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
 
     /**
      * Downloads the Dolby version of a song whose FLAC was just downloaded: Tidal's
-     * Dolby Atmos or Amazon's Dolby Digital Plus, whichever the phone can decode
+     * Dolby Atmos, or Amazon's Dolby Digital Plus or AC-4, whichever the phone can decode
      * ([canDecode]). The file is an MP4 that Harmony checks holds Dolby audio and
      * is not encrypted; nothing is converted or re-tagged. Throws when no source
      * has one, which for most songs is the normal answer.
@@ -1082,9 +1082,18 @@ class SpotiFlacDownloadEngine @Inject constructor(
             // present on disk. Instead we keep every extension loaded and only
             // change the provider-priority/fallback lists.
             var remaining = providerOrderForDownload().toMutableList()
+            // A Dolby request tries each source once per Dolby quality it has
+            // (Amazon: Dolby Digital Plus, then AC-4), so a source can be listed
+            // twice. Its quality follows from how many of its turns are left, so a
+            // paced retry of the same turn asks for the same quality again.
+            val dolbyQualities = mutableMapOf<String, List<String>>()
             if (dolby != null) {
                 // Only the sources that have a Dolby version this phone can play.
-                remaining.retainAll { SpotiFlacProviderQuality.selectDolby(it, providerQualityOptions[it], dolby.canDecode) != null }
+                remaining = remaining.flatMap { provider ->
+                    val qualities = SpotiFlacProviderQuality.selectDolby(provider, providerQualityOptions[provider], dolby.canDecode)
+                    dolbyQualities[provider] = qualities
+                    List(qualities.size) { provider }
+                }.toMutableList()
                 if (remaining.isEmpty()) {
                     throw SpotiFlacException("No source offers a Dolby version this phone can play.", "no_dolby_source")
                 }
@@ -1095,7 +1104,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 ensureNetworkAvailable()
                 val currentProvider = remaining.first()
                 val providerQuality = if (dolby != null) {
-                    SpotiFlacProviderQuality.selectDolby(currentProvider, providerQualityOptions[currentProvider], dolby.canDecode)
+                    val qualities = dolbyQualities[currentProvider].orEmpty()
+                    qualities.getOrNull(qualities.size - remaining.count { it == currentProvider })
                 } else SpotiFlacProviderQuality.select(
                     currentProvider, outputFormat, providerQualityOptions[currentProvider],
                 )
@@ -1125,7 +1135,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     SpotiFlacTransferProgress(
                         SpotiFlacStage.PROVIDERS,
                         provider = currentProvider,
-                        detail = if (dolby != null) "Asking ${providerDisplay(currentProvider)} for the Dolby Atmos version…"
+                        detail = if (dolby != null) "Asking ${providerDisplay(currentProvider)} for the Dolby version…"
                             else "Requesting ${outputFormat.label} from ${providerDisplay(currentProvider)}…",
                     ),
                 )
@@ -1197,7 +1207,11 @@ class SpotiFlacDownloadEngine @Inject constructor(
                             val completed = current.timeline.measure(DownloadTimeline.Phase.FINALIZE) {
                                 finishAmazonDownload(
                                     response, source, jobDir,
-                                    if (dolby != null) AmazonDownloadFinalizer.DOLBY_CODECS else AmazonDownloadFinalizer.LOSSLESS_CODECS,
+                                    when {
+                                        dolby == null -> AmazonDownloadFinalizer.LOSSLESS_CODECS
+                                        providerQuality.equals("ac4", ignoreCase = true) -> AmazonDownloadFinalizer.AC4_CODECS
+                                        else -> AmazonDownloadFinalizer.DOLBY_CODECS
+                                    },
                                 )
                             }
                             file = completed.file
@@ -1219,6 +1233,13 @@ class SpotiFlacDownloadEngine @Inject constructor(
                             attemptDiagnostic.put("amazon_stage", failure.stage)
                             attemptDiagnostic.put("decryption", decryptionInfo.toSafeJson())
                             diagnostics.put(attemptDiagnostic)
+                            if (dolby != null && remaining.size > 1) {
+                                // A Dolby version is an extra: try its next quality or source.
+                                remaining.remove(currentProvider)
+                                cleanupStagingForRetry(jobDir)
+                                attemptIndex++
+                                continue
+                            }
                             throw SpotiFlacException(
                                 message = failure.message ?: "Amazon audio finalization failed.",
                                 errorType = "amazon_finalization_failed",

@@ -10,7 +10,7 @@ On a phone with a Dolby decoder (most Samsung, Xiaomi, OnePlus, Motorola and Son
 not Pixel). Harmony checks the phone's own decoder list; it bundles no Dolby decoder.
 
 - **Atmos comes with your downloads.** After an album or Discover song's FLAC, Harmony also
-  gets its Dolby Atmos version from Tidal, or Dolby Digital Plus from Amazon, when one exists.
+  gets its Dolby Atmos version from Tidal, or from Amazon (Dolby Digital Plus or AC-4), when one exists.
   It is kept in Music/Harmony/Dolby Atmos, next to the FLAC; the song is listed once.
 - **It plays in Atmos.** A song with an Atmos version plays from it, through the phone's
   decoder. If that file is gone or will not play, the FLAC takes over at the same moment.
@@ -18,8 +18,10 @@ not Pixel). Harmony checks the phone's own decoder list; it bundles no Dolby dec
   songs list marks it ATMOS.
 - **Settings → Dolby Atmos** (playback) and **Also get Dolby Atmos** (downloads), both on. A
   phone without a decoder says so, and downloads nothing extra.
-- Not yet: Amazon's AC-4 Atmos, Atmos for songs downloaded before, and Online Mix. Not tested
-  on a phone yet; docs/DOLBY-ATMOS.md lists what to check.
+- Amazon's AC-4 is decrypted by Harmony itself (FFmpeg cannot handle AC-4) and kept only if
+  every frame checks out.
+- Not yet: Atmos for songs downloaded before, and Online Mix. Not tested on a phone yet;
+  docs/DOLBY-ATMOS.md lists what to check.
 
 ## Build 185 — A newer download engine
 

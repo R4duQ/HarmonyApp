@@ -9,7 +9,7 @@ be checked on a phone. Every claim names the file it comes from.
 |---|---|
 | Who decodes Atmos | **The phone's own Dolby decoder.** Harmony bundles no Dolby decoder (no larger app, no Dolby licensing question). A phone without one plays the song's FLAC. |
 | What the library keeps | **Both.** The FLAC stays the song's own file; the Atmos file is another version of the same song, linked to it. |
-| Where Atmos comes from | **Tidal** (Dolby Atmos: Dolby Digital Plus with Atmos objects) and **Amazon** (Dolby Digital Plus). Amazon's AC-4 is left out for now (see below). |
+| Where Atmos comes from | **Tidal** (Dolby Atmos: Dolby Digital Plus with Atmos objects) and **Amazon** (Dolby Digital Plus, then AC-4). |
 | First step | Download, play, and show it: the "Dolby Atmos" tag in Now Playing and an "ATMOS" mark in the library. |
 
 ## How it works
@@ -25,15 +25,23 @@ playlists), `DolbyCompanionDownloads` asks the engine for its Dolby version
 (`SpotiFlacDownloadEngine.downloadDolby`):
 
 - Only sources whose package offers a Dolby quality the phone can decode are
-  asked (`SpotiFlacProviderQuality.selectDolby`): Tidal's `DOLBY_ATMOS`,
-  Amazon's `eac3`. Fallback stays off, so Tidal answers with Atmos or nothing,
-  never a stereo file.
+  asked (`SpotiFlacProviderQuality.selectDolby`): Tidal's `DOLBY_ATMOS`, then
+  Amazon's `eac3`, then Amazon's `ac4`. Fallback stays off, so Tidal answers
+  with Atmos or nothing, never a stereo file.
 - The file is kept only if it is an MP4 with Dolby audio that is not
   encrypted (`DolbyMp4Probe`, which reads the `ec-3`/`ac-4` sample entry and
   the Atmos flag in `dec3`). Nothing is converted or re-tagged.
-- Amazon's file goes through the same decryption step as its FLAC
-  (`AmazonDownloadFinalizer`), which decodes the whole result with FFmpeg to
-  prove the key was right, and accepts only E-AC-3.
+- Amazon's Dolby Digital Plus goes through the same decryption step as its
+  FLAC (`AmazonDownloadFinalizer`), which decodes the whole result with FFmpeg
+  to prove the key was right.
+- Amazon's AC-4 cannot: FFmpeg can neither repackage nor decode AC-4. Harmony
+  decrypts it itself (`Mp4Cenc`: Common Encryption, `cenc` or `cbcs`, plain or
+  fragmented MP4, done inside the file so no offset moves) and then checks
+  every frame (`Ac4FrameCheck`): each AC-4 frame starts with its version,
+  sample-rate and frame-rate indexes, which must match the track's `dac4`, and
+  a counter that goes up by one per frame. A wrong key turns all of it into
+  noise. If Amazon left those first bytes unencrypted, they prove nothing about
+  the key, so the file is not kept.
 - No Dolby version is the normal answer for most songs: it never fails the
   song's download, never asks for a sign-in, and never clears one the FLAC is
   waiting for.
@@ -72,9 +80,6 @@ downloaded.
 
 ## Left out, on purpose, for now
 
-- **Amazon AC-4.** Harmony checks an Amazon file by decoding it after
-  decryption; the FFmpeg it carries has no AC-4 decoder, so a wrongly
-  decrypted AC-4 file could not be told apart. Few phones decode AC-4 anyway.
 - **Songs downloaded before.** Atmos comes with new downloads; there is no
   "get Atmos for this album" yet.
 - **Atmos files you already have.** A Dolby file outside Harmony's folders is
@@ -87,7 +92,11 @@ downloaded.
 
 Nothing here has been played on a phone yet. The JVM tests cover the file
 check (with real E-AC-3 files FFmpeg wrote), the source choice, the folder
-rule, the song key and Amazon's codec check.
+rule, the song key, Amazon's codec check, and AC-4 decryption: 19 real AC-4
+frames (AndroidX Media's test file) encrypted four ways by
+`feature/downloads/src/test/resources/cenc/make_fixtures.py`, which FFmpeg's
+own decryption reads back to the same frames; Harmony's result reads back to
+them too, and a wrong key is caught every time.
 
 1. A Samsung (or other Dolby) phone: download an album that Tidal has in
    Atmos. The FLACs import as before; `Music/Harmony/Dolby Atmos/…` gets the
@@ -97,4 +106,7 @@ rule, the song key and Amazon's codec check.
 3. Delete one Atmos file in a file manager: that song plays its FLAC.
 4. A Pixel: Settings says there is no decoder; downloads fetch no Atmos.
 5. Amazon with Atmos (Dolby Digital Plus): same as 1–2.
-6. Crossfade and gapless between an Atmos song and a FLAC song.
+6. Amazon AC-4 (a phone with `c2.dolby.ac4.decoder`, Tidal off or without the
+   album): Now Playing says Dolby Atmos; if Amazon's file is not kept, the
+   download's details name the stage (`ac4_…`).
+7. Crossfade and gapless between an Atmos song and a FLAC song.
