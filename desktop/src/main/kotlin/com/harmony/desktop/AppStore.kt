@@ -20,6 +20,9 @@ object AppDirs {
     val settings: File get() = File(root, "settings.json")
     val plays: File get() = File(root, "plays.json")
 
+    /** What was listened to, here and on the phone (Search, before typing). */
+    val history: File get() = File(root, "history.json")
+
     /** "Send to phone": what was sent to which phone and how far it got (no music, only the list). */
     val transfers: File get() = File(root, "transfers.json")
 

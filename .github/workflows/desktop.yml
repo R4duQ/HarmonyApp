@@ -11,6 +11,9 @@ on:
       - '.github/workflows/desktop.yml'
       - 'docs/DESKTOP-v1.0.md'
       - 'desktop/msix/**'
+      - 'native/harmonywindow/**'
+      - 'native/Cargo.toml'
+      - 'native/Cargo.lock'
 
 permissions:
   contents: write
@@ -52,6 +55,17 @@ jobs:
           cp "$root/bin/ffmpeg.exe" "$root/bin/ffprobe.exe" desktop/resources/windows/
           cp "$root/LICENSE.txt" desktop/resources/windows/FFMPEG-LICENSE.txt
           ls -la desktop/resources/windows
+
+      - name: Native window frame (Rust)
+        # native/harmonywindow: rounded corners, Windows' animations and Snap for
+        # the custom title bar. Its tests make real windows, so they run here.
+        working-directory: native
+        run: |
+          set -euo pipefail
+          cargo test -p harmonywindow --locked
+          cargo build -p harmonywindow --release --locked
+          cp target/release/harmonywindow.dll ../desktop/resources/windows/
+          ls -la ../desktop/resources/windows
 
       - name: Test
         # The engine and Connect tests, and the phone session's (the screenshot renders are for development).

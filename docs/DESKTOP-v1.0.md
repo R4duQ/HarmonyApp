@@ -28,6 +28,14 @@ say "Windows protected your PC": choose **More info**, then **Run anyway**.
   (**Dark appearance** at the bottom of the sidebar). **Listen** opens on an album from your
   library with its record, your most played songs and what to jump back into. The queue
   slides in from the right; **Play on** opens over the page from the player bar.
+- **A real Windows window.** Rounded corners and the system's shadow (Windows 11), Windows'
+  own animations when the window opens, minimizes, maximizes and comes back, and Snap: drag
+  the title bar to an edge, double-click it to maximize, right-click it for the window menu.
+  Maximized, it stops at the taskbar.
+- **Search.** The search at the top opens a page of its own: one big field, ideas to try in it,
+  and, before you type, **Recently played**: the songs you listened to on this computer and on
+  your phone (linked, or through Connect), newest first, by where they played. Pick one to play
+  it again, here or on the phone. Typing searches this computer and the linked phone.
 - **Your music.** Choose your music folders; Harmony reads every song in them (FLAC, MP3, AAC,
   ALAC, OGG, Opus, WAV, AIFF, WMA, APE, WavPack, DSD and more) with its tags and cover, and
   remembers them, so it opens at once next time. Songs, Albums and Artists, with search.

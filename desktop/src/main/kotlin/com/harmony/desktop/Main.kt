@@ -11,6 +11,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
@@ -37,31 +43,60 @@ fun main() {
     val app = DesktopApp.create()
     application {
         val state = rememberWindowState(size = DpSize(1280.dp, 820.dp))
-        // No system frame: Harmony draws its own title bar (as designed), and
-        // moves, resizes and maximizes the window itself.
+        // With the native frame (Windows), the window is framed before it shows,
+        // so Windows animates its opening too; it shows after a moment regardless.
+        val native = NativeWindow.available
+        var visible by remember { mutableStateOf(!native) }
+        if (native) LaunchedEffect(Unit) { delay(2_500); visible = true }
+        // Harmony draws its own title bar (as designed). On Windows the frame is
+        // Windows' own, hidden (NativeWindow): rounded corners, shadow, its
+        // animations, Snap. Without it, the window moves, resizes and maximizes itself.
         Window(
             onCloseRequest = { app.close(); exitApplication() },
             title = "Harmony",
             icon = androidx.compose.ui.res.painterResource("harmony-icon.png"),
             state = state,
+            visible = visible,
             undecorated = true,
         ) {
             window.minimumSize = java.awt.Dimension(1100, 700)
+            var hwnd by remember { mutableStateOf(0L) }
+            if (native) LaunchedEffect(Unit) {
+                if (!window.isDisplayable) window.addNotify()
+                val handle = window.windowHandle.takeIf { it != 0L } ?: runCatching { NativeWindow.findFrame() }.getOrDefault(0L)
+                if (NativeWindow.tryInstall(handle)) hwnd = handle
+                visible = true
+            }
             val maximized = state.placement == WindowPlacement.Maximized
-            val chrome = WindowChrome(
-                maximized = maximized,
-                onMinimize = { state.isMinimized = true },
-                onToggleMaximize = { toggleMaximized(window, state) },
-                onClose = { app.close(); exitApplication() },
-                dragArea = Modifier.moveWindow(window, state),
-            )
+            val framed = hwnd != 0L
+            val chrome = if (framed) {
+                WindowChrome(
+                    maximized = maximized,
+                    onMinimize = { NativeWindow.command(hwnd, NativeWindow.MINIMIZE) },
+                    onToggleMaximize = { NativeWindow.command(hwnd, if (maximized) NativeWindow.RESTORE else NativeWindow.MAXIMIZE) },
+                    onClose = { app.close(); exitApplication() },
+                    dragArea = Modifier,
+                    reportCaption = { NativeWindow.setCaption(hwnd, it) },
+                    reportHole = { i, r -> NativeWindow.setHole(hwnd, i, r.left.toInt(), r.top.toInt(), r.right.roundUp(), r.bottom.roundUp()) },
+                )
+            } else {
+                WindowChrome(
+                    maximized = maximized,
+                    onMinimize = { state.isMinimized = true },
+                    onToggleMaximize = { toggleMaximized(window, state) },
+                    onClose = { app.close(); exitApplication() },
+                    dragArea = Modifier.moveWindow(window, state),
+                )
+            }
             Box(Modifier.fillMaxSize()) {
                 HarmonyDesktopApp(app, chrome)
-                if (!maximized) ResizeEdges(window)
+                if (!maximized && !framed) ResizeEdges(window)
             }
         }
     }
 }
+
+private fun Float.roundUp(): Int = kotlin.math.ceil(this).toInt()
 
 /** Maximized fills the screen without covering the taskbar. */
 private fun toggleMaximized(window: ComposeWindow, state: WindowState) {
