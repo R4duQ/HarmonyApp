@@ -23,15 +23,21 @@ say "Windows protected your PC": choose **More info**, then **Run anyway**.
 
 ## What's in it
 
+- **A new look.** Harmony's own window frame with search at the top, a sidebar (Listen,
+  Library, Playback, Devices) and the player bar along the bottom, in light and dark
+  (**Dark appearance** at the bottom of the sidebar). **Listen** opens on an album from your
+  library with its record, your most played songs and what to jump back into. The queue
+  slides in from the right; **Play on** opens over the page from the player bar.
 - **Your music.** Choose your music folders; Harmony reads every song in them (FLAC, MP3, AAC,
   ALAC, OGG, Opus, WAV, AIFF, WMA, APE, WavPack, DSD and more) with its tags and cover, and
   remembers them, so it opens at once next time. Songs, Albums and Artists, with search.
-- **The player.** The record turning while the music plays, the rainbow wave you can click or
-  drag to seek, shuffle, repeat, what plays next, volume, and the sound quality of every song
+- **The player.** The record turning while the music plays, the wave you can click or
+  drag to seek, the song's details (codec, bit depth, sample rate, channels) a click away, shuffle, repeat, what plays next, volume, and the sound quality of every song
   (FLAC 24/96, MP3 320). Buttons and seeking act at once, and one song runs straight into the
   next without a gap: the next one is made ready while the current one is still playing.
-- **Equalizer.** See it work: a live analyzer shows the music as you hear it, how it came in,
-  and your curve over both. Hold **Compare** to hear the music without the equalizer for as
+- **Equalizer.** See it work: a live analyzer shows the music as you hear it, over how it
+  came in, above the ten bands and the preamp. Click a setting under them (preset, bass and
+  treble, stereo width, even volume, Clarity) to change it. Hold **Hold to compare** to hear the music without the equalizer for as
   long as you hold it.
   - Winamp's equalizer, with its 18 presets.
   - **Tone:** bass and treble you can turn up to 12 dB either way, and stereo width (from mono
@@ -67,13 +73,13 @@ say "Windows protected your PC": choose **More info**, then **Run anyway**.
   - the player bar and Now Playing show what the phone plays, live ("On Pixel 8"), and their
     buttons steer it: play, pause, previous, next, seek, shuffle, repeat. Music started on the
     computer takes the screen back; the phone keeps playing.
-  - **Phone** in the sidebar lists the phone's library: songs, albums and artists, with search.
+  - **Phone library** in the sidebar lists the phone's library: songs, albums and artists, with search.
     A click plays on the phone, with the list it's in as its queue; **Play next** and **Add to
     queue** go into the phone's queue.
   - With **Connect → Shared queue** on, the phone's queue shows in the Queue panel and can be
     changed from there.
 - **The same icon as on the phone.** The window, the taskbar, the Start menu and the installer
-  show Harmony's mark from the phone app, the slanted H on amber, and so does the sidebar.
+  show Harmony's mark from the phone app, the slanted H on amber, and so does the title bar.
 
 Harmony for Windows uses FFmpeg (LGPL build, from BtbN/FFmpeg-Builds) to read and decode
 audio; its licence is installed next to it.

@@ -58,13 +58,13 @@ class UiShots {
         store.update {
             it.copy(
                 folders = listOf("C:\\Users\\radu\\Music"), pcName = "RADU-DESKTOP", eq = eq, darkTheme = dark, phones = mapOf("t1" to "Pixel 8 Pro"),
-                favorites = listOf(library[0].path, library[4].path, library[9].path),
+                favorites = if (library.size > 9) listOf(library[0].path, library[4].path, library[9].path) else emptyList(),
             )
         }
         // A listening history, for Most played and Jump back in.
         var now = 1_700_000_000_000L
         val plays = PlayStats(File(tmp, "plays.json")) { now }
-        listOf(0, 0, 0, 0, 0, 4, 4, 4, 4, 9, 9, 9, 13, 13, 2, 2, 7, 11, 18, 22, 25).forEach { now += 60_000; plays.record(library[it].path) }
+        listOf(0, 0, 0, 0, 0, 4, 4, 4, 4, 9, 9, 9, 13, 13, 2, 2, 7, 11, 18, 22, 25).filter { it < library.size }.forEach { now += 60_000; plays.record(library[it].path) }
         val engine = AudioEngine({ CountingSink(realTime = true) })
         val player = PlayerController(engine)
         val udp = DatagramSocket().use { it.localPort }
@@ -74,7 +74,7 @@ class UiShots {
             outputs = { listOf("Speakers (Realtek(R) Audio)", "Headphones (WH-1000XM4)", "LG ULTRAGEAR (NVIDIA High Definition Audio)") }, remote = remote)
     }
 
-    private fun shot(name: String, app: DesktopApp, nav: String? = null, click: String? = null, before: () -> Unit = {}) = runDesktopComposeUiTest(width, height) {
+    private fun shot(name: String, app: DesktopApp, nav: String? = null, click: String? = null, then: String? = null, extra: Int = 0, before: () -> Unit = {}) = runDesktopComposeUiTest(width, height + extra) {
         mainClock.autoAdvance = false
         before()
         setContent { HarmonyDesktopApp(app) }
@@ -83,8 +83,8 @@ class UiShots {
             onNodeWithTag(nav).performSemanticsAction(SemanticsActions.OnClick)
             repeat(10) { mainClock.advanceTimeBy(300); waitForIdle() }
         }
-        if (click != null) {
-            onNodeWithTag(click).performSemanticsAction(SemanticsActions.OnClick)
+        for (tag in listOfNotNull(click, then)) {
+            onAllNodesWithTag(tag)[0].performSemanticsAction(SemanticsActions.OnClick)
             repeat(10) { mainClock.advanceTimeBy(300); waitForIdle() }
         }
         ImageIO.write(onAllNodes(isRoot())[0].captureToImage().toAwtImage(), "png", File(dir, "$name.png"))
@@ -114,7 +114,7 @@ class UiShots {
         return tracks()[0].copy(path = file.path, title = "Midnight Drive", artist = "Neon Coast", album = "Chill Vibes", durationMs = 226_000, codec = "flac", sampleRate = 44_100, bitDepth = 16, bitrateKbps = 1411)
     }
 
-    private fun nowPlayingLocal(name: String, dark: Boolean, click: String? = null) {
+    private fun nowPlayingLocal(name: String, dark: Boolean, click: String? = null, then: String? = null) {
         val song = songOnDisk()
         val library = listOf(song) + tracks().drop(1)
         val a = app(dark = dark, library = library)
@@ -122,7 +122,7 @@ class UiShots {
         a.setEq(EqConfig(enabled = true, bassDb = 2.4f))
         if (song.path.let(::File).isFile) kotlinx.coroutines.runBlocking { com.harmony.desktop.engine.Waveforms.of(song.path) }
         if (click == "np_devices") a.setOutputDevice("Headphones (WH-1000XM4)")
-        shot(name, a, nav = "nav_now_playing", click = click) {
+        shot(name, a, nav = "nav_now_playing", click = click, then = then) {
             a.player.playLocal(library, 0)
             a.player.togglePlay()
             a.player.seek(84_000)
@@ -142,7 +142,7 @@ class UiShots {
     @Test fun nowPlayingFromPhone() = fromPhone("now-playing-phone")
 
     /** The phone's library on the computer: its songs, and its albums. */
-    private fun phoneLibrary(name: String, tab: String?, dark: Boolean = true) {
+    private fun phoneLibrary(name: String, tab: String?, dark: Boolean = true, then: String? = null) {
         val songs = List(60) { i ->
             com.harmony.core.remote.LibrarySong(
                 i.toLong(), titles[i % titles.size], artists[i % artists.size], albums[i % albums.size], null, (i % albums.size).toLong(),
@@ -152,7 +152,7 @@ class UiShots {
         val lib = com.harmony.core.remote.PhoneLibrary("v1", songs)
         val remote = com.harmony.desktop.connect.PhoneRemote(fetchLibrary = { lib })
         val a = app(dark = dark, remote = remote)
-        shot(name, a, nav = "nav_phone", click = tab) {
+        shot(name, a, nav = "nav_phone", click = tab, then = then) {
             remote.changed(
                 com.harmony.core.remote.LinkedPhone(
                     "t1",
@@ -246,4 +246,43 @@ class UiShots {
         shot("connect", a, nav = "nav_connect")
         assertEquals(4, a.connect.state.value.code.length)
     }
+
+    @Test fun connectLight() = shot("connect-light", app(dark = false), nav = "nav_connect")
+
+    @Test fun pairLight() = shot("pair-light", app(dark = false), nav = "nav_connect", click = "connect_pair")
+
+    @Test fun pair() = shot("pair", app(), nav = "nav_connect", click = "connect_pair")
+
+    @Test fun audioDetailsLight() = nowPlayingLocal("audio-details-light", dark = false, click = "np_details")
+
+    @Test fun queuePageLight() = nowPlayingLocal("queue-light", dark = false, click = "np_queue", then = "queue_full")
+
+    @Test fun outputPickerLight() = nowPlayingLocal("output-picker-light", dark = false, click = "np_devices")
+
+    @Test fun albumsLight() = shot("albums-light", app(dark = false), nav = "nav_albums")
+
+    @Test fun artistsLight() = shot("artists-light", app(dark = false), nav = "nav_artists")
+
+    @Test fun albumLight() = shot("album-light", app(dark = false), nav = "nav_albums", click = "card_After Hours")
+
+    @Test fun artistLight() = shot("artist-light", app(dark = false), nav = "nav_artists", click = "card_Daft Punk")
+
+    @Test fun favouritesLight() = shot("favourites-light", app(dark = false), nav = "nav_favorites")
+
+    @Test fun searchLight() = shot("search-light", app(dark = false), click = "title_search")
+
+    @Test fun foldersLight() = shot("folders-light", app(dark = false), nav = "nav_folders")
+
+    @Test fun emptyLight() = shot("empty-light", app(dark = false, library = emptyList()))
+
+    @Test fun phoneArtistsLight() = phoneLibrary("phone-library-artists-light", "phone_tab_artists", dark = false)
+
+    @Test fun phoneAlbumLight() = phoneLibrary("phone-album-light", "phone_tab_albums", dark = false, then = "card_After Hours")
+
+    @Test fun phoneArtistLight() = phoneLibrary("phone-artist-light", "phone_tab_artists", dark = false, then = "card_Joji")
+
+    @Test fun equalizerClarity() = shot(
+        "equalizer-clarity", app(EqConfig(enabled = true, winampGainsDb = listOf(3f, 2f, 1f, -1f, -2f, 0f, 2f, 3f, 2f, 1f), clarity = true)),
+        nav = "nav_equalizer", click = "eq_cell_clarity", extra = 520,
+    )
 }

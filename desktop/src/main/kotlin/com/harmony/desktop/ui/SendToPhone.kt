@@ -95,7 +95,7 @@ fun SendToPhoneDialog(app: DesktopApp, tracks: List<LocalTrack>, onDismiss: () -
                             .testTag("send_phone_$name"),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, tint = if (on) Accent.PurpleLight else c.muted, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, tint = if (on) c.accent else c.muted, modifier = Modifier.size(20.dp))
                         Text(name, fontSize = 14.sp, color = c.ink, modifier = Modifier.padding(start = 10.dp))
                     }
                 }
@@ -141,14 +141,8 @@ fun SentToPhonesCard(app: DesktopApp, modifier: Modifier = Modifier) {
     }
     val shown = if (live.size == sends.size) live else sends
     if (shown.isEmpty()) return
-    Column(
-        modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(c.surface)
-            .border(1.dp, c.line, RoundedCornerShape(20.dp))
-            .padding(horizontal = 24.dp, vertical = 22.dp),
-    ) {
-        Text("Sent to phones", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = c.ink)
+    SurfaceCard(modifier, padding = androidx.compose.foundation.layout.PaddingValues(28.dp)) {
+        Mono("Sent to phones", c.accent)
         shown.asReversed().forEach { SendRow(app, it) }
     }
 }
@@ -177,8 +171,8 @@ private fun SendRow(app: DesktopApp, e: OutboxEntry) {
     Column(Modifier.padding(top = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("${count(o.items.size, "song")} to ${e.phoneName} · ${sizeText(o.totalBytes)}", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.ink)
-                Text(summary, fontSize = 12.sp, color = if (failed > 0) Accent.Pink else c.muted, modifier = Modifier.padding(top = 2.dp).testTag("send_summary"))
+                Text("${count(o.items.size, "song")} to ${e.phoneName} · ${sizeText(o.totalBytes)}", fontSize = 17.sp, fontWeight = FontWeight.Medium, color = c.ink)
+                Text(summary, fontSize = 14.sp, color = if (failed > 0) Accent.Pink else c.muted, modifier = Modifier.padding(top = 2.dp).testTag("send_summary"))
             }
             val active = !cancelled && done + failed < o.items.size
             if (active) SmallAction("Cancel") { app.cancelSend(o.id) }
@@ -189,7 +183,7 @@ private fun SendRow(app: DesktopApp, e: OutboxEntry) {
             LinearProgressIndicator(
                 progress = { (have.toFloat() / total).coerceIn(0f, 1f) },
                 modifier = Modifier.padding(top = 8.dp).fillMaxWidth().height(4.dp),
-                color = Accent.Purple,
+                color = c.accent,
                 trackColor = c.line,
             )
         }
@@ -223,11 +217,7 @@ private fun reasonText(r: FailReason?) = when (r) {
 
 @Composable
 private fun SmallAction(label: String, onClick: () -> Unit) {
-    Text(
-        label, fontSize = 13.sp, color = Accent.PurpleLight,
-        modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp)
-            .testTag("send_" + label.lowercase()),
-    )
+    PillButton(label, onClick, Modifier.padding(start = 8.dp), kind = PillKind.Surface, height = 36.dp, tag = "send_" + label.lowercase())
 }
 
 /** A small round "Send to phone" button for song rows. */

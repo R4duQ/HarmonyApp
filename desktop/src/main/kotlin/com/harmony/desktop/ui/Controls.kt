@@ -1,11 +1,25 @@
 package com.harmony.desktop.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -13,6 +27,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -20,28 +35,119 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.harmony.desktop.player.Art
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.sin
+
+/* The controls the pages share: the position clock, the slider and the switch. */
+
+/**
+ * The song's position, read on the frame clock: about 30 times a second while
+ * it plays, four times a second while paused (to catch seeks). Read it where
+ * it's drawn ([PositionText], [WaveProgress]) so only those redraw.
+ */
+@Composable
+fun rememberPosition(playing: Boolean, read: () -> Long): State<Long> {
+    val position = remember { mutableLongStateOf(read()) }
+    val reader by rememberUpdatedState(read)
+    LaunchedEffect(playing) {
+        position.longValue = reader()
+        val every = if (playing) 33L else 250L
+        var last = 0L
+        while (true) {
+            withFrameMillis { now ->
+                if (now - last >= every) {
+                    last = now
+                    position.longValue = reader()
+                }
+            }
+        }
+    }
+    return position
+}
+
+/** A horizontal slider in Harmony's colours: [value] in [range]. */
+@Composable
+fun HSlider(
+    value: Float,
+    onChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    range: ClosedFloatingPointRange<Float> = 0f..1f,
+    colors: List<Color> = listOf(Accent.Purple, Accent.PurpleLight),
+    bipolar: Boolean = false,
+) {
+    val c = LocalHarmonyColors.current
+    val change by rememberUpdatedState(onChange)
+    var width by remember { mutableFloatStateOf(1f) }
+    fun valueAt(x: Float) = range.start + ((x - 8f) / (width - 16f)).coerceIn(0f, 1f) * (range.endInclusive - range.start)
+    Canvas(
+        modifier
+            .pointerHoverIcon(PointerIcon.Hand)
+            .pointerInput(range) { detectTapGestures { change(valueAt(it.x)) } }
+            .pointerInput(range) {
+                detectHorizontalDragGestures { ch, _ -> ch.consume(); change(valueAt(ch.position.x)) }
+            },
+    ) {
+        width = size.width
+        val pad = 8f
+        val mid = size.height / 2
+        val t = ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
+        val x = pad + (size.width - 2 * pad) * t
+        val origin = if (bipolar) pad + (size.width - 2 * pad) / 2 else pad
+        val thick = 4.dp.toPx()
+        drawLine(c.ink.copy(alpha = if (c.dark) 0.12f else 0.1f), Offset(pad, mid), Offset(size.width - pad, mid), strokeWidth = thick, cap = StrokeCap.Round)
+        // The middle, for controls that go both ways.
+        if (bipolar) drawLine(c.ink.copy(alpha = 0.3f), Offset(origin, mid - 6.dp.toPx()), Offset(origin, mid + 6.dp.toPx()), strokeWidth = 1.5.dp.toPx(), cap = StrokeCap.Round)
+        if (kotlin.math.abs(x - origin) > 0.5f) {
+            drawLine(Brush.horizontalGradient(colors, startX = minOf(x, origin), endX = maxOf(x, origin)), Offset(origin, mid), Offset(x, mid), strokeWidth = thick, cap = StrokeCap.Round)
+        }
+        val r = 8.dp.toPx()
+        drawCircle(Color.Black.copy(alpha = 0.22f), radius = r + 1f, center = Offset(x, mid + 1.5.dp.toPx()))
+        drawCircle(Color.White, radius = r, center = Offset(x, mid))
+        drawCircle(colors.last(), radius = r - 1.dp.toPx(), center = Offset(x, mid), style = Stroke(2.dp.toPx()))
+    }
+}
 
 /** Harmony's on/off switch: an accent track when on, a quiet one when off, the knob sliding across. */
 @Composable
@@ -78,91 +184,4 @@ fun HarmonySwitch(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modif
                 .background(Color.White),
         )
     }
-}
-
-/** A small quiet button for a card's corner (Reset, Pair a phone...). */
-@Composable
-fun TonalButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, icon: ImageVector? = null) {
-    val c = LocalHarmonyColors.current
-    val hover = remember { MutableInteractionSource() }
-    val hovered by hover.collectIsHoveredAsState()
-    val accent = if (c.dark) Accent.PurpleLight else Accent.Purple
-    Row(
-        modifier
-            .height(30.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(Accent.Purple.copy(alpha = if (hovered) 0.2f else if (c.dark) 0.12f else 0.08f))
-            .hoverable(hover)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(hover, indication = null, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (icon != null) Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp).padding(end = 0.dp))
-        Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = accent, modifier = Modifier.padding(start = if (icon != null) 6.dp else 0.dp))
-    }
-}
-
-/** A card's title row: a coloured tile with an icon, the title and a line under it, and room on the right. */
-@Composable
-fun CardHeader(icon: ImageVector, colors: List<Color>, title: String, subtitle: String?, trailing: @Composable RowScope.() -> Unit = {}) {
-    val c = LocalHarmonyColors.current
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)).background(Brush.linearGradient(colors)),
-            contentAlignment = Alignment.Center,
-        ) { Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp)) }
-        Column(Modifier.padding(start = 12.dp).weight(1f)) {
-            Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = c.ink)
-            if (subtitle != null) Text(subtitle, fontSize = 12.5.sp, color = c.muted, modifier = Modifier.padding(top = 1.dp))
-        }
-        trailing()
-    }
-}
-
-/** A choice among several (presets): quiet, with an accent outline and tint when chosen. */
-@Composable
-fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val c = LocalHarmonyColors.current
-    val hover = remember { MutableInteractionSource() }
-    val hovered by hover.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(10.dp)
-    val accent = if (c.dark) Accent.PurpleLight else Accent.Purple
-    Text(
-        label,
-        fontSize = 13.sp,
-        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-        color = if (selected) accent else c.ink.copy(alpha = if (hovered) 1f else 0.8f),
-        modifier = modifier
-            .clip(shape)
-            .background(
-                when {
-                    selected -> Accent.Purple.copy(alpha = if (c.dark) 0.18f else 0.1f)
-                    hovered -> c.ink.copy(alpha = 0.08f)
-                    else -> c.ink.copy(alpha = 0.045f)
-                },
-            )
-            .border(1.dp, if (selected) Accent.Purple.copy(alpha = 0.55f) else Color.Transparent, shape)
-            .hoverable(hover)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(hover, indication = null, role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 7.dp)
-            .semantics { contentDescription = label },
-    )
-}
-
-/** A small rounded value readout: "+3.0 dB", "130%". */
-@Composable
-fun ValueChip(text: String, modifier: Modifier = Modifier, tag: String? = null) {
-    val c = LocalHarmonyColors.current
-    Text(
-        text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = c.ink,
-        modifier = modifier
-            .width(76.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(c.ink.copy(alpha = 0.06f))
-            .padding(vertical = 5.dp)
-            .then(if (tag != null) Modifier.testTag(tag) else Modifier),
-        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-    )
 }
