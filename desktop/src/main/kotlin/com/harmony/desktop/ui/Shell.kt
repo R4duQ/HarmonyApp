@@ -27,7 +27,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -38,6 +41,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -61,6 +66,10 @@ class WindowChrome(
     val onClose: () -> Unit,
     /** Dragging the bar moves the window; a double click maximizes it. */
     val dragArea: Modifier,
+    /** The bar's height, in pixels, for a window Windows moves itself. */
+    val reportCaption: (Int) -> Unit = {},
+    /** Where the bar's own controls are, in window pixels, so Windows leaves them to the app. */
+    val reportHole: (Int, androidx.compose.ui.geometry.Rect) -> Unit = { _, _ -> },
 )
 
 val LocalWindowChrome = staticCompositionLocalOf<WindowChrome?> { null }
@@ -73,11 +82,20 @@ val LocalWindowChrome = staticCompositionLocalOf<WindowChrome?> { null }
 fun TitleBar(onSearch: () -> Unit) {
     val c = LocalHarmonyColors.current
     val chrome = LocalWindowChrome.current
+    // What the bar measures, told again whenever the window's chrome changes
+    // (the native frame is installed after the first layout).
+    var captionPx by remember { mutableStateOf(0) }
+    var searchBox by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    var buttonsBox by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    LaunchedEffect(chrome, captionPx) { if (captionPx > 0) chrome?.reportCaption?.invoke(captionPx) }
+    LaunchedEffect(chrome, searchBox) { if (!searchBox.isEmpty) chrome?.reportHole?.invoke(com.harmony.desktop.NativeWindow.HOLE_SEARCH, searchBox) }
+    LaunchedEffect(chrome, buttonsBox) { if (!buttonsBox.isEmpty) chrome?.reportHole?.invoke(com.harmony.desktop.NativeWindow.HOLE_CAPTION_BUTTONS, buttonsBox) }
     Box(
         Modifier
             .fillMaxWidth()
             .height(52.dp)
-            .background(Brush.horizontalGradient(0f to c.titleBar[0], 0.47f to c.titleBar[1], 1f to c.titleBar[2])),
+            .background(Brush.horizontalGradient(0f to c.titleBar[0], 0.47f to c.titleBar[1], 1f to c.titleBar[2]))
+            .onGloballyPositioned { captionPx = it.size.height },
     ) {
         // Under everything else: the part that moves the window.
         Box(Modifier.matchParentSize().then(chrome?.dragArea ?: Modifier))
@@ -86,8 +104,16 @@ fun TitleBar(onSearch: () -> Unit) {
             modifier = Modifier.padding(start = 24.dp, top = 14.dp).size(24.dp).clip(RoundedCornerShape(6.dp)),
         )
         Text("Harmony", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = c.ink, modifier = Modifier.padding(start = 58.dp, top = 15.dp))
-        SearchPill(onSearch, Modifier.align(Alignment.TopCenter).padding(top = 9.dp))
-        CaptionButtons(chrome, Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 18.dp))
+        SearchPill(
+            onSearch,
+            Modifier.align(Alignment.TopCenter).padding(top = 9.dp)
+                .onGloballyPositioned { searchBox = it.boundsInWindow() },
+        )
+        CaptionButtons(
+            chrome,
+            Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 18.dp)
+                .onGloballyPositioned { buttonsBox = it.boundsInWindow() },
+        )
         HLine(Modifier.align(Alignment.BottomCenter))
     }
 }

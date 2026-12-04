@@ -4,12 +4,13 @@
 #   harmonydsp      core/dsp-native  NativeAnalyzer   (song analysis features)
 #   harmonyshuffle  core/dsp-native  SmartShuffleNative
 #   harmonyeq       core/eq-engine   MobileEqNative   (the float EQ engine)
+#   harmonywindow   desktop          NativeWindow     (Windows only: the window frame)
 #
 # Android builds go through cargo-ndk (see the Gradle modules); host builds
 # (`cargo build --release`) produce the JNI libraries the JVM unit tests load.
 [workspace]
 resolver = "2"
-members = ["harmonydsp", "harmonyeq", "harmonyshuffle"]
+members = ["harmonydsp", "harmonyeq", "harmonyshuffle", "harmonywindow"]
 
 [workspace.package]
 edition = "2021"

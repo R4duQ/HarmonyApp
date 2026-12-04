@@ -28,6 +28,10 @@ say "Windows protected your PC": choose **More info**, then **Run anyway**.
   (**Dark appearance** at the bottom of the sidebar). **Listen** opens on an album from your
   library with its record, your most played songs and what to jump back into. The queue
   slides in from the right; **Play on** opens over the page from the player bar.
+- **A real Windows window.** Rounded corners and the system's shadow (Windows 11), Windows'
+  own animations when the window opens, minimizes, maximizes and comes back, and Snap: drag
+  the title bar to an edge, double-click it to maximize, right-click it for the window menu.
+  Maximized, it stops at the taskbar.
 - **Your music.** Choose your music folders; Harmony reads every song in them (FLAC, MP3, AAC,
   ALAC, OGG, Opus, WAV, AIFF, WMA, APE, WavPack, DSD and more) with its tags and cover, and
   remembers them, so it opens at once next time. Songs, Albums and Artists, with search.

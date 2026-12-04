@@ -1,0 +1,141 @@
+//! A real window on Windows: what the frame does to it (CI runs this on the
+//! Windows runner; elsewhere there is nothing to test).
+#![cfg(windows)]
+
+use harmonywindow::hit::Rect;
+use harmonywindow::{install, set_caption, set_hole};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, GetWindowRect, RegisterClassW,
+    SendMessageW, ShowWindow, GWL_STYLE, HTCAPTION, HTCLIENT, HTLEFT, HTTOPRIGHT, HTTRANSPARENT, SW_MAXIMIZE,
+    SW_SHOWNOACTIVATE, WM_NCHITTEST, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+    WS_THICKFRAME, WS_VISIBLE,
+};
+
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    DefWindowProcW(hwnd, msg, w, l)
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+/// An undecorated window, as AWT makes one.
+unsafe fn popup() -> HWND {
+    let class = wide("HarmonyWindowTest");
+    let instance = GetModuleHandleW(std::ptr::null());
+    let wc =
+        WNDCLASSW { lpfnWndProc: Some(proc), hInstance: instance, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+    RegisterClassW(&wc);
+    let hwnd = CreateWindowExW(
+        0,
+        class.as_ptr(),
+        class.as_ptr(),
+        WS_POPUP,
+        100,
+        100,
+        1280,
+        820,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        instance,
+        std::ptr::null(),
+    );
+    assert!(!hwnd.is_null());
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    hwnd
+}
+
+fn at(hwnd: HWND, x: i32, y: i32) -> u32 {
+    unsafe {
+        let mut w: RECT = std::mem::zeroed();
+        GetWindowRect(hwnd, &mut w);
+        let (sx, sy) = (w.left + x, w.top + y);
+        let lparam = ((sy as u32 as isize & 0xFFFF) << 16) | (sx as u32 as isize & 0xFFFF);
+        SendMessageW(hwnd, WM_NCHITTEST, 0, lparam) as u32
+    }
+}
+
+#[test]
+fn an_undecorated_window_gets_a_hidden_frame() {
+    unsafe {
+        let hwnd = popup();
+        assert!(install(hwnd));
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        assert_eq!(style & WS_POPUP, 0);
+        for bit in [WS_CAPTION, WS_THICKFRAME, WS_MINIMIZEBOX, WS_MAXIMIZEBOX] {
+            assert_eq!(style & bit, bit);
+        }
+        // The frame isn't drawn: the client area is the whole window.
+        let (mut w, mut c): (RECT, RECT) = (std::mem::zeroed(), std::mem::zeroed());
+        GetWindowRect(hwnd, &mut w);
+        GetClientRect(hwnd, &mut c);
+        assert_eq!((c.right, c.bottom), (w.right - w.left, w.bottom - w.top));
+
+        set_caption(hwnd, 52);
+        set_hole(hwnd, 0, Rect { left: 474, top: 9, right: 806, bottom: 43 });
+        assert_eq!(at(hwnd, 300, 25), HTCAPTION);
+        assert_eq!(at(hwnd, 600, 25), HTCLIENT);
+        assert_eq!(at(hwnd, 600, 400), HTCLIENT);
+        assert_eq!(at(hwnd, 1, 400), HTLEFT);
+        assert_eq!(at(hwnd, 1278, 1), HTTOPRIGHT);
+        assert!(install(hwnd), "installing again is harmless");
+        DestroyWindow(hwnd);
+    }
+}
+
+#[test]
+fn a_maximized_window_stays_on_its_monitor() {
+    unsafe {
+        let hwnd = popup();
+        assert!(install(hwnd));
+        ShowWindow(hwnd, SW_MAXIMIZE);
+        let mut c: RECT = std::mem::zeroed();
+        GetClientRect(hwnd, &mut c);
+        let mut w: RECT = std::mem::zeroed();
+        GetWindowRect(hwnd, &mut w);
+        // Smaller than the window by the overhang, and no edges to resize.
+        assert!(c.right <= w.right - w.left && c.bottom <= w.bottom - w.top);
+        assert_eq!(at(hwnd, (w.right - w.left) / 2, (w.bottom - w.top) / 2), HTCLIENT);
+        DestroyWindow(hwnd);
+    }
+}
+
+#[test]
+fn the_drawing_surface_lets_the_title_bar_through() {
+    unsafe {
+        let frame = popup();
+        // Compose draws in a window that fills the frame, and hands that one over.
+        let class = wide("HarmonyWindowTest");
+        let child = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            class.as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            0,
+            0,
+            1280,
+            820,
+            frame,
+            std::ptr::null_mut(),
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::null(),
+        );
+        assert!(!child.is_null());
+        assert!(install(child));
+        assert_eq!(
+            GetWindowLongPtrW(frame, GWL_STYLE) as u32 & WS_CAPTION,
+            WS_CAPTION,
+            "the frame, not the surface, gets the styles"
+        );
+        set_caption(child, 52);
+        set_hole(child, 0, Rect { left: 474, top: 9, right: 806, bottom: 43 });
+        assert_eq!(at(child, 300, 25) as i32, HTTRANSPARENT);
+        assert_eq!(at(child, 1, 400) as i32, HTTRANSPARENT);
+        assert_eq!(at(child, 600, 25), HTCLIENT);
+        assert_eq!(at(child, 600, 400), HTCLIENT);
+        assert_eq!(at(frame, 300, 25), HTCAPTION);
+        DestroyWindow(frame);
+    }
+}
