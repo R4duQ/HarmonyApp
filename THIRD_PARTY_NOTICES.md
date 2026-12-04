@@ -38,6 +38,20 @@ Upstream license files and copyright notices remain authoritative for the respec
   The variable font is bundled as core/ui/src/main/res/font/bricolage_grotesque.ttf;
   the license text is in core/ui/src/main/res/raw/bricolage_grotesque_ofl.txt.
 
+## Fonts in Harmony for Windows
+
+Bundled in desktop/src/main/resources/fonts, each with its license text next to it:
+
+- Inter Regular, Medium, SemiBold and Bold (SIL Open Font License 1.1), copyright 2016 The Inter
+  Project Authors (Inter-OFL.txt). Source: https://github.com/rsms/inter
+- IBM Plex Mono Medium (SIL Open Font License 1.1), copyright 2017 IBM Corp.
+  (IBMPlexMono-OFL.txt). Source: https://github.com/IBM/plex
+- Bitcount Grid Single SemiBold (SIL Open Font License 1.1), copyright The Bitcount Project
+  Authors (Bitcount-OFL.txt), for the elapsed time and the pairing code.
+  Source: https://github.com/petrvanblokland/TYPETR-Bitcount
+- Figtree (SIL Open Font License 1.1), copyright 2022 The Figtree Project Authors
+  (Figtree-OFL.txt). Source: https://github.com/erikdkennedy/figtree
+
 ## Mornye downloads on Android
 
 - Mornye 5.5.0 (GNU LGPL, version 3 only: LGPL-3.0-only), copyright 2026 zarzet.
