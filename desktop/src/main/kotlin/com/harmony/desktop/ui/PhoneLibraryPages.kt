@@ -1,7 +1,16 @@
 package com.harmony.desktop.ui
 
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.items
@@ -69,6 +78,7 @@ fun PhoneLibraryPage(app: DesktopApp, loader: ImageLoader, onOpenAlbum: (Long) -
     val lib by app.remote.library.collectAsState()
     val loading by app.remote.libraryLoading.collectAsState()
     var tab by remember { mutableStateOf(PhoneTab.SONGS) }
+    var query by remember { mutableStateOf("") }
     val l = lib
     if (l == null) {
         ScrollPage {
@@ -87,7 +97,9 @@ fun PhoneLibraryPage(app: DesktopApp, loader: ImageLoader, onOpenAlbum: (Long) -
     }
     val songs = l.library.songs
     val albums = remember(songs) { phoneAlbums(songs) }
-    val sorted = remember(songs) { songs.sortedWith(compareBy({ it.artist.lowercase() }, { it.album.lowercase() }, { it.disc ?: 0 }, { it.track ?: 0 })) }
+    val all = remember(songs) { songs.sortedWith(compareBy({ it.artist.lowercase() }, { it.album.lowercase() }, { it.disc ?: 0 }, { it.track ?: 0 })) }
+    val q = query.trim().lowercase()
+    val sorted = remember(all, q) { if (q.isEmpty()) all else all.filter { q in it.title.lowercase() || q in it.artist.lowercase() || q in it.album.lowercase() } }
     val playing = playingOnPhone(app)
     val head: @Composable () -> Unit = {
         PageTop("${l.phoneName}  /  Phone library", "Phone library")
@@ -95,6 +107,8 @@ fun PhoneLibraryPage(app: DesktopApp, loader: ImageLoader, onOpenAlbum: (Long) -
         Row(Modifier.padding(top = 27.dp), verticalAlignment = Alignment.CenterVertically) {
             Segments(PhoneTab.entries, tab, { it.label }, { "phone_tab_${it.name.lowercase()}" }, { tab = it })
             Spacer(Modifier.weight(1f))
+            PhoneSearch(query) { query = it; if (it.isNotBlank()) tab = PhoneTab.SONGS }
+            Spacer(Modifier.width(12.dp))
             PillButton("Shuffle", { if (l.linked && sorted.isNotEmpty()) app.remote.playSongs(sorted.map { it.id }.shuffled(), 0) }, kind = PillKind.Tonal, enabled = l.linked && sorted.isNotEmpty(), height = 40.dp)
         }
     }
@@ -102,6 +116,7 @@ fun PhoneLibraryPage(app: DesktopApp, loader: ImageLoader, onOpenAlbum: (Long) -
         PhoneTab.SONGS -> ListPage(tag = "phone_library") {
             item { head() }
             item { SongHeader("Playback on ${l.phoneName}") }
+            if (sorted.isEmpty() && q.isNotEmpty()) item { Text("Nothing on ${l.phoneName} matches “${query.trim()}”.", fontSize = 15.sp, color = c.muted, modifier = Modifier.padding(top = 24.dp)) }
             itemsIndexed(sorted, key = { _, s -> s.id }) { i, s -> PhoneRow(app, loader, l, sorted, i, s, playing == s.id) }
         }
         PhoneTab.ALBUMS -> CardGrid("phone_library", { Row(Modifier.padding(bottom = 30.dp)) { androidx.compose.foundation.layout.Column { head() } } }) {
@@ -180,3 +195,26 @@ fun PhoneArtistPage(app: DesktopApp, loader: ImageLoader, artist: String, onBack
     }
 }
 
+
+/** Search the phone's songs: a small pill field in the head row. */
+@Composable
+private fun PhoneSearch(query: String, onChange: (String) -> Unit) {
+    val c = LocalHarmonyColors.current
+    androidx.compose.foundation.layout.Box(
+        Modifier
+            .width(260.dp)
+            .height(40.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(c.surface)
+            .padding(horizontal = 18.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (query.isEmpty()) Text("Search the phone", fontSize = 14.sp, color = c.muted)
+        BasicTextField(
+            query, onChange, singleLine = true,
+            textStyle = TextStyle(fontFamily = Inter, fontSize = 14.sp, color = c.ink),
+            cursorBrush = SolidColor(c.accent),
+            modifier = Modifier.fillMaxWidth().testTag("phone_search"),
+        )
+    }
+}
