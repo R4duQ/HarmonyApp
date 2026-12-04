@@ -1,6 +1,10 @@
 package com.harmony.desktop.ui
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -118,31 +122,63 @@ fun TitleBar(onSearch: () -> Unit) {
     }
 }
 
+/**
+ * The title bar's search. It reaches out when the pointer is on it (it
+ * widens, the ring turns accent, the glass nudges forward and a "Go"
+ * arrow slides in) and gives under a press before the Search page opens.
+ * The box around it is as wide as it grows, so the window's caption
+ * "hole" for it never changes.
+ */
 @Composable
 private fun SearchPill(onSearch: () -> Unit, modifier: Modifier) {
     val c = LocalHarmonyColors.current
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
-    val border by animateColorAsState(if (hovered) c.accent.copy(alpha = 0.6f) else c.searchBorder, tween(120))
-    Row(
-        modifier
-            .width(332.dp)
-            .height(34.dp)
-            .clip(RoundedCornerShape(17.dp))
-            .background(c.searchFill)
-            .border(1.dp, border, RoundedCornerShape(17.dp))
-            .hoverable(hover)
-            .pointerHoverIcon(PointerIcon.Text)
-            .clickable(hover, indication = null, role = Role.Button, onClick = onSearch)
-            .semantics { contentDescription = "Search your library" }
-            .testTag("title_search")
-            .padding(start = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Glyphs.Search, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
-        Text("Search your library", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = c.searchText, modifier = Modifier.padding(start = 9.dp))
+    val pressed by hover.collectIsPressedAsState()
+    val spring = spring<Float>(dampingRatio = 0.72f, stiffness = 520f)
+    val grow by animateFloatAsState(if (hovered) 1f else 0f, spring)
+    val press by animateFloatAsState(if (pressed) 0.96f else 1f, spring<Float>(dampingRatio = 0.6f, stiffness = 900f))
+    val border by animateColorAsState(if (hovered) c.accent.copy(alpha = 0.7f) else c.searchBorder, tween(140))
+    Box(modifier.width(SearchPillMax), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier
+                .width(332.dp + (SearchPillMax - 332.dp) * grow)
+                .height(34.dp)
+                .graphicsLayer { scaleX = press; scaleY = press }
+                .clip(RoundedCornerShape(17.dp))
+                .background(c.searchFill)
+                .border(1.dp, border, RoundedCornerShape(17.dp))
+                .hoverable(hover)
+                .pointerHoverIcon(PointerIcon.Text)
+                .clickable(hover, indication = null, role = Role.Button, onClick = onSearch)
+                .semantics { contentDescription = "Search your library" }
+                .testTag("title_search")
+                .padding(start = 12.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Glyphs.Search, contentDescription = null, tint = c.accent,
+                modifier = Modifier.size(16.dp).graphicsLayer {
+                    translationX = 3.dp.toPx() * grow
+                    rotationZ = -12f * grow
+                    val k = 1f + 0.12f * grow
+                    scaleX = k; scaleY = k
+                },
+            )
+            Text(
+                "Search your library", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = c.searchText,
+                modifier = Modifier.padding(start = 9.dp + 4.dp * grow).weight(1f),
+            )
+            Box(
+                Modifier.size(24.dp).graphicsLayer { alpha = grow; translationX = (1f - grow) * -10.dp.toPx() }
+                    .clip(RoundedCornerShape(12.dp)).background(c.accent),
+                contentAlignment = Alignment.Center,
+            ) { Text("→", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White) }
+        }
     }
 }
+
+private val SearchPillMax = 364.dp
 
 @Composable
 private fun CaptionButtons(chrome: WindowChrome?, modifier: Modifier) {

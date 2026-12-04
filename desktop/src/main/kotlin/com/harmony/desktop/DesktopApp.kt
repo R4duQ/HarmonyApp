@@ -45,6 +45,8 @@ class DesktopApp(
     val transfers: com.harmony.core.remote.transfer.TransferOutbox? = null,
     /** A phone that plays itself, linked here: what it plays and its buttons. */
     val remote: com.harmony.desktop.connect.PhoneRemote = com.harmony.desktop.connect.PhoneRemote(),
+    /** What was listened to, on this computer and on the phone. */
+    val history: ListenHistory = ListenHistory(),
 ) : AutoCloseable {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -76,6 +78,7 @@ class DesktopApp(
         player.crossfadeSeconds = settings.current.crossfadeSeconds
         engine.eq = settings.current.eq
         countPlays()
+        recordHistory()
     }
 
     /**
@@ -95,6 +98,30 @@ class DesktopApp(
                 if (playing && engine.positionMs() >= enough) {
                     counted = np.key
                     plays.record(np.key)
+                }
+            }
+        }
+    }
+
+    /**
+     * Whatever shows as playing (this computer's songs, a phone's through
+     * Connect, a linked phone's in its own headphones) goes into the history
+     * once it has played for [HEARD_AFTER_MS].
+     */
+    private fun recordHistory() {
+        scope.launch {
+            var key: String? = null
+            var heard = 0L
+            var done = false
+            while (true) {
+                kotlinx.coroutines.delay(1_000)
+                val np = deck.nowPlaying.value ?: continue
+                if (np.key != key) { key = np.key; heard = 0; done = false }
+                if (done || !deck.playing.value) continue
+                heard += 1_000
+                if (heard >= minOf(HEARD_AFTER_MS, (np.durationMs - 1_000).coerceAtLeast(1_000))) {
+                    done = true
+                    history.record(ListenHistory.of(np))
                 }
             }
         }
@@ -220,11 +247,13 @@ class DesktopApp(
         engine.shutdown()
         settings.flush()
         plays.flush()
+        history.flush()
         scope.cancel()
     }
 
     companion object {
         const val PLAYED_AFTER_MS = 30_000L
+        const val HEARD_AFTER_MS = 10_000L
 
         fun create(): DesktopApp {
             val settings = SettingsStore()

@@ -138,7 +138,7 @@ internal fun titleSize(title: String) = when {
 
 // ---- Songs ----
 
-private val AlbumColumn = 0.405f
+internal val AlbumColumn = 0.405f
 
 @Composable
 internal fun SongHeader(first: String) {
@@ -238,7 +238,7 @@ private fun SongRow(
 }
 
 /** The rows of a song table, for any list of songs. */
-private fun LazyListScope.songRows(
+internal fun LazyListScope.songRows(
     app: DesktopApp,
     loader: ImageLoader,
     tracks: List<LocalTrack>,
@@ -319,56 +319,6 @@ fun SongsPage(
                 picked = if (selecting) picked else null,
                 onPick = { p -> picked = if (p in picked) picked - p else picked + p },
             )
-        }
-    }
-}
-
-/** Search (Figma "Search"): the big field, then the matching songs. */
-@Composable
-fun SearchPage(app: DesktopApp, loader: ImageLoader, initialQuery: String, onOpenAlbum: (String, String) -> Unit, onOpenArtist: (String) -> Unit) {
-    val c = LocalHarmonyColors.current
-    val all by app.tracks.collectAsState()
-    val np by app.deck.nowPlaying.collectAsState()
-    var query by remember(initialQuery) { mutableStateOf(initialQuery) }
-    var sending by remember { mutableStateOf<List<LocalTrack>?>(null) }
-    sending?.let { list -> SendToPhoneDialog(app, list, onDismiss = { sending = null }) }
-    val covers = remember(all) { albumCovers(all) }
-    val shown = remember(all, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) emptyList() else all.filter { q in it.title.lowercase() || q in it.artist.lowercase() || q in it.album.lowercase() || q in (it.albumArtist ?: "").lowercase() }
-    }
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    ListPage(tag = "search_list") {
-        item { PageTop("Your library", "Search") }
-        item {
-            Box(
-                Modifier
-                    .padding(top = 25.dp)
-                    .widthIn(max = 730.dp)
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(c.surface)
-                    .padding(horizontal = 20.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                if (query.isEmpty()) Text("Songs, artists or albums", fontSize = 17.sp, color = c.muted)
-                BasicTextField(
-                    query, { query = it }, singleLine = true,
-                    textStyle = TextStyle(fontFamily = Inter, fontSize = 17.sp, color = c.ink),
-                    cursorBrush = SolidColor(c.accent),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("search"),
-                )
-            }
-        }
-        if (query.isNotBlank()) {
-            if (shown.isEmpty()) {
-                item { Text("Nothing matches “${query.trim()}”.", fontSize = 15.sp, color = c.muted, modifier = Modifier.padding(top = 40.dp)) }
-            } else {
-                item { SongHeader("Matching songs") }
-                songRows(app, loader, shown, covers, np?.key, onOpenAlbum, onOpenArtist, onSend = { sending = it })
-            }
         }
     }
 }
@@ -625,6 +575,8 @@ internal fun TrackRow(
     onClick: (() -> Unit)?,
     menu: List<Pair<String, () -> Unit>> = emptyList(),
     tag: String? = null,
+    /** In place of the length: "2 h ago" in the history. */
+    timeText: String? = null,
 ) {
     val c = LocalHarmonyColors.current
     var open by remember { mutableStateOf(false) }
@@ -641,7 +593,7 @@ internal fun TrackRow(
                 Text(artist, fontSize = 13.sp, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
             }
             Text(album.orEmpty(), fontSize = 14.sp, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 16.dp))
-            Mono(durationMs?.let(::formatTime) ?: "", c.ink, Modifier.width(56.dp))
+            Mono(timeText ?: durationMs?.let(::formatTime) ?: "", c.ink, Modifier.width(if (timeText != null) 96.dp else 56.dp), upper = timeText == null)
             Box(Modifier.width(60.dp)) {
                 if (menu.isNotEmpty()) {
                     Text(

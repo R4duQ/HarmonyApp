@@ -1,6 +1,7 @@
 package com.harmony.desktop
 
 import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
@@ -65,16 +66,29 @@ class UiShots {
         var now = 1_700_000_000_000L
         val plays = PlayStats(File(tmp, "plays.json")) { now }
         listOf(0, 0, 0, 0, 0, 4, 4, 4, 4, 9, 9, 9, 13, 13, 2, 2, 7, 11, 18, 22, 25).filter { it < library.size }.forEach { now += 60_000; plays.record(library[it].path) }
+        // What was listened to lately, here and on the phone, for Search.
+        val history = ListenHistory(File(tmp, "history.json"))
+        val t = System.currentTimeMillis()
+        val min = 60_000L
+        fun local(i: Int, ago: Long) = library.getOrNull(i)?.let { history.record(Listened(it.title, it.artist, it.album, it.durationMs, path = it.path, at = t - ago)) }
+        fun phone(title: String, artist: String, album: String, ago: Long) = history.record(Listened(title, artist, album, 200_000, phone = "Pixel 8 Pro", at = t - ago))
+        local(13, 3 * 24 * 60 * min)
+        phone("Midnight City", "M83", "Hurry Up, We're Dreaming", 26 * 60 * min)
+        local(9, 5 * 60 * min)
+        phone("Redbone", "Childish Gambino", "\"Awaken, My Love!\"", 3 * 60 * min)
+        local(4, 70 * min)
+        phone("Nights", "Frank Ocean", "Blonde", 24 * min)
+        local(0, 6 * min)
         val engine = AudioEngine({ CountingSink(realTime = true) })
         val player = PlayerController(engine)
         val udp = DatagramSocket().use { it.localPort }
         val connect = ConnectHost(store.current.pcId, { store.current.pcName }, player, store.current.phones, {}, httpPort = 0, discoveryPort = udp)
         connect.start()
         return DesktopApp(store, engine, player, connect, LibraryCache(File(tmp, "library.json")), LibraryScanner { null }, CoverCache(File(tmp, "covers")), plays,
-            outputs = { listOf("Speakers (Realtek(R) Audio)", "Headphones (WH-1000XM4)", "LG ULTRAGEAR (NVIDIA High Definition Audio)") }, remote = remote)
+            outputs = { listOf("Speakers (Realtek(R) Audio)", "Headphones (WH-1000XM4)", "LG ULTRAGEAR (NVIDIA High Definition Audio)") }, remote = remote, history = history)
     }
 
-    private fun shot(name: String, app: DesktopApp, nav: String? = null, click: String? = null, then: String? = null, extra: Int = 0, before: () -> Unit = {}) = runDesktopComposeUiTest(width, height + extra) {
+    private fun shot(name: String, app: DesktopApp, nav: String? = null, click: String? = null, then: String? = null, extra: Int = 0, type: String? = null, before: () -> Unit = {}) = runDesktopComposeUiTest(width, height + extra) {
         mainClock.autoAdvance = false
         before()
         setContent { HarmonyDesktopApp(app) }
@@ -86,6 +100,10 @@ class UiShots {
         for (tag in listOfNotNull(click, then)) {
             onAllNodesWithTag(tag)[0].performSemanticsAction(SemanticsActions.OnClick)
             repeat(10) { mainClock.advanceTimeBy(300); waitForIdle() }
+        }
+        if (type != null) {
+            onNodeWithTag("search").performTextInput(type)
+            repeat(5) { mainClock.advanceTimeBy(300); waitForIdle() }
         }
         ImageIO.write(onAllNodes(isRoot())[0].captureToImage().toAwtImage(), "png", File(dir, "$name.png"))
         app.close()
@@ -270,6 +288,12 @@ class UiShots {
     @Test fun favouritesLight() = shot("favourites-light", app(dark = false), nav = "nav_favorites")
 
     @Test fun searchLight() = shot("search-light", app(dark = false), click = "title_search")
+
+    @Test fun searchTyped() = shot("search-typed-light", app(dark = false), click = "title_search", type = "da")
+
+    @Test fun search() = shot("search", app(), click = "title_search")
+
+    @Test fun searchPhone() = shot("search-phone-light", app(dark = false), click = "title_search", then = "history_phone")
 
     @Test fun foldersLight() = shot("folders-light", app(dark = false), nav = "nav_folders")
 
