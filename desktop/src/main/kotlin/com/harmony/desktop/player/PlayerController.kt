@@ -204,6 +204,63 @@ class PlayerController(
         startLocal(startIndex.coerceIn(tracks.indices), 0, play = true)
     }
 
+    /**
+     * Adds [tracks] to the computer's queue: right after the song playing
+     * ([next], "Play next") or at its end ("Add to queue"). With nothing
+     * playing here they start playing.
+     */
+    @Synchronized
+    fun enqueue(tracks: List<LocalTrack>, next: Boolean) {
+        if (tracks.isEmpty()) return
+        val q = _queue.value
+        if (_phone.value != null || q.isEmpty() || _index.value !in q.indices) return playLocal(tracks, 0)
+        val at = if (next) _index.value + 1 else q.size
+        val n = tracks.size
+        _queue.value = q.take(at) + tracks + q.drop(at)
+        val shifted = (if (order.size == q.size) order else makeOrder(q.size, _index.value)).map { if (it >= at) it + n else it }
+        val added = (at until at + n).toList()
+        order = if (next) {
+            val cur = shifted.indexOf(_index.value).coerceAtLeast(0)
+            shifted.take(cur + 1) + added + shifted.drop(cur + 1)
+        } else shifted + added
+        refreshUpNext()
+    }
+
+    /** Takes the song at [i] out of the queue (not the one playing). */
+    @Synchronized
+    fun removeFromQueue(i: Int) {
+        val q = _queue.value
+        if (_phone.value != null || i !in q.indices || i == _index.value) return
+        _queue.value = q.filterIndexed { j, _ -> j != i }
+        order = order.filter { it != i }.map { if (it > i) it - 1 else it }
+        if (i < _index.value) _index.value = _index.value - 1
+        refreshUpNext()
+    }
+
+    /** Moves the upcoming song at [from] to [to] (both after the one playing). */
+    @Synchronized
+    fun moveInQueue(from: Int, to: Int) {
+        val q = _queue.value
+        if (_phone.value != null || from !in q.indices || to !in q.indices || from == to || from <= _index.value || to <= _index.value) return
+        val perm = q.indices.toMutableList().apply { add(to, removeAt(from)) }
+        val newPos = IntArray(q.size).also { a -> perm.forEachIndexed { pos, old -> a[old] = pos } }
+        _queue.value = perm.map { q[it] }
+        order = order.map { newPos[it] }
+        refreshUpNext()
+    }
+
+    /** Leaves only the song playing in the queue. */
+    @Synchronized
+    fun clearUpcoming() {
+        val q = _queue.value
+        val cur = q.getOrNull(_index.value) ?: return
+        if (_phone.value != null) return
+        _queue.value = listOf(cur)
+        _index.value = 0
+        order = listOf(0)
+        refreshUpNext()
+    }
+
     @Synchronized
     fun playQueueItem(i: Int) {
         if (_phone.value != null) return

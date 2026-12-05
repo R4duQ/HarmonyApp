@@ -47,11 +47,20 @@ class DesktopApp(
     val remote: com.harmony.desktop.connect.PhoneRemote = com.harmony.desktop.connect.PhoneRemote(),
     /** What was listened to, on this computer and on the phone. */
     val history: ListenHistory = ListenHistory(),
+    /** Tags, bookmarks and the Rich screens' choices. */
+    val user: UserStore = UserStore(),
+    /** How long was listened to each day (Listen, "Your listening"). */
+    val listening: ListeningLog = ListeningLog(),
+    /** Artist stories, credits and lyrics from free sources; null keeps the app offline (tests). */
+    val online: com.harmony.desktop.online.OnlineInfo? = null,
 ) : AutoCloseable {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     /** What the player bar and Now Playing show: this computer's music, or the linked phone's. */
     val deck = com.harmony.desktop.player.Deck(player, remote, scope)
+
+    /** Stops the music later (Volume and sound, "Sleep timer"). */
+    val sleep = SleepTimer(this)
 
     private val _tracks = MutableStateFlow(libraryCache.load())
     val tracks: StateFlow<List<LocalTrack>> = _tracks.asStateFlow()
@@ -117,11 +126,14 @@ class DesktopApp(
                 kotlinx.coroutines.delay(1_000)
                 val np = deck.nowPlaying.value ?: continue
                 if (np.key != key) { key = np.key; heard = 0; done = false }
-                if (done || !deck.playing.value) continue
+                if (!deck.playing.value) continue
+                listening.heard(1)
+                if (done) continue
                 heard += 1_000
                 if (heard >= minOf(HEARD_AFTER_MS, (np.durationMs - 1_000).coerceAtLeast(1_000))) {
                     done = true
-                    history.record(ListenHistory.of(np))
+                    if (user.current.flag("saveHistory", true)) history.record(ListenHistory.of(np))
+                    listening.played()
                 }
             }
         }
@@ -247,6 +259,7 @@ class DesktopApp(
         engine.shutdown()
         settings.flush()
         plays.flush()
+        listening.save()
         history.flush()
         scope.cancel()
     }
@@ -306,7 +319,12 @@ class DesktopApp(
                     )
                 }
             }
-            val app = DesktopApp(settings, engine, player, connect, LibraryCache(AppDirs.library), LibraryScanner(), CoverCache(AppDirs.covers), cache = cache, media = media, transfers = transfers, remote = remote)
+            val user = UserStore(java.io.File(AppDirs.root, "user.json"))
+            val app = DesktopApp(settings, engine, player, connect, LibraryCache(AppDirs.library), LibraryScanner(), CoverCache(AppDirs.covers), cache = cache, media = media, transfers = transfers, remote = remote,
+                user = user,
+                listening = ListeningLog(java.io.File(AppDirs.root, "listening.json")),
+                online = com.harmony.desktop.online.OnlineInfo(java.io.File(AppDirs.root, "online")) { user.current.flag("onlineLookups", true) },
+            )
             library = { app.tracks.value }
             connect.start()
             app.rescan()

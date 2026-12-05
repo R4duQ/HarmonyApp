@@ -57,6 +57,14 @@ class ListenHistory(private val file: File = AppDirs.history, private val clock:
         pending = writer.schedule({ save() }, 1, TimeUnit.SECONDS)
     }
 
+    /** Takes [song] out of the history. */
+    @Synchronized
+    fun remove(song: Listened) {
+        _entries.value = _entries.value.filter { it.identity != song.identity }
+        pending?.cancel(false)
+        pending = writer.schedule({ save() }, 1, TimeUnit.SECONDS)
+    }
+
     @Synchronized
     fun clear() {
         _entries.value = emptyList()

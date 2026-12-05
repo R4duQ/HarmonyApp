@@ -184,7 +184,7 @@ private fun SettingCell(label: String, value: String, open: Boolean, modifier: M
  * bars, in front, for what the sound shaping made of it.
  */
 @Composable
-private fun Analyzer(app: DesktopApp, playing: Boolean, modifier: Modifier) {
+internal fun Analyzer(app: DesktopApp, playing: Boolean, modifier: Modifier) {
     val c = LocalHarmonyColors.current
     val bands = SpectrumTap.BANDS
     val after = remember { FloatArray(bands) { BOTTOM_DB } }
@@ -234,7 +234,7 @@ private fun Analyzer(app: DesktopApp, playing: Boolean, modifier: Modifier) {
 
 /** The preamp and the ten bands, as vertical sliders: dB on top, the band under. */
 @Composable
-private fun Bands(app: DesktopApp, eq: EqConfig, modifier: Modifier) {
+internal fun Bands(app: DesktopApp, eq: EqConfig, modifier: Modifier) {
     val c = LocalHarmonyColors.current
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
         BandSlider("pre", eq.winampPreampDb, eq.enabled, Modifier.weight(1f), "eq_band_pre") { app.setEq(eq.copy(enabled = true, winampPreampDb = it)) }
@@ -311,7 +311,7 @@ private fun ToneRow(title: String, value: String, v: Float, range: ClosedFloatin
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PresetEditor(app: DesktopApp, eq: EqConfig) {
+internal fun PresetEditor(app: DesktopApp, eq: EqConfig) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         WinampEqDesign.PRESETS.forEach { (name, values) ->
             val (preamp, gains) = values
@@ -323,7 +323,7 @@ private fun PresetEditor(app: DesktopApp, eq: EqConfig) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ClarityEditor(app: DesktopApp, eq: EqConfig) {
+internal fun ClarityEditor(app: DesktopApp, eq: EqConfig) {
     val c = LocalHarmonyColors.current
     val s = eq.claritySettings
     Row(verticalAlignment = Alignment.CenterVertically) {

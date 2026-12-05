@@ -37,6 +37,14 @@ data class EqConfig(
     val width: Float = 1f,
     /** Even volume: songs come out at a similar loudness. */
     val leveling: Boolean = false,
+    /** Sound studio's parametric equalizer: its bands, whether it's on, and its preamp. */
+    val peq: List<PeqBand> = emptyList(),
+    val peqOn: Boolean = false,
+    val peqPreampDb: Float = 0f,
+    /** Headroom: the level lowered before the shaping, so boosts never clip (0 or below). */
+    val headroomDb: Float = 0f,
+    /** Crossfeed for headphones: 0 off, 1 light, 2 medium, 3 strong. */
+    val crossfeed: Int = 0,
 )
 
 /** The song to go straight on to when this one ends; [tag] comes back in [AudioEngine.onAdvanced]. */
@@ -99,6 +107,8 @@ class AudioEngine(
             tone.bassDb = value.bassDb
             tone.trebleDb = value.trebleDb
             tone.width = value.width
+            parametric.set(value.peq, value.enabled && value.peqOn, value.peqPreampDb, if (value.enabled) value.headroomDb else 0f)
+            parametric.crossfeed = if (value.enabled) value.crossfeed else 0
         }
 
     /** While true the music is heard without any of the sound shaping (Compare). */
@@ -123,6 +133,7 @@ class AudioEngine(
     // The sound shaping lives across songs, like the phone's.
     private val winamp = WinampFilterBank(sampleRate, channels).also { it.setGains(eq.winampGainsDb); it.settle() }
     private val tone = ToneStage(sampleRate)
+    private val parametric = ParametricStage(sampleRate)
     private var clarity: ClarityLayer? = null
     private val leveler = Leveler(sampleRate)
     private val spectrumTap = SpectrumTap(sampleRate)
@@ -677,6 +688,7 @@ class AudioEngine(
                 val shaped = winamp.process(x, ch) * preamp
                 frameLr[ch] = if (shaping >= 0.9999f) shaped else x + (shaped - x) * shaping
             }
+            if (!parametric.idle && !bypass) parametric.process(frameLr)
             if (!toneIdle) tone.process(frameLr, on)
             if (cl != null) {
                 var m = 0f

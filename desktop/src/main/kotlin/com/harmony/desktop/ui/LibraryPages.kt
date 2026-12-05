@@ -81,18 +81,18 @@ fun chooseFolder(): File? = runCatching {
     if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
 }.getOrNull()
 
-internal fun count(n: Int, one: String, many: String = one + "s") = "$n ${if (n == 1) one else many}"
+internal fun count(n: Int, one: String, many: String = one + "s") = "${grouped(n)} ${if (n == 1) one else many}"
 
 internal fun albumKey(t: LocalTrack) = t.album + "|" + (t.albumArtist ?: t.artist)
 
 internal fun albumCovers(tracks: List<LocalTrack>): Map<String, LocalTrack> =
     tracks.groupBy { albumKey(it) }.mapValues { (_, t) -> t.firstOrNull { it.hasCover } ?: t.first() }
 
-internal data class AlbumEntry(val album: String, val artist: String, val tracks: List<LocalTrack>, val cover: LocalTrack)
+internal data class LibAlbum(val album: String, val artist: String, val tracks: List<LocalTrack>, val cover: LocalTrack)
 
-internal fun albums(tracks: List<LocalTrack>): List<AlbumEntry> = tracks
+internal fun albums(tracks: List<LocalTrack>): List<LibAlbum> = tracks
     .groupBy { albumKey(it) }
-    .map { (_, t) -> AlbumEntry(t.first().album, t.first().albumArtist ?: t.first().artist, t, t.firstOrNull { it.hasCover } ?: t.first()) }
+    .map { (_, t) -> LibAlbum(t.first().album, t.first().albumArtist ?: t.first().artist, t, t.firstOrNull { it.hasCover } ?: t.first()) }
     .sortedBy { it.album.lowercase() }
 
 internal data class ArtistEntry(val name: String, val tracks: List<LocalTrack>, val cover: LocalTrack)

@@ -51,6 +51,12 @@ Bundled in desktop/src/main/resources/fonts, each with its license text next to 
   Source: https://github.com/petrvanblokland/TYPETR-Bitcount
 - Figtree (SIL Open Font License 1.1), copyright 2022 The Figtree Project Authors
   (Figtree-OFL.txt). Source: https://github.com/erikdkennedy/figtree
+- Instrument Sans Medium and SemiBold (SIL Open Font License 1.1), copyright 2022 The Instrument
+  Sans Project Authors (InstrumentSans-OFL.txt), for headings. Source:
+  https://github.com/Instrument/instrument-sans
+- Instrument Serif Regular (SIL Open Font License 1.1), copyright 2022 The Instrument Serif
+  Project Authors (InstrumentSerif-OFL.txt), for album and song titles. Source:
+  https://github.com/Instrument/instrument-serif
 
 ## Mornye downloads on Android
 
