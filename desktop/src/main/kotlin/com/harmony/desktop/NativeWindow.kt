@@ -23,6 +23,8 @@ object NativeWindow {
     /** The title bar's holes: the parts that stay the app's own. */
     const val HOLE_SEARCH = 0
     const val HOLE_CAPTION_BUTTONS = 1
+    /** Back and forward. */
+    const val HOLE_NAV = 2
 
     val available: Boolean by lazy {
         if (!System.getProperty("os.name").orEmpty().startsWith("Windows")) return@lazy false

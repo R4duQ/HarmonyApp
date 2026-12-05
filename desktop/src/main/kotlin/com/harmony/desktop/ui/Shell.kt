@@ -55,6 +55,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 
 /**
  * What the title bar needs from the window it sits in: Harmony draws its own
@@ -77,11 +80,21 @@ class WindowChrome(
 val LocalWindowChrome = staticCompositionLocalOf<WindowChrome?> { null }
 
 /**
- * The title bar (Figma "Windows title bar"): the app's icon and name, the
- * library search in the middle, and Windows' caption buttons in a pill.
+ * The title bar (Figma "Rich / Title bar"): the app's mark and name, back and
+ * forward, the library search in the middle, then bookmarks, the profile and
+ * Windows' caption buttons.
  */
 @Composable
-fun TitleBar(onSearch: () -> Unit) {
+fun TitleBar(
+    onSearch: () -> Unit,
+    canBack: Boolean = false,
+    canForward: Boolean = false,
+    onBack: () -> Unit = {},
+    onForward: () -> Unit = {},
+    bookmarksOpen: Boolean = false,
+    onBookmarks: () -> Unit = {},
+    onProfile: () -> Unit = {},
+) {
     val c = LocalHarmonyColors.current
     val chrome = LocalWindowChrome.current
     // What the bar measures, told again whenever the window's chrome changes
@@ -89,26 +102,53 @@ fun TitleBar(onSearch: () -> Unit) {
     var captionPx by remember { mutableStateOf(0) }
     var searchBox by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     var buttonsBox by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    var navBox by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    var toolsBox by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     LaunchedEffect(chrome, captionPx) { if (captionPx > 0) chrome?.reportCaption?.invoke(captionPx) }
     LaunchedEffect(chrome, searchBox) { if (!searchBox.isEmpty) chrome?.reportHole?.invoke(com.harmony.desktop.NativeWindow.HOLE_SEARCH, searchBox) }
-    LaunchedEffect(chrome, buttonsBox) { if (!buttonsBox.isEmpty) chrome?.reportHole?.invoke(com.harmony.desktop.NativeWindow.HOLE_CAPTION_BUTTONS, buttonsBox) }
+    LaunchedEffect(chrome, buttonsBox, toolsBox) {
+        if (!buttonsBox.isEmpty) {
+            // The bookmarks and profile buttons sit next to the captions: one hole covers them all.
+            val all = if (toolsBox.isEmpty) buttonsBox else androidx.compose.ui.geometry.Rect(toolsBox.left, minOf(toolsBox.top, buttonsBox.top), buttonsBox.right, maxOf(toolsBox.bottom, buttonsBox.bottom))
+            chrome?.reportHole?.invoke(com.harmony.desktop.NativeWindow.HOLE_CAPTION_BUTTONS, all)
+        }
+    }
+    LaunchedEffect(chrome, navBox) { if (!navBox.isEmpty) chrome?.reportHole?.invoke(com.harmony.desktop.NativeWindow.HOLE_NAV, navBox) }
     Box(
         Modifier
             .fillMaxWidth()
             .height(52.dp)
-            .background(Brush.horizontalGradient(0f to c.titleBar[0], 0.47f to c.titleBar[1], 1f to c.titleBar[2]))
+            .background(Brush.linearGradient(0f to c.titleBar[0], 0.65f to c.titleBar[1], 1f to c.titleBar[2]))
             .onGloballyPositioned { captionPx = it.size.height },
     ) {
         // Under everything else: the part that moves the window.
         Box(Modifier.matchParentSize().then(chrome?.dragArea ?: Modifier))
         // Drawn, not a scaled-down picture: sharp at any size and display scale.
-        HarmonyMark(Modifier.padding(start = 23.dp, top = 13.dp).size(26.dp))
-        Text("Harmony", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = c.ink, modifier = Modifier.padding(start = 58.dp, top = 15.dp))
+        HarmonyMark(Modifier.padding(start = 24.dp, top = 14.dp).size(24.dp))
+        Text("Harmony", fontFamily = Inter, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = c.ink, modifier = Modifier.padding(start = 58.dp, top = 16.dp))
+        Row(
+            Modifier.padding(start = 152.dp, top = 12.dp).onGloballyPositioned { navBox = it.boundsInWindow() },
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            NavArrow(RichIcons.Left, "Back", canBack, onBack, "title_back")
+            NavArrow(RichIcons.Right, "Forward", canForward, onForward, "title_forward")
+        }
         SearchPill(
             onSearch,
             Modifier.align(Alignment.TopCenter).padding(top = 9.dp)
                 .onGloballyPositioned { searchBox = it.boundsInWindow() },
         )
+        Row(
+            Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 170.dp).onGloballyPositioned { toolsBox = it.boundsInWindow() },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            RIconButton(RichIcons.Bookmark, "Bookmarks", onBookmarks, size = 32.dp, fill = if (bookmarksOpen) c.selected else Color.Transparent, tint = if (bookmarksOpen) c.accent else c.muted, tag = "title_bookmarks")
+            Box(
+                Modifier.size(30.dp).clip(CircleShape).background(c.profile).press(onProfile, label = "Profile", tag = "title_profile"),
+                contentAlignment = Alignment.Center,
+            ) { Icon(RichIcons.User, null, tint = c.accent, modifier = Modifier.size(16.dp)) }
+        }
         CaptionButtons(
             chrome,
             Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 18.dp)
@@ -116,6 +156,12 @@ fun TitleBar(onSearch: () -> Unit) {
         )
         HLine(Modifier.align(Alignment.BottomCenter))
     }
+}
+
+@Composable
+private fun NavArrow(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit, tag: String) {
+    val c = LocalHarmonyColors.current
+    RIconButton(icon, label, onClick, size = 28.dp, iconSize = 16.dp, fill = c.ink.copy(alpha = 0.05f), tint = c.muted, tag = tag, enabled = enabled)
 }
 
 /**
@@ -134,7 +180,7 @@ private fun SearchPill(onSearch: () -> Unit, modifier: Modifier) {
     val spring = spring<Float>(dampingRatio = 0.72f, stiffness = 520f)
     val grow by animateFloatAsState(if (hovered) 1f else 0f, spring)
     val press by animateFloatAsState(if (pressed) 0.96f else 1f, spring<Float>(dampingRatio = 0.6f, stiffness = 900f))
-    val border by animateColorAsState(if (hovered) c.accent.copy(alpha = 0.7f) else c.searchBorder, tween(140))
+    val border by animateColorAsState(if (hovered) c.accent.copy(alpha = 0.55f) else c.line, tween(140))
     Box(modifier.width(SearchPillMax), contentAlignment = Alignment.Center) {
         Row(
             Modifier
@@ -142,18 +188,18 @@ private fun SearchPill(onSearch: () -> Unit, modifier: Modifier) {
                 .height(34.dp)
                 .graphicsLayer { scaleX = press; scaleY = press }
                 .clip(RoundedCornerShape(17.dp))
-                .background(c.searchFill)
+                .background(c.background)
                 .border(1.dp, border, RoundedCornerShape(17.dp))
                 .hoverable(hover)
                 .pointerHoverIcon(PointerIcon.Text)
                 .clickable(hover, indication = null, role = Role.Button, onClick = onSearch)
                 .semantics { contentDescription = "Search your library" }
                 .testTag("title_search")
-                .padding(start = 12.dp, end = 6.dp),
+                .padding(start = 13.dp, end = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                Glyphs.Search, contentDescription = null, tint = c.accent,
+                RichIcons.Search, contentDescription = null, tint = lerpColor(c.muted, c.accent, grow),
                 modifier = Modifier.size(16.dp).graphicsLayer {
                     translationX = 3.dp.toPx() * grow
                     rotationZ = -12f * grow
@@ -162,14 +208,14 @@ private fun SearchPill(onSearch: () -> Unit, modifier: Modifier) {
                 },
             )
             Text(
-                "Search your library", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = c.searchText,
+                "Search your library", fontFamily = Inter, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = c.muted,
                 modifier = Modifier.padding(start = 9.dp + 4.dp * grow).weight(1f),
             )
             Box(
                 Modifier.size(24.dp).graphicsLayer { alpha = grow; translationX = (1f - grow) * -10.dp.toPx() }
-                    .clip(RoundedCornerShape(12.dp)).background(c.accent),
+                    .clip(RoundedCornerShape(12.dp)).background(c.accentFill),
                 contentAlignment = Alignment.Center,
-            ) { Text("→", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White) }
+            ) { Icon(RichIcons.Arrow, null, tint = Color.White, modifier = Modifier.size(14.dp)) }
         }
     }
 }
@@ -183,15 +229,15 @@ private fun CaptionButtons(chrome: WindowChrome?, modifier: Modifier) {
         modifier
             .width(126.dp)
             .height(34.dp)
-            .clip(RoundedCornerShape(17.dp))
-            .background(c.captionFill)
-            .border(1.dp, c.captionBorder, RoundedCornerShape(17.dp)),
+            .clip(RoundedCornerShape(8.dp))
+            .background(c.surface)
+            .border(1.dp, c.line, RoundedCornerShape(8.dp)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Caption(Glyphs.Minimize, "Minimize", { chrome?.onMinimize?.invoke() }, Color.Transparent)
         Caption(if (chrome?.maximized == true) Glyphs.Restore else Glyphs.Maximize, if (chrome?.maximized == true) "Restore" else "Maximize", { chrome?.onToggleMaximize?.invoke() }, Color.Transparent)
-        Box(Modifier.width(1.dp).height(20.dp).background(c.captionBorder))
-        Caption(Glyphs.Close, "Close", { chrome?.onClose?.invoke() }, c.captionClose, close = true)
+        Box(Modifier.width(1.dp).height(20.dp).background(c.line))
+        Caption(Glyphs.Close, "Close", { chrome?.onClose?.invoke() }, c.selected, close = true)
     }
 }
 
@@ -225,8 +271,8 @@ private fun Caption(icon: ImageVector, label: String, onClick: () -> Unit, fill:
 }
 
 /**
- * The sidebar (Figma "Sidebar"): Listen; the library; playback; devices; and
- * at the bottom, the music folders and the appearance switch.
+ * The sidebar (Figma "Rich / Sidebar"): Browse, Library, Yours and Devices,
+ * and at the bottom the music folders, Settings and the appearance switch.
  */
 @Composable
 fun Sidebar(
@@ -241,54 +287,79 @@ fun Sidebar(
 ) {
     val c = LocalHarmonyColors.current
     BoxWithConstraints(Modifier.width(216.dp).fillMaxHeight().background(c.sidebar)) {
-        // The frame's spacing at 900 high; a little tighter in a shorter window.
-        val roomy = maxHeight >= 860.dp
-        val top = if (roomy) 54.dp else 22.dp
-        val labelGap = if (roomy) 28.dp else 16.dp
-        Column(Modifier.fillMaxSize().padding(bottom = if (roomy) 47.dp else 16.dp)) {
-            Spacer(Modifier.height(top))
-            NavItem(Section.HOME, current, onSelect)
-            NavLabel("Library", labelGap)
-            listOf(Section.SONGS, Section.ALBUMS, Section.ARTISTS, Section.FAVORITES).forEach { NavItem(it, current, onSelect) }
-            NavLabel("Playback", labelGap + 2.dp)
-            listOf(Section.NOW_PLAYING, Section.EQUALIZER).forEach { NavItem(it, current, onSelect) }
-            NavLabel("Devices", labelGap + 2.dp)
-            NavItem(Section.PHONE, current, onSelect, badge = phoneBadge, label = phoneLabel)
-            NavItem(Section.CONNECT, current, onSelect, badge = connectBadge)
-            Spacer(Modifier.weight(1f))
+        // The frame's spacing when there's room; a little tighter in a shorter window.
+        val roomy = maxHeight >= 840.dp
+        val item = if (roomy) 36.dp else 32.dp
+        Column(Modifier.fillMaxSize().padding(bottom = 12.dp)) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                NavLabel("Browse", if (roomy) 22.dp else 14.dp)
+                listOf(Section.HOME, Section.GENRES, Section.DISCOVER, Section.ONLINE).forEach { NavItem(it, current, onSelect, item) }
+                NavLabel("Library", 14.dp)
+                listOf(Section.ALBUMS, Section.ARTISTS, Section.SONGS, Section.COMPOSERS, Section.WORKS).forEach { NavItem(it, current, onSelect, item) }
+                NavLabel("Yours", 14.dp)
+                listOf(Section.PLAYLISTS, Section.TAGS, Section.HISTORY, Section.FAVORITES).forEach { NavItem(it, current, onSelect, item) }
+                NavLabel("Devices", 14.dp)
+                NavItem(Section.PHONE, current, onSelect, item, badge = phoneBadge, label = phoneLabel)
+                NavItem(Section.CONNECT, current, onSelect, item, badge = connectBadge)
+                Spacer(Modifier.height(12.dp))
+            }
             HLine(Modifier.padding(horizontal = 24.dp))
-            Spacer(Modifier.height(7.dp))
-            NavItem(Section.FOLDERS, current, onSelect, small = true)
-            Spacer(Modifier.height(15.dp))
-            ThemeItem(dark, onToggleTheme)
+            Spacer(Modifier.height(if (roomy) 13.dp else 6.dp))
+            NavItem(Section.FOLDERS, current, onSelect, item, gap = 2.dp)
+            NavItem(Section.SETTINGS, current, onSelect, item, gap = 2.dp)
+            ThemeItem(dark, onToggleTheme, item)
         }
+        Box(Modifier.align(Alignment.TopEnd).width(1.dp).fillMaxHeight().background(c.line))
     }
 }
 
 @Composable
-private fun NavLabel(text: String, gap: Dp) {
-    Mono(text, modifier = Modifier.padding(start = 26.dp, top = gap, bottom = 16.dp))
+private fun NavLabel(text: String, top: Dp) {
+    MonoText(text.uppercase(), Modifier.padding(start = 26.dp, top = top, bottom = 6.dp), size = 11.sp, upper = true)
+}
+
+private fun Section.icon(): ImageVector = when (this) {
+    Section.HOME -> RichIcons.Headphones
+    Section.GENRES -> RichIcons.Genres
+    Section.DISCOVER -> RichIcons.Compass
+    Section.ONLINE -> RichIcons.Globe
+    Section.ALBUMS -> RichIcons.Disc
+    Section.ARTISTS -> RichIcons.User
+    Section.SONGS -> RichIcons.Tracks
+    Section.COMPOSERS -> RichIcons.Feather
+    Section.WORKS -> RichIcons.Scroll
+    Section.PLAYLISTS -> RichIcons.Playlist
+    Section.TAGS -> RichIcons.Tag
+    Section.HISTORY -> RichIcons.History
+    Section.FAVORITES -> RichIcons.Heart
+    Section.PHONE -> RichIcons.Phone
+    Section.CONNECT -> RichIcons.Cast
+    Section.FOLDERS -> RichIcons.Folder
+    Section.SETTINGS -> RichIcons.Settings
 }
 
 @Composable
-private fun NavItem(section: Section, current: Section?, onSelect: (Section) -> Unit, badge: Color? = null, label: String = section.label, small: Boolean = false) {
+private fun NavItem(section: Section, current: Section?, onSelect: (Section) -> Unit, height: Dp, badge: Color? = null, label: String = section.label, gap: Dp = 0.dp) {
     val c = LocalHarmonyColors.current
     val selected = section == current
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
     val bg by animateColorAsState(
         when {
-            selected -> c.selectedNav
-            hovered -> c.ink.copy(alpha = 0.04f)
+            selected -> c.navSelected
+            hovered -> c.ink.copy(alpha = 0.045f)
             else -> Color.Transparent
         },
         tween(140),
     )
+    val mark by animateFloatAsState(if (selected) 1f else 0f, spring(0.7f, 600f))
     Box(
         Modifier
-            .padding(bottom = 4.dp)
+            .padding(start = 12.dp, end = 12.dp, bottom = gap)
             .fillMaxWidth()
-            .height(if (small) 42.dp else 40.dp)
+            .height(height)
+            .clip(RoundedCornerShape(7.dp))
+            .background(bg)
             .hoverable(hover)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(hover, indication = null, role = Role.Tab) { onSelect(section) }
@@ -296,41 +367,42 @@ private fun NavItem(section: Section, current: Section?, onSelect: (Section) -> 
             .testTag("nav_${section.name.lowercase()}"),
         contentAlignment = Alignment.CenterStart,
     ) {
-        Box(Modifier.padding(start = 12.dp).width(192.dp).height(38.dp).clip(RoundedCornerShape(11.dp)).background(bg))
-        if (selected) Box(Modifier.padding(start = 18.dp).width(4.dp).height(18.dp).clip(RoundedCornerShape(2.dp)).background(c.accent))
-        Row(Modifier.padding(start = 34.dp, end = 26.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (mark > 0.01f) Box(Modifier.padding(start = 2.dp).width(3.dp).height(16.dp * mark).clip(RoundedCornerShape(1.dp)).background(c.navMark))
+        Row(Modifier.padding(start = 13.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(section.icon(), null, tint = if (selected) c.accent else c.ink, modifier = Modifier.size(16.dp))
             Text(
-                label, fontSize = if (small) 14.sp else 16.sp, fontWeight = FontWeight.Medium, color = c.ink,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                label, fontFamily = Inter, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = c.ink,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 11.dp).weight(1f),
             )
             if (badge != null) Box(Modifier.size(7.dp).clip(CircleShape).background(badge))
         }
     }
 }
 
-/** "Dark appearance" in the light theme, "Light appearance" in the dark one. */
+/** "Dark appearance" with the moon in the light theme, "Light appearance" with the sun in the dark one. */
 @Composable
-private fun ThemeItem(dark: Boolean, onToggle: () -> Unit) {
+private fun ThemeItem(dark: Boolean, onToggle: () -> Unit, height: Dp) {
     val c = LocalHarmonyColors.current
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
+    val turn by animateFloatAsState(if (dark) 1f else 0f, spring(0.6f, 300f))
     Box(
         Modifier
+            .padding(horizontal = 12.dp)
             .fillMaxWidth()
-            .height(42.dp)
+            .height(height)
+            .clip(RoundedCornerShape(7.dp))
+            .background(if (hovered) c.ink.copy(alpha = 0.045f) else Color.Transparent)
             .hoverable(hover)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(hover, indication = null, role = Role.Switch, onClick = onToggle)
+            .semantics { contentDescription = if (dark) "Light appearance" else "Dark appearance" }
             .testTag("theme_switch"),
         contentAlignment = Alignment.CenterStart,
     ) {
-        Box(Modifier.padding(start = 12.dp).width(192.dp).height(38.dp).clip(RoundedCornerShape(11.dp)).background(if (hovered) c.ink.copy(alpha = 0.04f) else Color.Transparent))
-        Row(Modifier.padding(start = 34.dp, end = 26.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (dark) "Light appearance" else "Dark appearance", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = c.ink, modifier = Modifier.weight(1f))
-            // A small switch, on in the dark theme.
-            Box(Modifier.width(28.dp).height(16.dp).clip(RoundedCornerShape(8.dp)).background(if (dark) c.accent else c.line)) {
-                Box(Modifier.offset(x = if (dark) 14.dp else 2.dp, y = 2.dp).size(12.dp).clip(CircleShape).background(if (dark) c.onPrimary else c.surface))
-            }
+        Row(Modifier.padding(start = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (dark) RichIcons.Sun else RichIcons.Moon, null, tint = c.ink, modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = 90f * turn })
+            Text(if (dark) "Light appearance" else "Dark appearance", fontFamily = Inter, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = c.ink, modifier = Modifier.padding(start = 11.dp))
         }
     }
 }

@@ -57,6 +57,7 @@ fun main() {
             state = state,
             visible = visible,
             undecorated = true,
+            onPreviewKeyEvent = { com.harmony.desktop.ui.Shortcuts.handler?.invoke(it) ?: false },
         ) {
             window.minimumSize = java.awt.Dimension(1100, 700)
             // Every size drawn on its own (desktop/tools/icons.py): Windows picks the one

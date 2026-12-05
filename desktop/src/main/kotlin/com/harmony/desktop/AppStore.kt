@@ -95,7 +95,14 @@ data class DesktopSettings(
             .put("bass", eq.bassDb.toDouble())
             .put("treble", eq.trebleDb.toDouble())
             .put("width", eq.width.toDouble())
-            .put("leveling", eq.leveling))
+            .put("leveling", eq.leveling)
+            .put("peq", JSONArray(eq.peq.map { b ->
+                JSONObject().put("type", b.type.name).put("f", b.freqHz.toDouble()).put("g", b.gainDb.toDouble()).put("q", b.q.toDouble()).put("on", b.on)
+            }))
+            .put("peqOn", eq.peqOn)
+            .put("peqPreamp", eq.peqPreampDb.toDouble())
+            .put("headroom", eq.headroomDb.toDouble())
+            .put("crossfeed", eq.crossfeed))
         .put("pcId", pcId)
         .put("pcName", pcName)
         .put("phones", JSONObject(phones))
@@ -139,6 +146,22 @@ data class DesktopSettings(
                     trebleDb = eq.optDouble("treble", 0.0).toFloat(),
                     width = eq.optDouble("width", 1.0).toFloat().coerceIn(0f, 2f),
                     leveling = eq.optBoolean("leveling"),
+                    peq = eq.optJSONArray("peq")?.let { a ->
+                        List(a.length()) { i ->
+                            val b = a.getJSONObject(i)
+                            com.harmony.desktop.engine.PeqBand(
+                                type = runCatching { com.harmony.desktop.engine.PeqType.valueOf(b.optString("type")) }.getOrDefault(com.harmony.desktop.engine.PeqType.PEAK),
+                                freqHz = b.optDouble("f", 1000.0).toFloat().coerceIn(20f, 20_000f),
+                                gainDb = b.optDouble("g", 0.0).toFloat().coerceIn(-12f, 12f),
+                                q = b.optDouble("q", 1.0).toFloat().coerceIn(0.1f, 10f),
+                                on = b.optBoolean("on", true),
+                            )
+                        }.take(com.harmony.desktop.engine.Parametric.MAX_BANDS)
+                    } ?: emptyList(),
+                    peqOn = eq.optBoolean("peqOn"),
+                    peqPreampDb = eq.optDouble("peqPreamp", 0.0).toFloat().coerceIn(-12f, 0f),
+                    headroomDb = eq.optDouble("headroom", 0.0).toFloat().coerceIn(-12f, 0f),
+                    crossfeed = eq.optInt("crossfeed", 0).coerceIn(0, 3),
                 ),
                 pcId = o.optString("pcId").ifEmpty { d.pcId },
                 pcName = o.optString("pcName").ifEmpty { d.pcName },

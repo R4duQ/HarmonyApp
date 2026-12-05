@@ -16,52 +16,80 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 
 /**
- * Harmony's desktop colours, in a dark and a light version, as designed in
- * Figma ("Harmony Desktop · Light / Dark").
+ * Harmony's desktop colours (Figma "Harmony Desktop · Rich · Light / Dark").
+ * The first block is the Rich palette every screen is drawn with; the rest
+ * are older names kept pointing at the same values.
  */
 class HarmonyColors(
     val dark: Boolean,
     /** The page behind the cards. */
     val background: Color,
     val sidebar: Color,
-    /** Cards, song rows and the transport bar. */
+    /** Cards, rows and the player. */
     val surface: Color,
     val ink: Color,
+    /** Secondary text ("ink 2"). */
     val muted: Color,
-    /** Dividers and the volume track. */
+    /** The IBM Plex Mono labels and times. */
+    val mono: Color,
+    /** Dividers and outlines. */
     val line: Color,
+    /** Accent text and icons: links, the artist's name, a heart that's on. */
     val accent: Color,
-    /** The tonal button's fill ("Queue", "Your mix"). */
-    val accentSoft: Color,
-    /** The featured record card and the linked phone's card. */
-    val featured: Color,
-    val featuredEyebrow: Color,
-    val featuredMuted: Color,
-    /** The primary button: dark on light, light on dark. */
-    val primary: Color,
-    val onPrimary: Color,
-    /** The chosen sidebar item's fill. */
-    val selectedNav: Color,
-    /** The title bar, left to right. */
-    val titleBar: List<Color>,
-    val captionFill: Color,
-    val captionBorder: Color,
-    val captionClose: Color,
-    val searchFill: Color,
-    val searchBorder: Color,
-    val searchText: Color,
+    /** The accent as a fill: the primary button, the selected chip, the played wave. */
+    val accentFill: Color,
+    /** The quieter blue-violet (charts, the second accent). */
+    val accent2: Color,
+    /** The soft fill under chips, soft buttons and tracks of sliders. */
+    val soft: Color,
+    /** A selected row, the signal path pill, the playing song. */
+    val selected: Color,
+    /** The sidebar's chosen item and its mark. */
+    val navSelected: Color,
+    val navMark: Color,
     /** The waveform's bars still to play. */
     val waveRest: Color,
-    /** The transport's outlined buttons. */
-    val buttonFill: Color,
-    val buttonStroke: Color,
-    /** Kept for the parts still drawn the old way. */
-    val surfaceHigh: Color,
-    val chip: Color,
-    val neu: Color,
-    val neuLight: Color,
-    val neuDark: Color,
-    val panel: Color,
+    /** The play button and tooltips: ink as a fill, and what sits on it. */
+    val inkFill: Color,
+    val onInkFill: Color,
+    /** Shadows, as drawn: a violet black in the light theme, black in the dark one. */
+    val shadow: Color,
+    val shadowScale: Float,
+    /** The title bar, left to right. */
+    val titleBar: List<Color>,
+    /** The profile button's circle. */
+    val profile: Color,
+    /** The page header's wash, top to bottom. */
+    val headerWash: Color,
+    /** Signal quality: lossless, enhanced (and its pill), high, low, clipping. */
+    val lossless: Color,
+    val enhanced: Color,
+    val enhancedSoft: Color,
+    val high: Color,
+    val low: Color,
+    val clip: Color,
+    // Older names, the same colours.
+    val accentSoft: Color = selected,
+    val primary: Color = accentFill,
+    val onPrimary: Color = Color.White,
+    val selectedNav: Color = navSelected,
+    val captionFill: Color = surface,
+    val captionBorder: Color = line,
+    val captionClose: Color = selected,
+    val searchFill: Color = background,
+    val searchBorder: Color = line,
+    val searchText: Color = muted,
+    val buttonFill: Color = surface,
+    val buttonStroke: Color = line,
+    val surfaceHigh: Color = soft,
+    val chip: Color = soft,
+    val featured: Color = selected,
+    val featuredEyebrow: Color = accent,
+    val featuredMuted: Color = muted,
+    val neu: Color = surface,
+    val neuLight: Color = surface,
+    val neuDark: Color = line,
+    val panel: Color = surface,
 )
 
 object Accent {
@@ -86,36 +114,34 @@ object Accent {
 
 val LightColors = HarmonyColors(
     dark = false,
-    background = Color(0xFFF2F2EE),
-    sidebar = Color(0xFFEAEAE5),
-    surface = Color(0xFFFAFAF7),
-    ink = Color(0xFF191A1D),
-    muted = Color(0xFF57575E),
-    line = Color(0xFFD4D4CD),
-    accent = Color(0xFF5956C2),
-    accentSoft = Color(0xFFE4E2F6),
-    featured = Color(0xFFC6C3F2),
-    featuredEyebrow = Color(0xFF312D56),
-    featuredMuted = Color(0xFF37344E),
-    primary = Color(0xFF191A1D),
-    onPrimary = Color(0xFFFAFAF7),
-    selectedNav = Color(0x17524DC4),
-    titleBar = listOf(Color(0xFFEAEAE5), Color(0xFFF5F4F6), Color(0xFFE8E5F4)),
-    captionFill = Color(0xFFF7F5FC),
-    captionBorder = Color(0xFFD8D2E8),
-    captionClose = Color(0xFFE4DFF1),
-    searchFill = Color(0xFFFAFAF7),
-    searchBorder = Color(0xFFD8D2E8),
-    searchText = Color(0xFF57575E),
-    waveRest = Color(0xFFCBCAD6),
-    buttonFill = Color(0xFFFAFAF7),
-    buttonStroke = Color(0xFFD4D4CD),
-    surfaceHigh = Color(0xFFF2F2EE),
-    chip = Color(0xFFE4E2F6),
-    neu = Color(0xFFF2F2EE),
-    neuLight = Color(0xFFFFFFFF),
-    neuDark = Color(0xFFD4D4CD),
-    panel = Color(0xFF191A1D),
+    background = Color(0xFFF6F5F3),
+    sidebar = Color(0xFFEFEEEC),
+    surface = Color(0xFFFFFEFD),
+    ink = Color(0xFF212329),
+    muted = Color(0xFF5C606B),
+    mono = Color(0xFF646773),
+    line = Color(0xFFDCDDE2),
+    accent = Color(0xFF613B97),
+    accentFill = Color(0xFF613B97),
+    accent2 = Color(0xFF5956C2),
+    soft = Color(0xFFEAE8F0),
+    selected = Color(0xFFEFE7F7),
+    navSelected = Color(0x299678BC),
+    navMark = Color(0xFF5E4089),
+    waveRest = Color(0xFFD9D4E4),
+    inkFill = Color(0xFF212329),
+    onInkFill = Color(0xFFFFFFFF),
+    shadow = Color(0xFF211A33),
+    shadowScale = 1f,
+    titleBar = listOf(Color(0xFFEFEEEC), Color(0xFFFFFEFD), Color(0xFFECE5F2)),
+    profile = Color(0xFFD8C9EE),
+    headerWash = Color(0xFFECE6F2),
+    lossless = Color(0xFF7A3FD1),
+    enhanced = Color(0xFF2F6FD1),
+    enhancedSoft = Color(0xFFE3ECFA),
+    high = Color(0xFF2F8F5B),
+    low = Color(0xFFC98A1B),
+    clip = Color(0xFFC8423B),
 )
 
 val DarkColors = HarmonyColors(
@@ -125,31 +151,29 @@ val DarkColors = HarmonyColors(
     surface = Color(0xFF212126),
     ink = Color(0xFFF4F3F7),
     muted = Color(0xFFB4B1BE),
+    mono = Color(0xFF9D9AA8),
     line = Color(0xFF393942),
-    accent = Color(0xFFA19DEA),
-    accentSoft = Color(0xFF302E46),
-    featured = Color(0xFFC1BDF2),
-    featuredEyebrow = Color(0xFF312D56),
-    featuredMuted = Color(0xFF37344E),
-    primary = Color(0xFFF4F3F7),
-    onPrimary = Color(0xFF212126),
-    selectedNav = Color(0x17A8A3F7),
-    titleBar = listOf(Color(0xFF1B1B20), Color(0xFF23232A), Color(0xFF2B283B)),
-    captionFill = Color(0xFF22212B),
-    captionBorder = Color(0xFF4C465B),
-    captionClose = Color(0xFF3B334D),
-    searchFill = Color(0xFF18181C),
-    searchBorder = Color(0xFF4C465B),
-    searchText = Color(0xFFC9C6D4),
+    accent = Color(0xFFC2A6F0),
+    accentFill = Color(0xFF8F68D0),
+    accent2 = Color(0xFFA19DEA),
+    soft = Color(0xFF2A2A30),
+    selected = Color(0xFF33294A),
+    navSelected = Color(0x29B6A1D0),
+    navMark = Color(0xFFB393EA),
     waveRest = Color(0xFF4A4955),
-    buttonFill = Color(0xFF212126),
-    buttonStroke = Color(0xFF393942),
-    surfaceHigh = Color(0xFF2A2A30),
-    chip = Color(0xFF302E46),
-    neu = Color(0xFF212126),
-    neuLight = Color(0xFF2A2A30),
-    neuDark = Color(0xFF101013),
-    panel = Color(0xFF212126),
+    inkFill = Color(0xFFF4F3F7),
+    onInkFill = Color(0xFF18181C),
+    shadow = Color(0xFF000000),
+    shadowScale = 1.8f,
+    titleBar = listOf(Color(0xFF1B1B20), Color(0xFF212126), Color(0xFF2C2737)),
+    profile = Color(0xFF4A3D66),
+    headerWash = Color(0xFF2C2737),
+    lossless = Color(0xFFA274F5),
+    enhanced = Color(0xFF6A9CF0),
+    enhancedSoft = Color(0xFF1F2B40),
+    high = Color(0xFF4CBB80),
+    low = Color(0xFFE0A64A),
+    clip = Color(0xFFEC6A62),
 )
 
 val LocalHarmonyColors = staticCompositionLocalOf { DarkColors }
@@ -168,6 +192,16 @@ val PlexMono = FontFamily(Font("fonts/ibm_plex_mono_medium.ttf", FontWeight.Medi
 
 /** Bitcount Grid Single: the dot-matrix digits (elapsed time, pairing code). */
 val Bitcount = FontFamily(Font("fonts/bitcount_grid_single_semibold.ttf", FontWeight.SemiBold))
+
+/** Instrument Sans: the Rich design's headings ("Good evening", "Recently played"). */
+val InstrumentSans = FontFamily(
+    Font("fonts/instrument_sans_medium.ttf", FontWeight.Medium),
+    Font("fonts/instrument_sans_semibold.ttf", FontWeight.SemiBold),
+    Font("fonts/instrument_sans_semibold.ttf", FontWeight.Bold),
+)
+
+/** Instrument Serif: album and song titles on their own pages. */
+val InstrumentSerif = FontFamily(Font("fonts/instrument_serif_regular.ttf", FontWeight.Normal))
 
 /** Figtree: kept for anything that asks for it by name. */
 val Figtree = FontFamily(
