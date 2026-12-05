@@ -61,7 +61,8 @@ compose.desktop {
             copyright = "Harmony"
             // ffmpeg.exe and ffprobe.exe are put in resources/windows by CI.
             appResourcesRootDir.set(project.layout.projectDirectory.dir("resources"))
-            modules("java.desktop", "java.logging", "java.naming", "jdk.unsupported", "jdk.crypto.ec")
+            // java.net.http: Online lookups (Wikipedia, MusicBrainz, LRCLIB, Cover Art Archive).
+            modules("java.desktop", "java.logging", "java.naming", "java.net.http", "jdk.unsupported", "jdk.crypto.ec")
             windows {
                 menuGroup = "Harmony"
                 shortcut = true
