@@ -54,12 +54,14 @@ fun main() {
         Window(
             onCloseRequest = { app.close(); exitApplication() },
             title = "Harmony",
-            icon = androidx.compose.ui.res.painterResource("harmony-icon.png"),
             state = state,
             visible = visible,
             undecorated = true,
         ) {
             window.minimumSize = java.awt.Dimension(1100, 700)
+            // Every size drawn on its own (desktop/tools/icons.py): Windows picks the one
+            // for the title bar, the taskbar and Alt+Tab at the display's scale.
+            remember { window.iconImages = harmonyIcons() }
             var hwnd by remember { mutableStateOf(0L) }
             if (native) LaunchedEffect(Unit) {
                 if (!window.isDisplayable) window.addNotify()
@@ -94,6 +96,10 @@ fun main() {
             }
         }
     }
+}
+
+private fun harmonyIcons(): List<java.awt.Image> = listOf(16, 20, 24, 32, 40, 48, 64, 96, 128, 256).mapNotNull { size ->
+    runCatching { NativeWindow::class.java.getResourceAsStream("/icons/harmony-$size.png")?.use { javax.imageio.ImageIO.read(it) } }.getOrNull()
 }
 
 private fun Float.roundUp(): Int = kotlin.math.ceil(this).toInt()

@@ -13,7 +13,7 @@ import java.util.logging.Logger
  * the window does all of that itself, as before.
  */
 object NativeWindow {
-    private val log = Logger.getLogger("NativeWindow")
+    private val log = Logger.getLogger("com.harmony.NativeWindow")
 
     const val MINIMIZE = 0
     const val MAXIMIZE = 1
@@ -49,8 +49,17 @@ object NativeWindow {
     @JvmStatic external fun command(hwnd: Long, cmd: Int): Int
 
     /** Frames the window [hwnd] is in; false when it can't (then the app does it all itself). */
-    fun tryInstall(hwnd: Long): Boolean = available && hwnd != 0L && runCatching { install(hwnd) != 0 }.getOrElse {
-        log.warning("Native window frame failed: $it")
-        false
+    fun tryInstall(hwnd: Long): Boolean {
+        if (!available) return false
+        if (hwnd == 0L) {
+            log.warning("No native window frame: no window handle")
+            return false
+        }
+        val ok = runCatching { install(hwnd) != 0 }.getOrElse {
+            log.warning("Native window frame failed: $it")
+            false
+        }
+        if (ok) log.info("Native window frame on") else log.warning("Native window frame could not be installed")
+        return ok
     }
 }

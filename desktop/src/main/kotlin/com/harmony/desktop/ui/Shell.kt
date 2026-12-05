@@ -6,7 +6,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,7 +47,6 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -103,10 +101,8 @@ fun TitleBar(onSearch: () -> Unit) {
     ) {
         // Under everything else: the part that moves the window.
         Box(Modifier.matchParentSize().then(chrome?.dragArea ?: Modifier))
-        Image(
-            painterResource("harmony-icon.png"), contentDescription = null,
-            modifier = Modifier.padding(start = 24.dp, top = 14.dp).size(24.dp).clip(RoundedCornerShape(6.dp)),
-        )
+        // Drawn, not a scaled-down picture: sharp at any size and display scale.
+        HarmonyMark(Modifier.padding(start = 23.dp, top = 13.dp).size(26.dp))
         Text("Harmony", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = c.ink, modifier = Modifier.padding(start = 58.dp, top = 15.dp))
         SearchPill(
             onSearch,
