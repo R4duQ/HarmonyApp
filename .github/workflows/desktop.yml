@@ -74,6 +74,65 @@ jobs:
       - name: Build installers
         run: ./gradlew -p desktop createDistributable packageMsi packageExe "-PdesktopVersion=1.0.${{ github.run_number }}" --no-daemon --stacktrace
 
+      - name: Open Harmony and check its window
+        # The real app, as built: its window must have the native frame (rounded
+        # corners, Windows' animations, Snap). A picture of it is kept with the build.
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $exe = Get-ChildItem desktop\build\compose\binaries\main\app -Recurse -Filter Harmony.exe | Select-Object -First 1
+          $log = "$env:LOCALAPPDATA\Harmony\logs\harmony-0.log"
+          Remove-Item "$env:LOCALAPPDATA\Harmony\logs" -Recurse -Force -ErrorAction SilentlyContinue
+          $p = Start-Process $exe.FullName -PassThru
+          $deadline = (Get-Date).AddSeconds(90)
+          while ((Get-Date) -lt $deadline -and -not ((Test-Path $log) -and (Select-String -Path $log -Pattern 'native window frame' -Quiet))) { Start-Sleep -Milliseconds 500 }
+          Start-Sleep -Seconds 5
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Win {
+            [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+            [DllImport("user32.dll")] public static extern IntPtr GetWindowLongPtrW(IntPtr hwnd, int index);
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+            [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+          }
+          "@
+          [Win]::SetProcessDPIAware() | Out-Null
+          $p.Refresh()
+          $hwnd = $p.MainWindowHandle
+          Write-Host "Window: $hwnd"
+          New-Item -ItemType Directory -Force desktop\build\screenshots | Out-Null
+          if ($hwnd -ne [IntPtr]::Zero) {
+            $style = [Win]::GetWindowLongPtrW($hwnd, -16).ToInt64()
+            Write-Host ("Style: 0x{0:X8}" -f $style)
+            $r = New-Object Win+RECT
+            [Win]::GetWindowRect($hwnd, [ref]$r) | Out-Null
+            $x = [Math]::Max(0, $r.Left - 24); $y = [Math]::Max(0, $r.Top - 24)
+            $w = $r.Right - $r.Left + 48; $h = $r.Bottom - $r.Top + 48
+            $bmp = New-Object System.Drawing.Bitmap $w, $h
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($x, $y, 0, 0, $bmp.Size)
+            $bmp.Save("desktop\build\screenshots\app-window.png")
+            $corner = $bmp.Clone((New-Object System.Drawing.Rectangle ($r.Left - $x), ($r.Top - $y), 40, 40), $bmp.PixelFormat)
+            $corner.Save("desktop\build\screenshots\app-window-corner.png")
+          }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          Get-Content $log -ErrorAction SilentlyContinue
+          if (-not (Select-String -Path $log -Pattern 'Native window frame on' -Quiet)) { throw 'The window did not get its native frame' }
+          if ($hwnd -ne [IntPtr]::Zero) {
+            if (($style -band 0x00040000) -eq 0 -or ($style -band 0x80000000) -ne 0) { throw 'The window does not have the frame styles' }
+          }
+          Write-Host 'Native window frame: OK'
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Harmony-Windows-window-${{ github.run_number }}
+          path: desktop/build/screenshots/app-window*.png
+          if-no-files-found: warn
+          retention-days: 30
+
       - name: Build the Microsoft Store package (MSIX)
         # The same app, packaged for the Store. The Store signs it on publishing,
         # so it installs without SmartScreen warnings; this file isn't signed and

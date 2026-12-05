@@ -1,5 +1,7 @@
+use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::hit::{hit, Hit, Rect};
@@ -10,13 +12,15 @@ use windows_sys::Win32::Graphics::Dwm::{
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW, GetClientRect, GetWindowLongPtrW,
-    GetWindowThreadProcessId, IsWindow, IsZoomed, PostMessageW, SetWindowLongPtrW, SetWindowPos, GA_ROOT, GWL_STYLE,
+    CallNextHookEx, EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW, GetClientRect, GetWindowLongPtrW,
+    GetWindowThreadProcessId, IsWindow, IsZoomed, PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW,
+    SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx, CWPSTRUCT, GA_ROOT, GWL_STYLE,
+    SMTO_ABORTIFHUNG, SMTO_NORMAL, WH_CALLWNDPROC,
     HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
     HTTRANSPARENT, MINMAXINFO, NCCALCSIZE_PARAMS, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXPADDEDBORDER,
     SM_CXSIZEFRAME, SM_CYSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
@@ -61,6 +65,84 @@ fn ht(h: Hit) -> u32 {
         Hit::TopRight => HTTOPRIGHT,
         Hit::BottomLeft => HTBOTTOMLEFT,
         Hit::BottomRight => HTBOTTOMRIGHT,
+    }
+}
+
+// Windows lets a window be subclassed only from the thread that made it, and
+// AWT makes its windows on its own toolkit thread, not on the thread that
+// calls us (Compose's, AWT's event thread). So the work is handed to the
+// window's thread: a hook on that thread runs it when a message we send
+// reaches the window.
+
+const JOB_PENDING: u8 = 0;
+const JOB_RUNNING: u8 = 1;
+const JOB_DONE: u8 = 2;
+const JOB_CANCELLED: u8 = 3;
+
+struct Job<'a> {
+    state: AtomicU8,
+    work: UnsafeCell<Option<Box<dyn FnOnce() + 'a>>>,
+}
+
+fn run_message() -> u32 {
+    static MSG: OnceLock<u32> = OnceLock::new();
+    *MSG.get_or_init(|| {
+        let name: Vec<u16> = "HarmonyWindow.Run".encode_utf16().chain(Some(0)).collect();
+        unsafe { RegisterWindowMessageW(name.as_ptr()) }
+    })
+}
+
+unsafe extern "system" fn run_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let cwp = &*(lparam as *const CWPSTRUCT);
+        if cwp.message == run_message() && cwp.wParam == FRAME_ID && cwp.lParam != 0 {
+            let job = &*(cwp.lParam as *const Job);
+            if job.state.compare_exchange(JOB_PENDING, JOB_RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                if let Some(work) = (*job.work.get()).take() {
+                    work();
+                }
+                job.state.store(JOB_DONE, Ordering::Release);
+            }
+        }
+    }
+    CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
+}
+
+/// Runs [f] on the thread that made [hwnd] (right here when that's this
+/// thread). None if that thread doesn't answer within a few seconds.
+unsafe fn on_window_thread<R>(hwnd: HWND, f: impl FnOnce() -> R) -> Option<R> {
+    let thread = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+    if thread == 0 {
+        return None;
+    }
+    if thread == GetCurrentThreadId() {
+        return Some(f());
+    }
+    let mut out: Option<R> = None;
+    let slot = &mut out as *mut Option<R>;
+    let job = Box::into_raw(Box::new(Job {
+        state: AtomicU8::new(JOB_PENDING),
+        work: UnsafeCell::new(Some(Box::new(move || *slot = Some(f())))),
+    }));
+    let hook = SetWindowsHookExW(WH_CALLWNDPROC, Some(run_hook), std::ptr::null_mut(), thread);
+    if hook.is_null() {
+        drop(Box::from_raw(job));
+        return None;
+    }
+    let mut result = 0usize;
+    SendMessageTimeoutW(hwnd, run_message(), FRAME_ID, job as LPARAM, SMTO_NORMAL | SMTO_ABORTIFHUNG, 3_000, &mut result);
+    UnhookWindowsHookEx(hook);
+    match (*job).state.compare_exchange(JOB_PENDING, JOB_CANCELLED, Ordering::AcqRel, Ordering::Acquire) {
+        // It never ran, and now never will: the job is left behind (a few
+        // bytes) in case the hook is reading it this very moment.
+        Ok(_) => None,
+        Err(_) => {
+            while (*job).state.load(Ordering::Acquire) != JOB_DONE {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            drop(Box::from_raw(job));
+            out
+        }
     }
 }
 
@@ -233,6 +315,11 @@ pub unsafe fn install(hwnd: HWND) -> bool {
         return false;
     }
     let hwnd = root(hwnd);
+    on_window_thread(hwnd, || install_here(hwnd)).unwrap_or(false)
+}
+
+/// [install], on the window's own thread.
+unsafe fn install_here(hwnd: HWND) -> bool {
     frames().lock().unwrap_or_else(|e| e.into_inner()).entry(hwnd as isize).or_default();
     if SetWindowSubclass(hwnd, Some(frame_proc), FRAME_ID, 0) == 0 {
         frames().lock().unwrap_or_else(|e| e.into_inner()).remove(&(hwnd as isize));
@@ -274,7 +361,7 @@ pub unsafe fn install(hwnd: HWND) -> bool {
 pub unsafe fn set_caption(hwnd: HWND, height: i32) {
     let hwnd = root(hwnd);
     with_frame(hwnd, |f| f.caption = height.max(0));
-    cover_children(hwnd);
+    on_window_thread(hwnd, || cover_children(hwnd));
 }
 
 /// A part of the title bar that is the app's own (a button, the search

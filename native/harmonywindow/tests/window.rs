@@ -7,8 +7,8 @@ use harmonywindow::{install, set_caption, set_hole};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, GetWindowRect, RegisterClassW,
-    SendMessageW, ShowWindow, GWL_STYLE, HTCAPTION, HTCLIENT, HTLEFT, HTTOPRIGHT, HTTRANSPARENT, SW_MAXIMIZE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, GetWindowLongPtrW,
+    GetWindowRect, PostThreadMessageW, RegisterClassW, SendMessageW, ShowWindow, TranslateMessage, MSG, WM_QUIT, GWL_STYLE, HTCAPTION, HTCLIENT, HTLEFT, HTTOPRIGHT, HTTRANSPARENT, SW_MAXIMIZE,
     SW_SHOWNOACTIVATE, WM_NCHITTEST, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
     WS_THICKFRAME, WS_VISIBLE,
 };
@@ -138,4 +138,36 @@ fn the_drawing_surface_lets_the_title_bar_through() {
         assert_eq!(at(frame, 300, 25), HTCAPTION);
         DestroyWindow(frame);
     }
+}
+
+#[test]
+fn a_window_made_on_another_thread_is_framed_too() {
+    // AWT makes its windows on its own toolkit thread; Compose asks for the
+    // frame from another one (AWT's event thread).
+    let (tx, rx) = std::sync::mpsc::channel();
+    let toolkit = std::thread::spawn(move || unsafe {
+        let hwnd = popup();
+        tx.send((hwnd as isize, windows_sys::Win32::System::Threading::GetCurrentThreadId())).unwrap();
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        DestroyWindow(hwnd);
+    });
+    let (hwnd, thread) = rx.recv().unwrap();
+    let hwnd = hwnd as HWND;
+    unsafe {
+        assert!(install(hwnd), "framed from another thread");
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        assert_eq!(style & WS_POPUP, 0);
+        assert_eq!(style & WS_THICKFRAME, WS_THICKFRAME);
+        set_caption(hwnd, 52);
+        set_hole(hwnd, 0, Rect { left: 474, top: 9, right: 806, bottom: 43 });
+        assert_eq!(at(hwnd, 300, 25), HTCAPTION, "the window's own procedure answers now");
+        assert_eq!(at(hwnd, 600, 25), HTCLIENT);
+        assert_eq!(at(hwnd, 1, 400), HTLEFT);
+        PostThreadMessageW(thread, WM_QUIT, 0, 0);
+    }
+    toolkit.join().unwrap();
 }
