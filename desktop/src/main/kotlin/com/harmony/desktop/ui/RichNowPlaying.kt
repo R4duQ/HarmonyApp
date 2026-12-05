@@ -310,7 +310,7 @@ private fun ArtistPane(app: DesktopApp, loader: ImageLoader, np: NowPlaying, tra
             Column(Modifier.padding(start = 20.dp).weight(1f)) {
                 MonoText(listOfNotNull("ARTIST", info?.area?.uppercase()).joinToString(" · "), size = 10.sp, color = c.accent)
                 Heading(name, 34.sp, Modifier.padding(top = 2.dp))
-                Body(listOfNotNull(info?.born?.let { "Born $it" }, info?.activeSince?.let { "Active since $it" }).joinToString(" · ").ifBlank { "${index.albumsBy(name).size} albums in your library" }, size = 13.sp)
+                Body(listOfNotNull(info?.born?.let { "Born $it" }, info?.activeSince?.let { "Active since $it" }).joinToString(" · ").ifBlank { count(index.albumsBy(name).size, "album") + " in your library" }, size = 13.sp)
             }
             RButton("Go to artist", { nav.artist(name) }, icon = RichIcons.User)
         }

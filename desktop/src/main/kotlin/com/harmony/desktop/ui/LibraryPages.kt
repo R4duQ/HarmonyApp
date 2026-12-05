@@ -81,7 +81,7 @@ fun chooseFolder(): File? = runCatching {
     if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
 }.getOrNull()
 
-internal fun count(n: Int, one: String, many: String = one + "s") = "$n ${if (n == 1) one else many}"
+internal fun count(n: Int, one: String, many: String = one + "s") = "${grouped(n)} ${if (n == 1) one else many}"
 
 internal fun albumKey(t: LocalTrack) = t.album + "|" + (t.albumArtist ?: t.artist)
 

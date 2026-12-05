@@ -55,7 +55,9 @@ internal fun addedAgo(at: Long, now: Long = System.currentTimeMillis()): String 
         days < 14 -> "1 week ago"
         days < 31 -> "${days / 7} weeks ago"
         days < 62 -> "last month"
-        else -> "${days / 30} months ago"
+        days < 365 -> "${days / 30} months ago"
+        days < 730 -> "a year ago"
+        else -> "${days / 365} years ago"
     }
 }
 

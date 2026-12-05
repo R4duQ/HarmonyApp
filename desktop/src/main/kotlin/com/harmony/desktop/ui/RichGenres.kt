@@ -193,9 +193,9 @@ fun GenreFamilyPage(app: DesktopApp, loader: ImageLoader, family: GenreFamily) {
                 Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to col, 0.3f to col.copy(alpha = 0.55f), 1f to col.copy(alpha = 0.1f))))
             }
             Column(Modifier.align(Alignment.BottomStart).padding(horizontal = RichGutter).padding(bottom = 32.dp)) {
-                MonoText("GENRE FAMILY · ${genres.size} GENRES", size = 11.sp, color = Color.White.copy(alpha = 0.8f))
+                MonoText("GENRE FAMILY · " + count(genres.size, "GENRE", "GENRES"), size = 11.sp, color = Color.White.copy(alpha = 0.8f))
                 Heading(family.label, 58.sp, Modifier.padding(top = 6.dp), color = Color.White)
-                Body("${grouped(albums.size)} albums · ${grouped(tracks.size)} tracks · ${artists.size} artists in your library", Modifier.padding(top = 6.dp), size = 14.sp, color = Color.White.copy(alpha = 0.85f))
+                Body("${count(albums.size, "album")} · ${count(tracks.size, "track")} · ${count(artists.size, "artist")} in your library", Modifier.padding(top = 6.dp), size = 14.sp, color = Color.White.copy(alpha = 0.85f))
                 Row(Modifier.padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     HeroButton("Play genre", RichIcons.Play, solid = true, col = col, tag = "genre_play") { app.play(tracks.sortedByDescending { index.plays(it.path) }.take(300)) }
                     HeroButton("Start radio", RichIcons.Radio, col = col) {
