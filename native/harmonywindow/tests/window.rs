@@ -8,9 +8,9 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, GetWindowLongPtrW,
-    GetWindowRect, PostThreadMessageW, RegisterClassW, SendMessageW, ShowWindow, TranslateMessage, MSG, WM_QUIT, GWL_STYLE, HTCAPTION, HTCLIENT, HTLEFT, HTTOPRIGHT, HTTRANSPARENT, SW_MAXIMIZE,
-    SW_SHOWNOACTIVATE, WM_NCHITTEST, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
-    WS_THICKFRAME, WS_VISIBLE,
+    GetWindowRect, PostThreadMessageW, RegisterClassW, SendMessageW, ShowWindow, TranslateMessage, GWL_STYLE,
+    HTCAPTION, HTCLIENT, HTLEFT, HTTOPRIGHT, HTTRANSPARENT, MSG, SW_MAXIMIZE, SW_SHOWNOACTIVATE, WM_NCHITTEST, WM_QUIT,
+    WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
 };
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {

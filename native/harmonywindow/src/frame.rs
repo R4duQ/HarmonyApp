@@ -19,13 +19,12 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWi
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW, GetClientRect, GetWindowLongPtrW,
     GetWindowThreadProcessId, IsWindow, IsZoomed, PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW,
-    SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx, CWPSTRUCT, GA_ROOT, GWL_STYLE,
-    SMTO_ABORTIFHUNG, SMTO_NORMAL, WH_CALLWNDPROC,
-    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-    HTTRANSPARENT, MINMAXINFO, NCCALCSIZE_PARAMS, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXPADDEDBORDER,
-    SM_CXSIZEFRAME, SM_CYSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-    SWP_NOZORDER, WM_GETMINMAXINFO, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_SYSCOMMAND,
-    WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx, CWPSTRUCT, GA_ROOT, GWL_STYLE, HTBOTTOM,
+    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT,
+    MINMAXINFO, NCCALCSIZE_PARAMS, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SMTO_ABORTIFHUNG, SMTO_NORMAL,
+    SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, WH_CALLWNDPROC, WM_GETMINMAXINFO, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCHITTEST, WM_SYSCOMMAND, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 /// The subclasses' ids: one for the window, one for the windows inside it.
@@ -130,7 +129,15 @@ unsafe fn on_window_thread<R>(hwnd: HWND, f: impl FnOnce() -> R) -> Option<R> {
         return None;
     }
     let mut result = 0usize;
-    SendMessageTimeoutW(hwnd, run_message(), FRAME_ID, job as LPARAM, SMTO_NORMAL | SMTO_ABORTIFHUNG, 3_000, &mut result);
+    SendMessageTimeoutW(
+        hwnd,
+        run_message(),
+        FRAME_ID,
+        job as LPARAM,
+        SMTO_NORMAL | SMTO_ABORTIFHUNG,
+        3_000,
+        &mut result,
+    );
     UnhookWindowsHookEx(hook);
     match (*job).state.compare_exchange(JOB_PENDING, JOB_CANCELLED, Ordering::AcqRel, Ordering::Acquire) {
         // It never ran, and now never will: the job is left behind (a few
