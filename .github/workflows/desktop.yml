@@ -87,7 +87,7 @@ jobs:
           $deadline = (Get-Date).AddSeconds(90)
           while ((Get-Date) -lt $deadline -and -not ((Test-Path $log) -and (Select-String -Path $log -Pattern 'native window frame' -Quiet))) { Start-Sleep -Milliseconds 500 }
           Start-Sleep -Seconds 5
-          Add-Type -AssemblyName System.Drawing
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
           Add-Type @"
           using System;
           using System.Runtime.InteropServices;
@@ -96,13 +96,19 @@ jobs:
             [DllImport("user32.dll")] public static extern IntPtr GetWindowLongPtrW(IntPtr hwnd, int index);
             [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
             [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
           }
           "@
           [Win]::SetProcessDPIAware() | Out-Null
           $p.Refresh()
-          $hwnd = $p.MainWindowHandle
+          $hwnd = [Win]::FindWindowW("SunAwtFrame", "Harmony")
+          if ($hwnd -eq [IntPtr]::Zero) { $hwnd = $p.MainWindowHandle }
           Write-Host "Window: $hwnd"
           New-Item -ItemType Directory -Force desktop\build\screenshots | Out-Null
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $all = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+          [System.Drawing.Graphics]::FromImage($all).CopyFromScreen(0, 0, 0, 0, $all.Size)
+          $all.Save("desktop\build\screenshots\app-window-screen.png")
           if ($hwnd -ne [IntPtr]::Zero) {
             $style = [Win]::GetWindowLongPtrW($hwnd, -16).ToInt64()
             Write-Host ("Style: 0x{0:X8}" -f $style)
