@@ -200,7 +200,7 @@ private fun SignalPathPanel(app: DesktopApp, t: Float, onClose: () -> Unit, onOp
         )
         Column(Modifier.padding(top = 12.dp).heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
             stages.forEachIndexed { i, s ->
-                Row(Modifier.rise(t, 2 + i).fillMaxWidth().height(if (i == stages.lastIndex) 46.dp else 58.dp)) {
+                Row(Modifier.rise(t, 2 + i).fillMaxWidth().height(if (i == stages.lastIndex) 52.dp else 58.dp)) {
                     Box(Modifier.width(18.dp).fillMaxSize()) {
                         Canvas(Modifier.width(18.dp).fillMaxSize()) {
                             val x = 5.dp.toPx()

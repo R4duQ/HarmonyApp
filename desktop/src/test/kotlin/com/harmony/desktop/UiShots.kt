@@ -178,6 +178,7 @@ class UiShots {
     @Test fun lyricsLight() = nowPlayingLocal("lyrics-light", dark = false, click = "bar_song", then = "np_tab_lyrics")
     @Test fun lyrics() = nowPlayingLocal("lyrics", dark = true, click = "bar_song", then = "np_tab_lyrics")
     @Test fun nowPlayingInfoLight() = nowPlayingLocal("now-playing-info-light", dark = false, click = "bar_song", then = "np_tab_info")
+    @Test fun nowPlayingArtist() = nowPlayingLocal("now-playing-artist", dark = true, click = "bar_song", then = "np_tab_artist")
     @Test fun queueLight() = nowPlayingLocal("queue-light", dark = false, click = "np_queue", extra = 300)
     @Test fun queue() = nowPlayingLocal("queue", dark = true, click = "np_queue", extra = 300)
     @Test fun signalPathLight() = nowPlayingLocal("signal-path-light", dark = false, click = "bar_signal")

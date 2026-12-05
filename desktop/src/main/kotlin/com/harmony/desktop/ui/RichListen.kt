@@ -329,7 +329,7 @@ private fun YourListening(app: DesktopApp, loader: ImageLoader, days: Map<LocalD
                     }
                     Column {
                         MonoText("LONGEST STREAK", size = 9.sp)
-                        Heading("${streak.first} days", 21.sp)
+                        Heading("${streak.first} ${if (streak.first == 1) "day" else "days"}", 21.sp)
                         if (streak.second != null) Body(streak.second!!, size = 11.sp)
                     }
                     Column {

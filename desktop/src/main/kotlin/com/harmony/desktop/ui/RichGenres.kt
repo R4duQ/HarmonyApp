@@ -229,7 +229,7 @@ fun GenreFamilyPage(app: DesktopApp, loader: ImageLoader, family: GenreFamily) {
                         val decades = albums.mapNotNull { it.year }.groupingBy { it / 10 * 10 }.eachCount().toSortedMap().entries.toList().takeLast(6)
                         val max = decades.maxOfOrNull { it.value } ?: 1
                         val peak = decades.maxByOrNull { it.value }?.key
-                        Row(Modifier.padding(top = 14.dp).fillMaxWidth().height(110.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Bottom) {
+                        Row(Modifier.padding(top = 14.dp).fillMaxWidth().height(128.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Bottom) {
                             decades.forEach { (d, n) ->
                                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                                     MonoText(n.toString(), size = 11.sp, color = c.ink)

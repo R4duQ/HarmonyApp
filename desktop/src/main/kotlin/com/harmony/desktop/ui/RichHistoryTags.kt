@@ -92,7 +92,7 @@ fun HistoryPage(app: DesktopApp, loader: ImageLoader) {
                         val label = when (day) { today -> "Today · "; today.minusDays(1) -> "Yesterday · "; else -> "" } + day.format(DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ENGLISH))
                         Row(Modifier.padding(top = 6.dp, bottom = 8.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Heading(label, 17.sp, Modifier.weight(1f))
-                            MonoText("${list.size} PLAYS · ${longDuration(list.sumOf { it.durationMs }).uppercase()}", size = 9.sp)
+                            MonoText("${list.size} ${if (list.size == 1) "PLAY" else "PLAYS"} · ${longDuration(list.sumOf { it.durationMs }).uppercase()}", size = 9.sp)
                         }
                         RCard(Modifier.fillMaxWidth().padding(bottom = 18.dp)) {
                             Column(Modifier.padding(vertical = 4.dp)) {

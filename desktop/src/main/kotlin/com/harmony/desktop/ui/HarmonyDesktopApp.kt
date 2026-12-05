@@ -220,7 +220,7 @@ fun HarmonyDesktopApp(app: DesktopApp, chrome: WindowChrome? = null) {
     }
     HarmonyTheme(dark = settings.darkTheme) {
         val c = LocalHarmonyColors.current
-        CompositionLocalProvider(LocalWindowChrome provides chrome, LocalNav provides nav, LocalIndex provides index, LocalPlayerFx provides fx) {
+        CompositionLocalProvider(LocalWindowChrome provides chrome, LocalNav provides nav, LocalIndex provides index, LocalPlayerFx provides fx, LocalImageLoader provides loader) {
             Box(Modifier.fillMaxSize().background(c.background)) {
                 Column(Modifier.fillMaxSize()) {
                     TitleBar(
