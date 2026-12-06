@@ -8,8 +8,9 @@ set -euo pipefail
 #   vendor-mornye/jniLibs/<abi>/   libmornye_mobile.so
 #
 # It runs Mornye's own build script on the pinned tag, so the library and the
-# bindings come from the same source. Intended for GitHub-hosted Ubuntu runners
-# and local Linux builds.
+# bindings come from the same source, after Harmony's own changes to it
+# (scripts/ci/mornye-patches/<commit>/, applied by apply-mornye-patches.sh).
+# Intended for GitHub-hosted Ubuntu runners and local Linux builds.
 
 MORNYE_TAG="${MORNYE_TAG:-v5.5.0}"
 # The commit the tag must point at. A tag can be moved; a commit cannot. When
@@ -52,6 +53,7 @@ if [[ "$ACTUAL_COMMIT" != "$MORNYE_COMMIT" ]]; then
   echo "       The tag moved (or the pin is stale): review the new source before building it." >&2
   exit 18
 fi
+bash "$(dirname "$0")/apply-mornye-patches.sh" "$SOURCE_DIR" "$MORNYE_COMMIT"
 
 # rust-toolchain.toml selects the pinned toolchain; install it up front so the
 # failure, if any, names the toolchain rather than a crate.
@@ -79,6 +81,9 @@ fi
 
 {
   echo "Mornye $MORNYE_TAG ($(git -C "$SOURCE_DIR" rev-parse HEAD))"
+  for PATCH in "$(dirname "$0")/mornye-patches/$MORNYE_COMMIT"/*.patch; do
+    if [[ -f "$PATCH" ]]; then echo "with $(basename "$PATCH")"; fi
+  done
   echo "NDK $MORNYE_NDK_VERSION; ABIs $MORNYE_ABIS"
   (cd "$SOURCE_DIR/rust_backend" && rustc --version)
 } > "$STAGE_DIR/SOURCE.txt"

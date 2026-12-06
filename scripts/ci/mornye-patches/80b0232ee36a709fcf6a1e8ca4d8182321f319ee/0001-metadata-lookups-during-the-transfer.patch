@@ -1,0 +1,78 @@
+diff --git a/rust_backend/crates/extensions/src/backend/downloads.rs b/rust_backend/crates/extensions/src/backend/downloads.rs
+index fb1ffee..3550d38 100644
+--- a/rust_backend/crates/extensions/src/backend/downloads.rs
++++ b/rust_backend/crates/extensions/src/backend/downloads.rs
+@@ -755,18 +755,40 @@ impl Backend {
+                 .progress
+                 .preparing(&request.item_id, "resolving_stream");
+         }
+-        let response = self.download_with_lease(
+-            &manifest.name,
+-            ProviderDownloadRequest {
+-                track_id: request.provider_track_id.clone(),
+-                quality: request.quality.clone(),
+-                output_path: staging_path,
+-                item_id: request.item_id.clone(),
+-                prepared_context: Some(prepared),
+-            },
+-            60_000,
+-            Some(lease.clone()),
+-        );
++        // The metadata lookups (Deezer, MusicBrainz) need the request, not the
++        // audio: they run while the provider transfers it, not after it.
++        let (response, looked_up) = std::thread::scope(|scope| {
++            let lookups = (!manifest.skip_metadata_enrichment)
++                .then(|| {
++                    std::thread::Builder::new()
++                        .name("download-metadata".into())
++                        .spawn_scoped(scope, || {
++                            let mut enriched = request.clone();
++                            self.enrich_download_extended(&mut enriched, &check)
++                                .map(|()| enriched)
++                        })
++                        .ok()
++                })
++                .flatten();
++            let response = self.download_with_lease(
++                &manifest.name,
++                ProviderDownloadRequest {
++                    track_id: request.provider_track_id.clone(),
++                    quality: request.quality.clone(),
++                    output_path: staging_path,
++                    item_id: request.item_id.clone(),
++                    prepared_context: Some(prepared),
++                },
++                60_000,
++                Some(lease.clone()),
++            );
++            let looked_up = lookups.map(|lookups| {
++                lookups
++                    .join()
++                    .unwrap_or_else(|_| Err("metadata lookup panicked".into()))
++            });
++            (response, looked_up)
++        });
+         check()?;
+         let mut result: Value = match response {
+             Ok(raw) => serde_json::from_str(&raw).map_err(|error| error.to_string())?,
+@@ -852,10 +874,16 @@ impl Backend {
+             )));
+         }
+         result["file_path"] = returned.clone().into();
+-        let mut enriched = request.clone();
+-        if !manifest.skip_metadata_enrichment {
+-            self.enrich_download_extended(&mut enriched, &check)?;
+-        }
++        let enriched = match looked_up {
++            Some(enriched) => enriched?,
++            None => {
++                let mut enriched = request.clone();
++                if !manifest.skip_metadata_enrichment {
++                    self.enrich_download_extended(&mut enriched, &check)?;
++                }
++                enriched
++            }
++        };
+         let request = &enriched;
+         let container = probe_result(
+             &files,

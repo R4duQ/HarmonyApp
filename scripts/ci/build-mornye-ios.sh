@@ -20,6 +20,8 @@ fi
 git -C "$SOURCE" fetch --depth 1 origin "$MORNYE_COMMIT"
 git -C "$SOURCE" checkout --detach --force FETCH_HEAD
 [[ "$(git -C "$SOURCE" rev-parse HEAD)" == "$MORNYE_COMMIT" ]]
+# Harmony's changes to this commit, if it has any (scripts/ci/mornye-patches/).
+bash "$ROOT/scripts/ci/apply-mornye-patches.sh" "$SOURCE" "$MORNYE_COMMIT"
 (
   cd "$SOURCE/rust_backend"
   rustup toolchain install 1.99.0 --profile minimal

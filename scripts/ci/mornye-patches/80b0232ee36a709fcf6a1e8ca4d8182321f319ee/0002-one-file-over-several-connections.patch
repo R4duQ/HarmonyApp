@@ -1,0 +1,902 @@
+diff --git a/rust_backend/crates/extensions/src/download.rs b/rust_backend/crates/extensions/src/download.rs
+index fbacc86..926109d 100644
+--- a/rust_backend/crates/extensions/src/download.rs
++++ b/rust_backend/crates/extensions/src/download.rs
+@@ -4,6 +4,7 @@ mod chunked;
+ pub(crate) mod progress;
+ mod segment_store;
+ pub(crate) mod segments;
++mod split;
+ mod store;
+ 
+ use crate::files::{ExtensionFiles, FilePath};
+@@ -132,13 +133,14 @@ pub(crate) fn download(
+     network: &NetworkSession,
+     url: &str,
+     mut options: DownloadOptions,
+-    check: &dyn Fn() -> Result<(), String>,
++    check: &(dyn Fn() -> Result<(), String> + Sync),
+     wait: &dyn Fn(Duration) -> Result<(), String>,
+     progress: &mut dyn FnMut(u64, i64),
+ ) -> Result<serde_json::Value, Failure> {
+     let _guard = files
+         .lock(path, check)
+         .map_err(|error| Failure::new("cancelled", error, 0))?;
++    let _transferring = split::Transferring::enter();
+     if let Some(chunk_size) = options.chunk_size {
+         return chunked::download(
+             path, network, url, options, chunk_size, check, wait, progress,
+@@ -191,6 +193,8 @@ pub(crate) fn download(
+     }
+     let mut retry_delay = Duration::from_millis(options.policy.initial_retry_delay_ms as u64);
+     let mut notified = 0_u64;
++    // A file that failed to come in parts comes over one connection after.
++    let mut split = true;
+     for attempt in 1..=options.policy.max_attempts {
+         check().map_err(|error| Failure::new("cancelled", error, attempt))?;
+         let mut range_from = if options.resume && !output.state.validator.is_empty() {
+@@ -202,6 +206,9 @@ pub(crate) fn download(
+         if range_from > 0 {
+             set_header(&mut headers, "Range", format!("bytes={range_from}-"));
+             set_header(&mut headers, "If-Range", output.state.validator.clone());
++        } else if split && !caller_range && split::wanted(&options) {
++            // The whole file, as a range: a server that can send parts of it says so.
++            set_header(&mut headers, "Range", "bytes=0-".into());
+         }
+         let request = HttpRequest {
+             url: url.to_owned(),
+@@ -306,39 +313,60 @@ pub(crate) fn download(
+         if output.state.total > 0 {
+             reporter.report(output.state.bytes as i64, output.state.total);
+         }
+-        let mut buffer = [0; 64 << 10];
+-        let mut received_bytes = false;
+-        let body_result = loop {
+-            let budget = options
+-                .budget
+-                .as_ref()
+-                .map(|budget| budget.enter(!received_bytes || !matches!(status, 200 | 206)));
+-            let read = stream.read(&mut buffer, check);
+-            drop(budget);
+-            match read {
+-                Ok(0) => break Ok(()),
+-                Ok(count) => {
+-                    received_bytes = true;
+-                    if let Err(error) = output.file.write_all(&buffer[..count]) {
+-                        return Err(Failure::new(
+-                            "storage_error",
+-                            format!("failed to write staged file: {error}"),
+-                            attempt,
+-                        ));
+-                    }
+-                    output.state.bytes += count as u64;
+-                    reporter.report(output.state.bytes as i64, output.state.total);
+-                    if output.state.total > 0
+-                        && (output.state.bytes.saturating_sub(notified) >= 128 << 10
+-                            || output.state.bytes >= output.state.total as u64)
+-                    {
+-                        notified = output.state.bytes;
+-                        let _charge = options.budget.as_ref().map(|budget| budget.enter(true));
+-                        progress(output.state.bytes, output.state.total);
++        let parts = if split && range_from == 0 && !caller_range {
++            split::parts(&options, response, output.state.total)
++        } else {
++            1
++        };
++        let body_result = if parts > 1 {
++            let result = split::transfer(
++                &mut stream,
++                &mut output,
++                network,
++                url,
++                &options,
++                parts,
++                &reporter,
++                check,
++                progress,
++            );
++            split = result.is_ok();
++            result
++        } else {
++            let mut buffer = [0; 64 << 10];
++            let mut received_bytes = false;
++            loop {
++                let budget = options
++                    .budget
++                    .as_ref()
++                    .map(|budget| budget.enter(!received_bytes || !matches!(status, 200 | 206)));
++                let read = stream.read(&mut buffer, check);
++                drop(budget);
++                match read {
++                    Ok(0) => break Ok(()),
++                    Ok(count) => {
++                        received_bytes = true;
++                        if let Err(error) = output.file.write_all(&buffer[..count]) {
++                            return Err(Failure::new(
++                                "storage_error",
++                                format!("failed to write staged file: {error}"),
++                                attempt,
++                            ));
++                        }
++                        output.state.bytes += count as u64;
++                        reporter.report(output.state.bytes as i64, output.state.total);
++                        if output.state.total > 0
++                            && (output.state.bytes.saturating_sub(notified) >= 128 << 10
++                                || output.state.bytes >= output.state.total as u64)
++                        {
++                            notified = output.state.bytes;
++                            let _charge = options.budget.as_ref().map(|budget| budget.enter(true));
++                            progress(output.state.bytes, output.state.total);
++                        }
++                        output.checkpoint(false);
+                     }
+-                    output.checkpoint(false);
++                    Err(error) => break Err(error),
+                 }
+-                Err(error) => break Err(error),
+             }
+         };
+         drop(stream);
+diff --git a/rust_backend/crates/extensions/src/download/split.rs b/rust_backend/crates/extensions/src/download/split.rs
+new file mode 100644
+index 0000000..54eb7d4
+--- /dev/null
++++ b/rust_backend/crates/extensions/src/download/split.rs
+@@ -0,0 +1,422 @@
++//! One progressive file over several connections.
++//!
++//! Some CDNs pace each connection, so one connection leaves most of the link
++//! unused. When the server answers the first request with the whole file as a
++//! byte range, the first connection keeps reading the start of the file while
++//! up to two more fetch the rest by Range, each written in place into the same
++//! staged file. Whatever goes wrong leaves the longest complete start of the
++//! file, from which the ordinary transfer resumes.
++//!
++//! Connections are shared by the files transferring at once: one file alone
++//! uses three, two use two each, three or more use one each, as before.
++
++use super::store::DownloadFile;
++use super::{DownloadOptions, header, next_delay, retryable, set_header};
++use mornye_core::progress::ItemTransferProgressReporter;
++use mornye_network::{HttpRequest, HttpResponse, HttpStream, NetworkSession};
++use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
++use std::thread;
++use std::time::{Duration, Instant};
++
++/// A smaller file comes over one connection: another one would not pay off.
++const SMALLEST_FILE: i64 = 8 << 20;
++/// No part is smaller than this.
++const SMALLEST_PART: u64 = 4 << 20;
++const MOST_PARTS: usize = 3;
++/// The connections every file transferring at once shares.
++const CONNECTIONS: usize = 4;
++
++static TRANSFERRING: AtomicUsize = AtomicUsize::new(0);
++
++/// Counts a file as transferring while it is held.
++pub(super) struct Transferring;
++
++impl Transferring {
++    pub(super) fn enter() -> Self {
++        TRANSFERRING.fetch_add(1, Ordering::AcqRel);
++        Self
++    }
++}
++
++impl Drop for Transferring {
++    fn drop(&mut self) {
++        TRANSFERRING.fetch_sub(1, Ordering::AcqRel);
++    }
++}
++
++/// The connections a file may use now.
++fn share(options: &DownloadOptions) -> usize {
++    let transferring = TRANSFERRING.load(Ordering::Acquire).max(1);
++    (CONNECTIONS / transferring)
++        .min(MOST_PARTS)
++        .min(options.policy.max_parallel_segments.max(1) as usize)
++        .max(1)
++}
++
++/// Whether the first request asks for the file as a range, so the answer
++/// says whether the server can send parts of it.
++pub(super) fn wanted(options: &DownloadOptions) -> bool {
++    share(options) > 1
++}
++
++/// How many parts a file can come in, from the answer to its first request;
++/// 1 keeps the ordinary transfer.
++pub(super) fn parts(options: &DownloadOptions, response: &HttpResponse, total: i64) -> usize {
++    if response.status != 206 || total < SMALLEST_FILE {
++        return 1;
++    }
++    // Only the whole file, from its first byte to its last, can be split.
++    if header(response, "Content-Range").trim() != format!("bytes 0-{}/{total}", total - 1) {
++        return 1;
++    }
++    share(options)
++        .min((total as u64 / SMALLEST_PART) as usize)
++        .max(1)
++}
++
++/// Reads [output]'s whole file: its first part from [stream], the others
++/// over connections of their own. On success the staged file holds all of
++/// it; otherwise it holds the longest complete start of it, and the error says
++/// why the rest did not come.
++#[allow(clippy::too_many_arguments)]
++pub(super) fn transfer(
++    stream: &mut HttpStream,
++    output: &mut DownloadFile,
++    network: &NetworkSession,
++    url: &str,
++    options: &DownloadOptions,
++    parts: usize,
++    reporter: &ItemTransferProgressReporter,
++    check: &(dyn Fn() -> Result<(), String> + Sync),
++    progress: &mut dyn FnMut(u64, i64),
++) -> Result<(), String> {
++    let total = output.state.total as u64;
++    let bounds: Vec<u64> = (0..=parts as u64)
++        .map(|part| total * part / parts as u64)
++        .collect();
++    let mut files = Vec::with_capacity(parts);
++    for _ in 0..parts {
++        let file = output
++            .file
++            .try_clone()
++            .map_err(|error| format!("failed to open staged file: {error}"))?;
++        files.push(file.into_std());
++    }
++    let validator = output.state.validator.clone();
++    // The first part that failed; the parts after it are of no use any more.
++    let cut = AtomicUsize::new(parts);
++    let received = AtomicU64::new(0);
++    let written: Vec<AtomicU64> = (0..parts).map(|_| AtomicU64::new(0)).collect();
++    let first = thread::scope(|scope| {
++        let mut helpers = Vec::with_capacity(parts - 1);
++        for part in 1..parts {
++            let (file, bounds, written, cut, received) =
++                (&files[part], &bounds, &written, &cut, &received);
++            let validator = validator.as_str();
++            let spawned = thread::Builder::new()
++                .name("extension-range".into())
++                .stack_size(2 << 20)
++                .spawn_scoped(scope, move || {
++                    let check_part = || {
++                        check()?;
++                        if cut.load(Ordering::Acquire) < part {
++                            return Err("an earlier part failed".into());
++                        }
++                        Ok(())
++                    };
++                    let range = Range {
++                        file,
++                        start: bounds[part],
++                        end: bounds[part + 1],
++                        written: &written[part],
++                    };
++                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++                        fetch(
++                            network,
++                            url,
++                            options,
++                            validator,
++                            &range,
++                            received,
++                            reporter,
++                            total,
++                            &check_part,
++                        )
++                    }))
++                    .unwrap_or_else(|_| Err("range transfer panicked".into()));
++                    if result.is_err() {
++                        cut.fetch_min(part, Ordering::AcqRel);
++                    }
++                    result
++                });
++            match spawned {
++                Ok(helper) => helpers.push(helper),
++                Err(_) => {
++                    // The parts from this one on come later, over the ordinary transfer.
++                    cut.fetch_min(part, Ordering::AcqRel);
++                    break;
++                }
++            }
++        }
++        let first = read_first(
++            stream,
++            output,
++            &files[0],
++            &bounds,
++            &cut,
++            &helpers,
++            &received,
++            &written[0],
++            reporter,
++            check,
++            progress,
++        );
++        // Whatever ends the first connection ends the others.
++        cut.store(0, Ordering::Release);
++        while !helpers.iter().all(|helper| helper.is_finished()) {
++            thread::sleep(Duration::from_millis(5));
++        }
++        let failures: Vec<String> = helpers
++            .into_iter()
++            .filter_map(|helper| {
++                helper
++                    .join()
++                    .unwrap_or_else(|_| Err("range transfer panicked".into()))
++                    .err()
++            })
++            .collect();
++        first.and_then(|()| failures.into_iter().next().map_or(Ok(()), Err))
++    });
++    // The longest complete start of the file.
++    let mut kept = written[0].load(Ordering::Acquire);
++    for part in 1..parts {
++        if kept != bounds[part] {
++            break;
++        }
++        kept += written[part].load(Ordering::Acquire);
++    }
++    output
++        .rewind(kept)
++        .map_err(|error| format!("failed to keep the received start of the file: {error}"))?;
++    if kept == total {
++        reporter.report(total as i64, total as i64);
++        progress(total, total as i64);
++        return Ok(());
++    }
++    first.and(Err("unexpected EOF".into()))
++}
++
++struct Range<'a> {
++    file: &'a std::fs::File,
++    start: u64,
++    end: u64,
++    written: &'a AtomicU64,
++}
++
++/// Reads the start of the file over the first connection, then waits for
++/// the other parts. When one of them fails, this connection, which was asked
++/// for the whole file, reads the rest itself, as the ordinary transfer would
++/// have: a server that refuses the extra connections costs nothing.
++#[allow(clippy::too_many_arguments)]
++fn read_first(
++    stream: &mut HttpStream,
++    output: &mut DownloadFile,
++    file: &std::fs::File,
++    bounds: &[u64],
++    cut: &AtomicUsize,
++    helpers: &[thread::ScopedJoinHandle<'_, Result<(), String>>],
++    received: &AtomicU64,
++    written: &AtomicU64,
++    reporter: &ItemTransferProgressReporter,
++    check: &(dyn Fn() -> Result<(), String> + Sync),
++    progress: &mut dyn FnMut(u64, i64),
++) -> Result<(), String> {
++    let parts = bounds.len() - 1;
++    let total = bounds[parts];
++    let mut buffer = [0; 64 << 10];
++    let mut notified = 0;
++    loop {
++        let alone = cut.load(Ordering::Acquire) < parts;
++        if alone {
++            cut.store(0, Ordering::Release);
++        }
++        let end = if alone { total } else { bounds[1] };
++        if output.state.bytes >= end {
++            // A part that failed sets `cut` before its thread finishes.
++            if alone
++                || (helpers.iter().all(|helper| helper.is_finished())
++                    && cut.load(Ordering::Acquire) == parts)
++            {
++                return Ok(());
++            }
++            check()?;
++            let bytes = received.load(Ordering::Acquire);
++            if bytes.saturating_sub(notified) >= 128 << 10 {
++                notified = bytes;
++                progress(bytes, total as i64);
++            }
++            thread::sleep(Duration::from_millis(20));
++            continue;
++        }
++        let wanted = ((end - output.state.bytes) as usize).min(buffer.len());
++        let count = stream.read(&mut buffer[..wanted], check)?;
++        if count == 0 {
++            return Err("unexpected EOF".into());
++        }
++        write_at(file, &buffer[..count], output.state.bytes)
++            .map_err(|error| format!("failed to write staged file: {error}"))?;
++        output.state.bytes += count as u64;
++        written.store(output.state.bytes, Ordering::Release);
++        // Bytes another part already brought count once.
++        let bytes = if output.state.bytes > bounds[1] {
++            received.load(Ordering::Acquire)
++        } else {
++            received.fetch_add(count as u64, Ordering::AcqRel) + count as u64
++        };
++        reporter.report(bytes.max(output.state.bytes) as i64, total as i64);
++        if bytes.saturating_sub(notified) >= 128 << 10 {
++            notified = bytes;
++            progress(bytes.max(output.state.bytes), total as i64);
++        }
++        output.checkpoint(false);
++    }
++}
++
++/// Fetches one part, continuing from what it already wrote when a connection
++/// drops, as the ordinary transfer would.
++#[allow(clippy::too_many_arguments)]
++fn fetch(
++    network: &NetworkSession,
++    url: &str,
++    options: &DownloadOptions,
++    validator: &str,
++    range: &Range<'_>,
++    received: &AtomicU64,
++    reporter: &ItemTransferProgressReporter,
++    total: u64,
++    check: &dyn Fn() -> Result<(), String>,
++) -> Result<(), String> {
++    let mut delay = Duration::from_millis(options.policy.initial_retry_delay_ms as u64);
++    let mut buffer = [0; 64 << 10];
++    let mut failure = String::new();
++    for attempt in 1..=options.policy.max_attempts {
++        check()?;
++        let from = range.start + range.written.load(Ordering::Acquire);
++        if from >= range.end {
++            return Ok(());
++        }
++        let mut retry = true;
++        match open(network, url, options, validator, from, range.end - 1, check) {
++            Err(error) => failure = format!("range request at {from} failed: {error}"),
++            Ok(mut stream) => {
++                let response = &stream.response;
++                let status = response.status;
++                let changed = {
++                    let now = super::validator(response);
++                    !now.is_empty() && !validator.is_empty() && now != validator
++                };
++                if status != 206
++                    || !header(response, "Content-Range").starts_with(&format!("bytes {from}-"))
++                    || changed
++                {
++                    // A full answer, another range or another file: no part can come this way.
++                    retry = status != 200 && retryable(status) && !changed;
++                    failure = format!("range request at {from} answered HTTP {status}");
++                    stream.discard(check);
++                } else {
++                    let mut at = from;
++                    let read = loop {
++                        if at >= range.end {
++                            break Ok(());
++                        }
++                        let wanted = ((range.end - at) as usize).min(buffer.len());
++                        match stream.read(&mut buffer[..wanted], check) {
++                            Ok(0) => break Err("unexpected EOF".to_owned()),
++                            Ok(count) => {
++                                if let Err(error) = write_at(range.file, &buffer[..count], at) {
++                                    return Err(format!("failed to write staged file: {error}"));
++                                }
++                                at += count as u64;
++                                range.written.store(at - range.start, Ordering::Release);
++                                let bytes = received.fetch_add(count as u64, Ordering::AcqRel)
++                                    + count as u64;
++                                reporter.report(bytes as i64, total as i64);
++                            }
++                            Err(error) => break Err(error),
++                        }
++                    };
++                    match read {
++                        Ok(()) => return Ok(()),
++                        Err(error) => failure = format!("failed to read range at {from}: {error}"),
++                    }
++                }
++            }
++        }
++        check()?;
++        if !retry || attempt == options.policy.max_attempts {
++            break;
++        }
++        let began = Instant::now();
++        while began.elapsed() < delay {
++            check()?;
++            thread::sleep(
++                delay
++                    .saturating_sub(began.elapsed())
++                    .min(Duration::from_millis(10)),
++            );
++        }
++        delay = next_delay(delay, &options.policy);
++    }
++    Err(failure)
++}
++
++fn open(
++    network: &NetworkSession,
++    url: &str,
++    options: &DownloadOptions,
++    validator: &str,
++    from: u64,
++    to: u64,
++    check: &dyn Fn() -> Result<(), String>,
++) -> Result<HttpStream, String> {
++    let mut headers = options.headers.clone();
++    set_header(&mut headers, "Range", format!("bytes={from}-{to}"));
++    if !validator.is_empty() {
++        set_header(&mut headers, "If-Range", validator.to_owned());
++    }
++    network.open_stream(
++        HttpRequest {
++            url: url.to_owned(),
++            method: "GET".into(),
++            body: String::new(),
++            headers,
++            default_json: false,
++            user_agent: options.app_version.user_agent(),
++        },
++        Duration::from_secs(24 * 60 * 60),
++        Duration::from_secs(60),
++        check,
++    )
++}
++
++fn write_at(file: &std::fs::File, bytes: &[u8], offset: u64) -> std::io::Result<()> {
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::FileExt;
++        file.write_all_at(bytes, offset)
++    }
++    #[cfg(windows)]
++    {
++        use std::os::windows::fs::FileExt;
++        let (mut bytes, mut offset) = (bytes, offset);
++        while !bytes.is_empty() {
++            let count = file.seek_write(bytes, offset)?;
++            if count == 0 {
++                return Err(std::io::ErrorKind::WriteZero.into());
++            }
++            bytes = &bytes[count..];
++            offset += count as u64;
++        }
++        Ok(())
++    }
++}
+diff --git a/rust_backend/crates/extensions/tests/optimization_split.rs b/rust_backend/crates/extensions/tests/optimization_split.rs
+new file mode 100644
+index 0000000..751e7b9
+--- /dev/null
++++ b/rust_backend/crates/extensions/tests/optimization_split.rs
+@@ -0,0 +1,329 @@
++#![cfg(unix)]
++//! One progressive file over several connections (download/split.rs): the
++//! file comes whole and byte for byte the same whatever the server does with
++//! the extra connections.
++use mornye_core::cancellation::{CancellationDomain, CancellationRegistry};
++use mornye_extensions::RuntimeLimits;
++use mornye_extensions::environment::ExtensionEnvironment;
++use serde_json::{Value, json};
++use std::fs;
++use std::io::{Read, Write};
++use std::net::{TcpListener, TcpStream};
++use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++use std::sync::{Arc, Mutex};
++use std::thread;
++use std::time::{Duration, Instant};
++
++static SERIAL: Mutex<()> = Mutex::new(());
++/// What one connection sends a second: a CDN that paces each connection.
++const PACE: usize = 6 << 20;
++
++fn body(size: usize) -> Vec<u8> {
++    let mut state = 0x2545_f491_4f6c_dd1d_u64;
++    (0..size)
++        .map(|_| {
++            state ^= state << 13;
++            state ^= state >> 7;
++            state ^= state << 17;
++            state as u8
++        })
++        .collect()
++}
++
++struct Server {
++    base: String,
++    connections: Arc<AtomicUsize>,
++    stop: Arc<AtomicBool>,
++    worker: Option<thread::JoinHandle<()>>,
++}
++
++#[derive(Default)]
++struct Behaviour {
++    /// Answers every request with the whole file, as a server without ranges.
++    no_ranges: bool,
++    /// Refuses every range that does not start at the first byte.
++    refuse_parts: bool,
++    /// Drops the first connection for a range that does not start at the first byte halfway.
++    drop_once: AtomicBool,
++}
++
++fn connection(mut stream: TcpStream, body: &[u8], behaviour: &Behaviour, stop: &AtomicBool) {
++    stream.set_nodelay(true).unwrap();
++    stream
++        .set_read_timeout(Some(Duration::from_millis(25)))
++        .unwrap();
++    let deadline = Instant::now() + Duration::from_secs(30);
++    let mut request = Vec::new();
++    while Instant::now() < deadline && !stop.load(Ordering::Acquire) {
++        let mut bytes = [0; 1024];
++        match stream.read(&mut bytes) {
++            Ok(0) => break,
++            Ok(count) => request.extend_from_slice(&bytes[..count]),
++            Err(error)
++                if matches!(
++                    error.kind(),
++                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
++                ) =>
++            {
++                continue;
++            }
++            Err(_) => break,
++        }
++        if !request.windows(4).any(|part| part == b"\r\n\r\n") {
++            continue;
++        }
++        let text = String::from_utf8(std::mem::take(&mut request)).unwrap();
++        let range = text.lines().find_map(|line| {
++            let (name, value) = line.split_once(':')?;
++            name.eq_ignore_ascii_case("range")
++                .then(|| value.trim().trim_start_matches("bytes=").to_owned())
++        });
++        let total = body.len();
++        let (status, start, end) = match range.filter(|_| !behaviour.no_ranges) {
++            None => (200, 0, total - 1),
++            Some(range) => {
++                let (start, end) = range.split_once('-').unwrap();
++                let start: usize = start.parse().unwrap();
++                let end = if end.is_empty() {
++                    total - 1
++                } else {
++                    end.parse::<usize>().unwrap().min(total - 1)
++                };
++                (206, start, end)
++            }
++        };
++        if status == 206 && start > 0 && behaviour.refuse_parts {
++            let _ = stream.write_all(
++                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n",
++            );
++            continue;
++        }
++        let part = &body[start..=end];
++        let head = if status == 206 {
++            format!(
++                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {}\r\nETag: \"v1\"\r\nAccept-Ranges: bytes\r\nConnection: keep-alive\r\n\r\n",
++                part.len()
++            )
++        } else {
++            format!(
++                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"v1\"\r\nConnection: keep-alive\r\n\r\n",
++                part.len()
++            )
++        };
++        if stream.write_all(head.as_bytes()).is_err() {
++            break;
++        }
++        let drop_here = start > 0 && behaviour.drop_once.swap(false, Ordering::AcqRel);
++        let cut_at = if drop_here {
++            part.len() / 2
++        } else {
++            part.len()
++        };
++        let began = Instant::now();
++        let mut sent = 0;
++        let mut failed = false;
++        for chunk in part[..cut_at].chunks(64 << 10) {
++            if stop.load(Ordering::Acquire) || stream.write_all(chunk).is_err() {
++                failed = true;
++                break;
++            }
++            sent += chunk.len();
++            let due = Duration::from_secs_f64(sent as f64 / PACE as f64);
++            if let Some(wait) = due.checked_sub(began.elapsed()) {
++                thread::sleep(wait);
++            }
++        }
++        if failed || drop_here {
++            break;
++        }
++    }
++}
++
++impl Server {
++    fn new(body: Arc<Vec<u8>>, behaviour: Behaviour) -> Self {
++        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
++        let base = format!("http://{}", listener.local_addr().unwrap());
++        listener.set_nonblocking(true).unwrap();
++        let connections = Arc::new(AtomicUsize::new(0));
++        let count = connections.clone();
++        let stop = Arc::new(AtomicBool::new(false));
++        let stopped = stop.clone();
++        let behaviour = Arc::new(behaviour);
++        let worker = thread::spawn(move || {
++            let deadline = Instant::now() + Duration::from_secs(30);
++            let mut workers = Vec::new();
++            while Instant::now() < deadline && !stopped.load(Ordering::Acquire) {
++                match listener.accept() {
++                    Ok((stream, _)) => {
++                        stream.set_nonblocking(false).unwrap();
++                        count.fetch_add(1, Ordering::AcqRel);
++                        let (stopped, body, behaviour) =
++                            (stopped.clone(), body.clone(), behaviour.clone());
++                        workers.push(thread::spawn(move || {
++                            connection(stream, &body, &behaviour, &stopped)
++                        }));
++                    }
++                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
++                        thread::sleep(Duration::from_millis(1))
++                    }
++                    Err(error) => panic!("split fixture accept: {error}"),
++                }
++            }
++            stopped.store(true, Ordering::Release);
++            for worker in workers {
++                worker.join().unwrap();
++            }
++        });
++        Self {
++            base,
++            connections,
++            stop,
++            worker: Some(worker),
++        }
++    }
++}
++
++impl Drop for Server {
++    fn drop(&mut self) {
++        self.stop.store(true, Ordering::Release);
++        if let Some(worker) = self.worker.take() {
++            let _ = worker.join();
++        }
++    }
++}
++
++struct Outcome {
++    value: Value,
++    written: Vec<u8>,
++    connections: usize,
++    seconds: f64,
++}
++
++fn download(size: usize, behaviour: Behaviour) -> (Outcome, Vec<u8>) {
++    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
++    let body = Arc::new(body(size));
++    let server = Server::new(body.clone(), behaviour);
++    let directory = tempfile::tempdir().unwrap();
++    let environment = ExtensionEnvironment::new(
++        directory.path(),
++        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
++        "1",
++    )
++    .unwrap();
++    environment.set_allow_private_network(true).unwrap();
++    let manifest = json!({"name":"example.split","version":"1","description":"Split fixture",
++        "type":["download_provider"],"permissions":{"file":true,"network":["127.0.0.1"],"allowHttp":true}})
++    .to_string();
++    let runtime = environment
++        .load(
++            &manifest,
++            r#"registerExtension({run(url){
++        return file.download(url, 'result.bin', {maxAttempts: 3});
++    }});"#,
++            RuntimeLimits::default(),
++        )
++        .unwrap();
++    let registry = CancellationRegistry::new(CancellationDomain::Download);
++    let lease = Arc::new(registry.acquire("split").unwrap());
++    let arguments = json!([format!("{}/song.flac", server.base)]).to_string();
++    let began = Instant::now();
++    let outcome = runtime
++        .call_download("run", &arguments, Some(lease), 30_000)
++        .unwrap();
++    let seconds = began.elapsed().as_secs_f64();
++    let folder = directory.path().join("example.split");
++    let written = fs::read(folder.join("result.bin")).unwrap_or_default();
++    let leftovers: Vec<_> = fs::read_dir(&folder)
++        .map(|entries| {
++            entries
++                .filter_map(Result::ok)
++                .map(|entry| entry.file_name())
++                .filter(|name| name != "result.bin")
++                .collect()
++        })
++        .unwrap_or_default();
++    assert!(
++        leftovers.is_empty(),
++        "nothing staged is left behind: {leftovers:?}"
++    );
++    let connections = server.connections.load(Ordering::Acquire);
++    environment.shutdown();
++    drop(server);
++    (
++        Outcome {
++            value: serde_json::from_str(&outcome).unwrap(),
++            written,
++            connections,
++            seconds,
++        },
++        Arc::try_unwrap(body).unwrap_or_else(|body| (*body).clone()),
++    )
++}
++
++#[test]
++fn a_file_alone_comes_over_three_connections() {
++    let (outcome, body) = download(24 << 20, Behaviour::default());
++    assert_eq!(outcome.value["success"], true, "{}", outcome.value);
++    assert!(outcome.written == body, "the same bytes");
++    assert_eq!(outcome.connections, 3);
++    // One paced connection needs 4 s for 24 MiB.
++    eprintln!("24 MiB over 3 connections: {:.2} s", outcome.seconds);
++    assert!(outcome.seconds < 3.0, "took {:.2} s", outcome.seconds);
++}
++
++#[test]
++fn a_server_without_ranges_sends_the_file_over_one_connection() {
++    let (outcome, body) = download(
++        12 << 20,
++        Behaviour {
++            no_ranges: true,
++            ..Default::default()
++        },
++    );
++    assert_eq!(outcome.value["success"], true, "{}", outcome.value);
++    assert!(outcome.written == body);
++    assert_eq!(outcome.connections, 1);
++}
++
++#[test]
++fn a_small_file_comes_over_one_connection() {
++    let (outcome, body) = download(3 << 20, Behaviour::default());
++    assert_eq!(outcome.value["success"], true, "{}", outcome.value);
++    assert!(outcome.written == body);
++    assert_eq!(outcome.connections, 1);
++}
++
++#[test]
++fn a_server_that_refuses_the_other_parts_still_sends_the_whole_file() {
++    let (outcome, body) = download(
++        12 << 20,
++        Behaviour {
++            refuse_parts: true,
++            ..Default::default()
++        },
++    );
++    assert_eq!(outcome.value["success"], true, "{}", outcome.value);
++    assert!(outcome.written == body);
++    assert_eq!(
++        outcome.value["attempts"], 1,
++        "no second attempt: {}",
++        outcome.value
++    );
++}
++
++#[test]
++fn a_part_whose_connection_drops_continues_where_it_stopped() {
++    let behaviour = Behaviour {
++        drop_once: AtomicBool::new(true),
++        ..Default::default()
++    };
++    let (outcome, body) = download(12 << 20, behaviour);
++    assert_eq!(outcome.value["success"], true, "{}", outcome.value);
++    assert!(outcome.written == body);
++    assert!(
++        outcome.connections >= 3,
++        "three parts, reconnected: {}",
++        outcome.connections
++    );
++    assert_eq!(outcome.value["attempts"], 1, "{}", outcome.value);
++}
