@@ -26,6 +26,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
+import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
@@ -610,6 +611,7 @@ class MusicDownloadRepository @Inject constructor(
                     ?: tempFile.length()
                 ConvertedFlac(destination, requestedName, size)
             } finally {
+                StagedFlacTags.forget(tempFile)
                 runCatching { tempFile.delete() }
             }
         }
@@ -926,7 +928,10 @@ class MusicDownloadRepository @Inject constructor(
             // Embedded title/artist are a useful identity signal, but they are not
             // allowed to make a structurally valid audio file fail just because an
             // OEM metadata parser cannot expose Vorbis comments on a given device.
-            val embeddedIdentity = runCatching {
+            // A song tagged as it is saved (StagedFlacTags) is checked against the
+            // tags it will have, as one tagged in staging was.
+            val pending = StagedFlacTags.peek(file)?.tags
+            val embeddedIdentity = if (pending != null) pending.title to pending.artist else runCatching {
                 retriever.setDataSource(file.absolutePath)
                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE).orEmpty().trim() to
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty().trim()
@@ -1249,6 +1254,22 @@ class MusicDownloadRepository @Inject constructor(
         }.getOrElse { "could not validate MP3 container: ${it.message ?: it::class.java.simpleName}" }
     }
 
+    /**
+     * [source] into the library: tagged on the way when its download left its
+     * tags for this (StagedFlacTags), so the song is written once; as it is
+     * otherwise, or when it cannot be tagged.
+     */
+    private fun writeStagedFlac(source: File, output: OutputStream) {
+        val tagged = StagedFlacTags.peek(source)?.let { pending ->
+            runCatching { FlacMetadataWriter.prepare(source, pending.tags, pending.artwork) }.getOrNull()
+        }
+        if (tagged != null) {
+            tagged.writeTo(output)
+        } else {
+            source.inputStream().buffered().use { input -> input.copyTo(output) }
+        }
+    }
+
     private fun publishFlac(source: File, requestedName: String, subfolders: List<String> = emptyList()): Uri {
         val customFolder = selectedDownloadFolderUri()
         return if (customFolder == null) {
@@ -1283,7 +1304,7 @@ class MusicDownloadRepository @Inject constructor(
 
         try {
             resolver.openOutputStream(destination, "w")?.use { output ->
-                source.inputStream().buffered().use { input -> input.copyTo(output) }
+                writeStagedFlac(source, output)
             } ?: throw IllegalStateException("Android couldn't open the selected folder for writing.")
             return destination
         } catch (t: Throwable) {
@@ -1313,7 +1334,7 @@ class MusicDownloadRepository @Inject constructor(
 
         try {
             resolver.openOutputStream(uri, "w")?.use { output ->
-                source.inputStream().buffered().use { input -> input.copyTo(output) }
+                writeStagedFlac(source, output)
             } ?: throw IllegalStateException("Android couldn't open the FLAC destination.")
 
             values.clear()

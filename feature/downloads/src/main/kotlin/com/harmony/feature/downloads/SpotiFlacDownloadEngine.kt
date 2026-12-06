@@ -241,6 +241,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
 
     /** The timeline of each file handed out, until whoever imports it reports back. */
     private val handedOut = ConcurrentHashMap<String, Pair<String, DownloadTimeline>>()
+    /** Genre, label and copyright an album's songs came back with, sent with its other songs. */
+    private val albumExtras = SpotiFlacAlbumExtras()
     @Volatile private var ffmpegPackagesDir: File? = null
     @Volatile private var activeRegistrySummary: String = "provider registry not initialized"
     /** The providers whose packages were installed and loaded this run, in priority order. */
@@ -453,6 +455,15 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 }
             }
             val finalizingSince = SystemClock.elapsedRealtime()
+            track.albumTags?.let { tags ->
+                albumExtras.remember(
+                    album = track.album,
+                    albumArtist = tags.albumArtist.ifBlank { track.artist },
+                    genre = response.optString("genre"),
+                    label = response.optString("label"),
+                    copyright = response.optString("copyright"),
+                )
+            }
             // Native status may remain "preparing" after returning a file. It
             // must not overwrite the host's quality conversion/import stages.
             poller.cancel()
@@ -523,17 +534,32 @@ class SpotiFlacDownloadEngine @Inject constructor(
             val resolvedAlbum = track.album.ifBlank {
                 response.optString("album_name").ifBlank { response.optString("album") }
             }
-            val resolvedArtworkUrl = track.thumbnailUrl?.takeIf(String::isNotBlank)
-                ?: response.optString("cover_url").takeIf(String::isNotBlank)
-                ?: response.optString("artwork_url").takeIf(String::isNotBlank)
-                ?: response.optString("thumbnail_url").takeIf(String::isNotBlank)
-            val taggedLosslessFile = enrichNativeFlacMetadata(
-                source = qualityLimitedFile,
-                track = track.copy(album = resolvedAlbum, thumbnailUrl = resolvedArtworkUrl),
-                jobDir = jobDir,
-                provider = provider,
-                onProgress = onProgress,
-            )
+            val artworkUrls = listOf(
+                track.thumbnailUrl.orEmpty(),
+                response.optString("cover_url"),
+                response.optString("artwork_url"),
+                response.optString("thumbnail_url"),
+            ).map(String::trim).filter { it.isNotEmpty() && it != "null" }.distinct()
+            val tags = flacTags(track.copy(album = resolvedAlbum), response)
+            // A FLAC that goes into the library is tagged as it is saved there
+            // (StagedFlacTags): the song is written once more, not twice. An online
+            // mix plays its file from staging and an MP3 is made from the tagged
+            // FLAC, so those are tagged here.
+            val tagOnSave = requestOwner != SpotiFlacRequestOwner.ONLINE_MIX &&
+                outputFormat != SpotiFlacOutputFormat.MP3_320
+            val taggedLosslessFile = if (tagOnSave) {
+                stageFlacTags(qualityLimitedFile, tags, artworkUrls, provider, onProgress)
+                qualityLimitedFile
+            } else {
+                enrichNativeFlacMetadata(
+                    source = qualityLimitedFile,
+                    tags = tags,
+                    artworkUrls = artworkUrls,
+                    jobDir = jobDir,
+                    provider = provider,
+                    onProgress = onProgress,
+                )
+            }
             verifyFlacSignature(taggedLosslessFile)
 
             val outputFile = when (outputFormat) {
@@ -2036,13 +2062,20 @@ class SpotiFlacDownloadEngine @Inject constructor(
             put("album_name", track.album)
             put("album_artist", track.albumTags?.albumArtist?.takeIf(String::isNotBlank) ?: artist)
             put("cover_url", track.thumbnailUrl.orEmpty())
-            // An album's own numbering and date, embedded with the rest (embed_metadata).
+            // An album's own numbering and date.
             track.albumTags?.let { tags ->
                 put("track_number", tags.trackNumber.coerceAtLeast(0))
                 put("disc_number", tags.discNumber.coerceAtLeast(0))
                 put("total_tracks", tags.totalTracks.coerceAtLeast(0))
                 put("total_discs", tags.totalDiscs.coerceAtLeast(0))
                 put("release_date", tags.releaseDate)
+                // What an earlier song of this album came back with: the runtime only
+                // looks up (Deezer, MusicBrainz) what the request leaves blank.
+                albumExtras.known(track.album, tags.albumArtist.ifBlank { artist })?.let { known ->
+                    if (known.genre.isNotBlank()) put("genre", known.genre)
+                    if (known.label.isNotBlank()) put("label", known.label)
+                    if (known.copyright.isNotBlank()) put("copyright", known.copyright)
+                }
             }
             put("output_dir", jobDir.absolutePath)
             put("audio_format", "LOSSLESS")
@@ -2059,7 +2092,10 @@ class SpotiFlacDownloadEngine @Inject constructor(
             put("tidal_id", ids.tidalId.orEmpty())
             put("source_url", sourceUrl)
             put("url", sourceUrl)
-            put("embed_metadata", true)
+            // The runtime hands the file over as it came (moved, not copied while
+            // tagging it); Harmony writes every tag, the runtime's included, as the
+            // song is saved into the library (StagedFlacTags).
+            put("embed_metadata", false)
             put("embed_lyrics", false)
             put("embed_max_quality_cover", false)
             put("use_extensions", true)
@@ -3516,41 +3552,28 @@ class SpotiFlacDownloadEngine @Inject constructor(
     }
 
     /**
-     * Makes SpotiFLAC's selected metadata authoritative inside the final native
-     * FLAC itself. This is intentionally a container-metadata rewrite, not an
-     * audio transcode: the original FLAC frame bytes are copied verbatim after
-     * the rebuilt metadata chain.
+     * Tags a FLAC in staging, for a file that is used from there (an online
+     * mix) or made into an MP3; one saved into the library is tagged as it is
+     * saved (stageFlacTags). This is intentionally a container-metadata rewrite,
+     * not an audio transcode: the original FLAC frame bytes are copied verbatim
+     * after the rebuilt metadata chain.
      *
-     * Provider output is allowed to contain its own tags, but Harmony replaces
-     * the identity fields that came from the explicit metadata selection and,
-     * when available, embeds the selected album artwork as a FLAC PICTURE block.
-     * Unknown/provider tags (date, genre, track/disc number, ReplayGain, etc.) are
-     * preserved. If artwork retrieval fails, text metadata is still written and
-     * any provider-supplied cover is preserved.
+     * Provider output is allowed to contain its own tags; [tags] replace theirs
+     * (flacTags) and, when available, the album artwork is embedded as a FLAC
+     * PICTURE block. Other provider tags (ReplayGain, ids…) are preserved. If
+     * artwork retrieval fails, text metadata is still written and any
+     * provider-supplied cover is preserved.
      */
     private suspend fun enrichNativeFlacMetadata(
         source: File,
-        track: IdentifiedTrack,
+        tags: FlacMetadataWriter.Tags,
+        artworkUrls: List<String>,
         jobDir: File,
         provider: String?,
         onProgress: (SpotiFlacTransferProgress) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         verifyFlacSignature(source)
-
-        val albumTags = track.albumTags
-        val tags = FlacMetadataWriter.Tags(
-            title = track.title.ifBlank { track.sourceTitle }.trim(),
-            artist = track.artist.trim(),
-            album = track.album.trim(),
-            albumArtist = albumTags?.albumArtist?.trim().orEmpty(),
-            isrc = track.isrc?.trim().orEmpty(),
-            trackNumber = albumTags?.trackNumber ?: 0,
-            totalTracks = albumTags?.totalTracks ?: 0,
-            discNumber = albumTags?.discNumber ?: 0,
-            totalDiscs = albumTags?.totalDiscs ?: 0,
-            date = albumTags?.releaseDate?.trim().orEmpty(),
-        )
-        val artworkUrl = track.thumbnailUrl?.trim().orEmpty()
+        val artworkUrl = artworkUrls.firstOrNull().orEmpty()
 
         if (tags.isEmpty && artworkUrl.isBlank()) {
             return@withContext source
@@ -3569,11 +3592,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
             ),
         )
 
-        val artwork = if (artworkUrl.isNotBlank()) {
-            runCatching { downloadArtworkForFlac(artworkUrl) }.getOrNull()
-        } else {
-            null
-        }
+        val artwork = artworkFor(artworkUrls)
 
         val output = File(jobDir, "harmony-tagged-${UUID.randomUUID()}.flac").also { it.delete() }
         // The one writer of the final tags (FlacMetadataWriter).
@@ -3588,6 +3607,60 @@ class SpotiFlacDownloadEngine @Inject constructor(
 
         if (source.absolutePath != output.absolutePath) runCatching { source.delete() }
         output
+    }
+
+    /**
+     * Leaves [file]'s tags and cover for the save into the library to write
+     * (StagedFlacTags): the cover is fetched now, while the download still shows.
+     */
+    private suspend fun stageFlacTags(
+        file: File,
+        tags: FlacMetadataWriter.Tags,
+        artworkUrls: List<String>,
+        provider: String?,
+        onProgress: (SpotiFlacTransferProgress) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        if (tags.isEmpty && artworkUrls.isEmpty()) return@withContext
+        if (artworkUrls.isNotEmpty()) {
+            onProgress(
+                SpotiFlacTransferProgress(
+                    stage = SpotiFlacStage.FINALIZING,
+                    fraction = null,
+                    provider = provider,
+                    detail = "Fetching the album artwork…",
+                ),
+            )
+        }
+        StagedFlacTags.put(file, tags, artworkFor(artworkUrls))
+    }
+
+    /** The first of [urls] whose picture can be embedded; null when none can. */
+    private fun artworkFor(urls: List<String>): FlacMetadataWriter.Artwork? =
+        urls.firstNotNullOfOrNull { url -> runCatching { downloadArtworkForFlac(url) }.getOrNull() }
+
+    /**
+     * Every tag a downloaded FLAC gets. Harmony's metadata selection decides the
+     * song's identity, and for an album its own numbering and date; what it does
+     * not know comes from the runtime's answer, as the runtime would have
+     * embedded it: a single's numbering and date, genre, label, copyright…
+     */
+    private fun flacTags(track: IdentifiedTrack, response: JSONObject): FlacMetadataWriter.Tags {
+        val albumTags = track.albumTags
+        fun answered(key: String) = response.optString(key).trim().takeIf { it.isNotEmpty() && it != "null" }.orEmpty()
+        fun number(own: Int?, key: String) = own?.takeIf { it > 0 } ?: response.optInt(key, 0).coerceAtLeast(0)
+        return FlacMetadataWriter.Tags(
+            title = track.title.ifBlank { track.sourceTitle }.ifBlank { answered("title") }.trim(),
+            artist = track.artist.ifBlank { answered("artist") }.trim(),
+            album = track.album.trim(),
+            albumArtist = albumTags?.albumArtist?.trim().orEmpty(),
+            isrc = track.isrc?.trim().orEmpty().ifBlank { answered("isrc") },
+            trackNumber = number(albumTags?.trackNumber, "track_number"),
+            totalTracks = number(albumTags?.totalTracks, "total_tracks"),
+            discNumber = number(albumTags?.discNumber, "disc_number"),
+            totalDiscs = number(albumTags?.totalDiscs, "total_discs"),
+            date = albumTags?.releaseDate?.trim().orEmpty().ifBlank { answered("release_date") },
+            extra = SpotiFlacResponseTags.extra(::answered, explicit = response.optBoolean("explicit", false)),
+        )
     }
 
     /**

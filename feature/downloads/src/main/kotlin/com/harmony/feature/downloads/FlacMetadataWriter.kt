@@ -2,6 +2,8 @@ package com.harmony.feature.downloads
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
 import java.util.Locale
@@ -9,13 +11,16 @@ import java.util.Locale
 /**
  * The one step that writes a downloaded FLAC's final tags.
  *
- * A provider (and the runtime, when asked to embed) may have tagged the file
- * already; what Harmony's metadata selection decides is written last, here,
- * and wins: title, artist, album, album artist, ISRC, and for an album its
- * own numbering and date. Only metadata blocks are rewritten. The audio
- * frames after them are copied byte for byte and STREAMINFO (with the MD5 of
- * the decoded audio) is kept as it is, so tagging can never change what the
- * file decodes to.
+ * A provider may have tagged the file already; what Harmony's metadata
+ * selection decides is written last, here, and wins: title, artist, album,
+ * album artist, ISRC, for an album its own numbering and date, and what the
+ * provider answered besides (genre, label, copyright…, [Tags.extra]). Only
+ * metadata blocks are rewritten. The audio frames after them are copied byte
+ * for byte and STREAMINFO (with the MD5 of the decoded audio) is kept as it
+ * is, so tagging can never change what the file decodes to.
+ *
+ * The tagged file is written once: into a new file ([rewrite]), or straight
+ * into the library as the file is saved there ([write], StagedFlacTags).
  */
 internal object FlacMetadataWriter {
     private const val FLAC_BLOCK_VORBIS_COMMENT = 4
@@ -53,36 +58,94 @@ internal object FlacMetadataWriter {
         val discNumber: Int = 0,
         val totalDiscs: Int = 0,
         val date: String = "",
+        /**
+         * Further Vorbis comments, by name (GENRE, ORGANIZATION, COPYRIGHT…): what
+         * the provider answered, written as the runtime would have embedded it.
+         */
+        val extra: Map<String, String> = emptyMap(),
     ) {
         val isEmpty: Boolean
             get() = title.isBlank() && artist.isBlank() && album.isBlank() && albumArtist.isBlank() && isrc.isBlank() &&
-                trackNumber <= 0 && discNumber <= 0 && date.isBlank()
+                trackNumber <= 0 && discNumber <= 0 && date.isBlank() && extra.values.all(String::isBlank)
+    }
+
+    /** Other spellings of a tag in [Tags.extra] that it replaces. */
+    private val EXTRA_ALIASES = mapOf(
+        "ORGANIZATION" to arrayOf("LABEL", "PUBLISHER"),
+        "BARCODE" to arrayOf("UPC"),
+        "ITUNESADVISORY" to arrayOf("EXPLICIT"),
+    )
+
+    /**
+     * A tagged FLAC, worked out from its source before anything is written:
+     * the new metadata, then the source's audio frames as they are.
+     */
+    class Prepared internal constructor(private val source: File, private val metadata: ByteArray, private val audioOffset: Long) {
+        /** How long the tagged file is. */
+        val length: Long get() = metadata.size + (source.length() - audioOffset)
+
+        fun writeTo(out: OutputStream) {
+            out.write(metadata)
+            FileInputStream(source).use { input ->
+                var skip = audioOffset
+                while (skip > 0) {
+                    val skipped = input.skip(skip)
+                    check(skipped > 0) { "the FLAC ended before its audio" }
+                    skip -= skipped
+                }
+                val buffer = ByteArray(256 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    out.write(buffer, 0, read)
+                }
+            }
+            out.flush()
+        }
     }
 
     /**
-     * Rewrites only FLAC metadata blocks. Audio frames after the original
-     * metadata boundary are copied byte-for-byte, so album tagging cannot alter
-     * the decoded audio or turn a verified lossless file into a transcode.
+     * Rewrites only FLAC metadata blocks, into [output]. Audio frames after the
+     * original metadata boundary are copied byte-for-byte, so album tagging cannot
+     * alter the decoded audio or turn a verified lossless file into a transcode.
      */
     fun rewrite(source: File, output: File, tags: Tags, artwork: Artwork?): Boolean {
+        val prepared = prepare(source, tags, artwork) ?: return false
+        output.outputStream().use { prepared.writeTo(it) }
+        return output.isFile && output.length() > 42L
+    }
+
+    /**
+     * [source], tagged, into [out] (a file being saved into the library); false,
+     * with nothing written, when [source] is not a FLAC this can tag.
+     */
+    fun write(source: File, out: OutputStream, tags: Tags, artwork: Artwork?): Boolean {
+        val prepared = prepare(source, tags, artwork) ?: return false
+        prepared.writeTo(out)
+        return true
+    }
+
+    /** The tagged file [source] makes; null when it is not a FLAC this can tag. */
+    fun prepare(source: File, tags: Tags, artwork: Artwork?): Prepared? {
         val blocks = mutableListOf<RawFlacMetadataBlock>()
         var audioOffset = 0L
 
         RandomAccessFile(source, "r").use { raf ->
+            if (raf.length() < 8L) return null
             val signature = ByteArray(4)
             raf.readFully(signature)
-            if (!signature.contentEquals(byteArrayOf(0x66, 0x4C, 0x61, 0x43))) return false
+            if (!signature.contentEquals(byteArrayOf(0x66, 0x4C, 0x61, 0x43))) return null
 
             var last = false
             while (!last) {
-                if (raf.filePointer + 4L > raf.length()) return false
+                if (raf.filePointer + 4L > raf.length()) return null
                 val header = raf.readUnsignedByte()
                 last = (header and 0x80) != 0
                 val type = header and 0x7F
                 val length = (raf.readUnsignedByte() shl 16) or
                     (raf.readUnsignedByte() shl 8) or
                     raf.readUnsignedByte()
-                if (type == 127 || raf.filePointer + length.toLong() > raf.length()) return false
+                if (type == 127 || raf.filePointer + length.toLong() > raf.length()) return null
                 val payload = ByteArray(length)
                 raf.readFully(payload)
                 blocks += RawFlacMetadataBlock(type, payload)
@@ -90,7 +153,7 @@ internal object FlacMetadataWriter {
             audioOffset = raf.filePointer
         }
 
-        if (blocks.isEmpty() || blocks.first().type != 0 || blocks.first().payload.size != 34) return false
+        if (blocks.isEmpty() || blocks.first().type != 0 || blocks.first().payload.size != 34) return null
 
         val existingComments = mutableListOf<String>()
         var vendor = "Harmony"
@@ -123,6 +186,10 @@ internal object FlacMetadataWriter {
         if (tags.discNumber > 0) decide(tags.discNumber.toString(), "DISCNUMBER", "DISC")
         if (tags.totalDiscs > 0) decide(tags.totalDiscs.toString(), "DISCTOTAL", "TOTALDISCS")
         decide(tags.date, "DATE")
+        tags.extra.forEach { (key, value) ->
+            val name = key.trim().uppercase(Locale.ROOT)
+            if (name.isNotEmpty() && '=' !in name) decide(value, name, *EXTRA_ALIASES[name].orEmpty())
+        }
         val mergedComments = existingComments.filter { comment ->
             comment.substringBefore('=', "").trim().uppercase(Locale.ROOT) !in replaceKeys
         }.toMutableList()
@@ -159,31 +226,20 @@ internal object FlacMetadataWriter {
             rebuilt.add((commentIndex + 1).coerceAtLeast(1).coerceAtMost(rebuilt.size), picture)
         }
 
-        if (rebuilt.any { it.payload.size > FLAC_MAX_METADATA_BLOCK_BYTES }) return false
+        if (rebuilt.any { it.payload.size > FLAC_MAX_METADATA_BLOCK_BYTES }) return null
 
-        output.outputStream().buffered().use { out ->
-            out.write(byteArrayOf(0x66, 0x4C, 0x61, 0x43))
-            rebuilt.forEachIndexed { index, block ->
-                val header = block.type or if (index == rebuilt.lastIndex) 0x80 else 0
-                out.write(header)
-                val length = block.payload.size
-                out.write((length ushr 16) and 0xFF)
-                out.write((length ushr 8) and 0xFF)
-                out.write(length and 0xFF)
-                out.write(block.payload)
-            }
-
-            RandomAccessFile(source, "r").use { raf ->
-                raf.seek(audioOffset)
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    val read = raf.read(buffer)
-                    if (read <= 0) break
-                    out.write(buffer, 0, read)
-                }
-            }
+        val metadata = ByteArrayOutputStream()
+        metadata.write(byteArrayOf(0x66, 0x4C, 0x61, 0x43))
+        rebuilt.forEachIndexed { index, block ->
+            val header = block.type or if (index == rebuilt.lastIndex) 0x80 else 0
+            metadata.write(header)
+            val length = block.payload.size
+            metadata.write((length ushr 16) and 0xFF)
+            metadata.write((length ushr 8) and 0xFF)
+            metadata.write(length and 0xFF)
+            metadata.write(block.payload)
         }
-        return output.isFile && output.length() > 42L
+        return Prepared(source, metadata.toByteArray(), audioOffset)
     }
 
     internal fun parseVorbisCommentBlock(payload: ByteArray): Pair<String, List<String>>? {
