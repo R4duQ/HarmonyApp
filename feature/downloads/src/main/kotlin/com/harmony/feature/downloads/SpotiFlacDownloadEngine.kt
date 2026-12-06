@@ -90,17 +90,25 @@ class SpotiFlacDownloadEngine @Inject constructor(
     /** The most downloads this runtime can run at once. */
     private val runtimeParallel: Int = backend.parallelDownloads.coerceAtLeast(1)
 
-    /** Whether this build's runtime could download two tracks at once (the experiment below). */
+    /** Whether this build's runtime can download several tracks at once. */
     val parallelDownloadsSupported: Boolean get() = runtimeParallel > 1
 
     /**
-     * How many tracks an album downloads at once: one, unless the two-at-once
-     * experiment was switched on ([setParallelDownloadsEnabled]) on a runtime
-     * that supports it. It stays an experiment until it is shown on a phone to
-     * shorten an album without costing playback or failing more often.
+     * How many tracks an album downloads at once: as many as the runtime can
+     * (Mornye: three), unless parallel album downloads were switched off
+     * ([setParallelDownloadsEnabled]). SpotiFlacParallelPolicy brings it back
+     * to one while music plays or after a source said it is asked too often.
      */
     val parallelDownloads: Int
-        get() = if (providerPrefs.getBoolean(KEY_PARALLEL_DOWNLOADS, false)) runtimeParallel else 1
+        get() = if (providerPrefs.getBoolean(KEY_PARALLEL_DOWNLOADS, true)) runtimeParallel else 1
+
+    /** When a source last said it is asked too often (elapsed realtime), or 0. */
+    @Volatile private var lastRateLimitElapsedMs = 0L
+
+    /** A source said lately that it is asked too often: albums go one track at a time for a while. */
+    val rateLimitedRecently: Boolean
+        get() = lastRateLimitElapsedMs != 0L &&
+            SystemClock.elapsedRealtime() - lastRateLimitElapsedMs < SpotiFlacParallelPolicy.RATE_LIMIT_CALM_MS
 
     fun setParallelDownloadsEnabled(enabled: Boolean) {
         providerPrefs.edit().putBoolean(KEY_PARALLEL_DOWNLOADS, enabled && parallelDownloadsSupported).apply()
@@ -1530,6 +1538,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 val errorType = response.optString("error_type").lowercase(Locale.ROOT)
 
                 if (errorType == "rate_limit" || errorType == "too_many_requests") {
+                    lastRateLimitElapsedMs = SystemClock.elapsedRealtime()
                     val limitedProvider = inferProviderFromRateLimit(response) ?: currentProvider
                     if (remaining.size > 1) {
                         blockedForThisDownload += currentProvider

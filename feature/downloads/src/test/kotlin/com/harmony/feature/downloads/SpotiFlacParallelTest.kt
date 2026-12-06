@@ -25,11 +25,9 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * Stage 4, what can be checked without a phone: two jobs keep to themselves
- * (route, progress, cancel, files), the gate and the limits hold, and
- * playback comes first. Whether two at once is actually faster on a phone,
- * and harmless to playback and Cast, is NOT shown here; until it is, the
- * default is one job.
+ * What can be checked without a phone: jobs keep to themselves (route,
+ * progress, cancel, files), the gate and the limits hold, playback comes
+ * first, and a source that says it is asked too often slows the album down.
  */
 class SpotiFlacParallelTest {
     @get:Rule val folder = TemporaryFolder()
@@ -39,15 +37,18 @@ class SpotiFlacParallelTest {
 
     @After fun stop() { native.shutdownNow() }
 
-    @Test fun oneJobUnlessTheExperimentIsOnAndNothingPlays() {
-        fun jobs(on: Boolean, runtime: Int, playing: Boolean) = SpotiFlacParallelPolicy.jobs(on, runtime, playing)
-        assertEquals("the default", 1, jobs(on = false, runtime = 2, playing = false))
+    @Test fun threeJobsUnlessSwitchedOffPlayingOrSlowedDown() {
+        fun jobs(on: Boolean, runtime: Int, playing: Boolean, limited: Boolean = false) =
+            SpotiFlacParallelPolicy.jobs(on, runtime, playing, limited)
+        assertEquals("Mornye, nothing playing", 3, jobs(on = true, runtime = 3, playing = false))
+        assertEquals("switched off in Settings", 1, jobs(on = false, runtime = 3, playing = false))
         assertEquals("the stable build's runtime routes for everyone at once", 1, jobs(on = true, runtime = 1, playing = false))
         assertEquals(2, jobs(on = true, runtime = 2, playing = false))
-        assertEquals("playback comes first", 1, jobs(on = true, runtime = 2, playing = true))
-        assertEquals("never more than two, whatever a runtime allows", 2, jobs(on = true, runtime = 3, playing = false))
+        assertEquals("playback comes first", 1, jobs(on = true, runtime = 3, playing = true))
+        assertEquals("a source asked to slow down", 1, jobs(on = true, runtime = 3, playing = false, limited = true))
+        assertEquals("never more than three, whatever a runtime allows", 3, jobs(on = true, runtime = 8, playing = false))
         assertEquals("Tidal's package declares two", 2, SpotiFlacParallelPolicy.perProvider("tidal-web"))
-        assertTrue(listOf("qobuz-web", "deezer", "amazon").all { SpotiFlacParallelPolicy.perProvider(it) == 2 })
+        assertTrue(listOf("qobuz-web", "deezer", "amazon").all { SpotiFlacParallelPolicy.perProvider(it) == 3 })
     }
 
     @Test fun albumTracksShareTheGateOnlyAsFarAsTheEngineAllows() = runBlocking {

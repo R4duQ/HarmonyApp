@@ -25,11 +25,11 @@ private object MornyeSpotiFlacBackend : SpotiFlacBackend {
     override val nativeLibrary = "mornye_mobile"
 
     // The Rust planner takes the provider from the request (service, with
-    // use_fallback off), so downloads do not share a route. Two at once is
-    // what the Tidal provider declares (maxConcurrentDownloads); the others
-    // allow three.
+    // use_fallback off), so downloads do not share a route. Three at once is
+    // the runtime's own limit (max_concurrent_downloads); the Tidal provider
+    // declares two (maxConcurrentDownloads), which its slots keep to.
     override val routesPerRequest = true
-    override val parallelDownloads = 2
+    override val parallelDownloads = 3
 
     // initialize() shuts the previous ExtensionManager down and starts a new one.
     override val reinitializable = true
