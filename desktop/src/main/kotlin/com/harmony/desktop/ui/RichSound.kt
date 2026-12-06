@@ -404,48 +404,64 @@ fun PeqPage(app: DesktopApp) {
                     }
                 }
             }
-            Row(Modifier.padding(top = 18.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                RCard(Modifier.weight(1f)) {
-                    Column(Modifier.padding(vertical = 12.dp)) {
-                        Row(Modifier.padding(horizontal = 16.dp).height(26.dp), verticalAlignment = Alignment.CenterVertically) {
-                            listOf("BAND" to 50, "ON" to 56, "TYPE" to 130, "FREQUENCY" to 110, "GAIN" to 110, "Q" to 80).forEach { (h, w) -> MonoText(h, Modifier.width(w.dp), size = 9.sp) }
-                        }
-                        bands.forEachIndexed { i, b ->
-                            Row(
-                                Modifier.fillMaxWidth().height(40.dp).background(if (i == sel) c.selected.copy(alpha = 0.6f) else Color.Transparent).press({ sel = i }, label = "Band ${i + 1}").padding(horizontal = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(Modifier.width(50.dp)) { Box(Modifier.size(20.dp).clip(CircleShape).background(bandTone(i, c)), contentAlignment = Alignment.Center) { MonoText("${i + 1}", size = 10.sp, color = Color.White) } }
-                                Box(Modifier.width(56.dp)) { RToggle(b.on, { on -> put(bands.mapIndexed { j, x -> if (j == i) x.copy(on = on) else x }) }, tag = "band_on_$i") }
-                                Box(Modifier.width(130.dp)) { RSelect(b.type.label, PeqType.entries.map { it.label }, { l -> put(bands.mapIndexed { j, x -> if (j == i) x.copy(type = PeqType.entries.first { it.label == l }) else x }) }) }
-                                Box(Modifier.width(110.dp)) { NumField(hz(b.freqHz).substringBefore(' '), { s -> parseHz(s, b.freqHz)?.let { f -> put(bands.mapIndexed { j, x -> if (j == i) x.copy(freqHz = f) else x }) } }, 86.dp, if (b.freqHz >= 1000) "kHz" else "Hz", i == sel, tag = "band_freq_$i") }
-                                Box(Modifier.width(110.dp)) { NumField(f1(b.gainDb), { s -> s.replace('−', '-').replace("+", "").toFloatOrNull()?.let { g -> put(bands.mapIndexed { j, x -> if (j == i) x.copy(gainDb = g.coerceIn(-18f, 18f)) else x }) } }, 86.dp, "dB", i == sel, tag = "band_gain_$i") }
-                                Box(Modifier.width(80.dp)) { NumField(f1(b.q), { s -> s.toFloatOrNull()?.let { q -> put(bands.mapIndexed { j, x -> if (j == i) x.copy(q = q.coerceIn(0.1f, 10f)) else x }) } }, 52.dp, selected = i == sel, tag = "band_q_$i") }
-                                Spacer(Modifier.weight(1f))
-                                SmallRound(RichIcons.X, "Remove band ${i + 1}", { put(bands.filterIndexed { j, _ -> j != i }); sel = -1 }, 26.dp, tag = "band_remove_$i")
+            // The band table needs about 600 wide: in a narrow window the Preamp card goes under it.
+            BoxWithConstraints(Modifier.padding(top = 18.dp).fillMaxWidth()) {
+                val bandTable: @Composable (Modifier) -> Unit = { m ->
+                    RCard(m) {
+                        Column(Modifier.padding(vertical = 12.dp)) {
+                            Row(Modifier.padding(horizontal = 16.dp).height(26.dp), verticalAlignment = Alignment.CenterVertically) {
+                                listOf("BAND" to 50, "ON" to 56, "TYPE" to 130, "FREQUENCY" to 110, "GAIN" to 110, "Q" to 80).forEach { (h, w) -> MonoText(h, Modifier.width(w.dp), size = 9.sp) }
                             }
-                        }
-                        Row(Modifier.padding(start = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Row(Modifier.press({ if (bands.size < 10) { put(bands + PeqBand(PeqType.PEAK, 1_000f, 0f, 1f)); sel = bands.size } }, enabled = bands.size < 10, label = "Add band", tag = "band_add"), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(RichIcons.Plus, null, tint = c.accent, modifier = Modifier.size(14.dp))
-                                Body("Add band", Modifier.padding(start = 6.dp), size = 13.sp, weight = FontWeight.SemiBold, color = c.accent)
+                            bands.forEachIndexed { i, b ->
+                                Row(
+                                    Modifier.fillMaxWidth().height(40.dp).background(if (i == sel) c.selected.copy(alpha = 0.6f) else Color.Transparent).press({ sel = i }, label = "Band ${i + 1}").padding(horizontal = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(Modifier.width(50.dp)) { Box(Modifier.size(20.dp).clip(CircleShape).background(bandTone(i, c)), contentAlignment = Alignment.Center) { MonoText("${i + 1}", size = 10.sp, color = Color.White) } }
+                                    Box(Modifier.width(56.dp)) { RToggle(b.on, { on -> put(bands.mapIndexed { j, x -> if (j == i) x.copy(on = on) else x }) }, tag = "band_on_$i") }
+                                    Box(Modifier.width(130.dp)) { RSelect(b.type.label, PeqType.entries.map { it.label }, { l -> put(bands.mapIndexed { j, x -> if (j == i) x.copy(type = PeqType.entries.first { it.label == l }) else x }) }) }
+                                    Box(Modifier.width(110.dp)) { NumField(hz(b.freqHz).substringBefore(' '), { s -> parseHz(s, b.freqHz)?.let { f -> put(bands.mapIndexed { j, x -> if (j == i) x.copy(freqHz = f) else x }) } }, 86.dp, if (b.freqHz >= 1000) "kHz" else "Hz", i == sel, tag = "band_freq_$i") }
+                                    Box(Modifier.width(110.dp)) { NumField(f1(b.gainDb), { s -> s.replace('−', '-').replace("+", "").toFloatOrNull()?.let { g -> put(bands.mapIndexed { j, x -> if (j == i) x.copy(gainDb = g.coerceIn(-18f, 18f)) else x }) } }, 86.dp, "dB", i == sel, tag = "band_gain_$i") }
+                                    Box(Modifier.width(80.dp)) { NumField(f1(b.q), { s -> s.toFloatOrNull()?.let { q -> put(bands.mapIndexed { j, x -> if (j == i) x.copy(q = q.coerceIn(0.1f, 10f)) else x }) } }, 52.dp, selected = i == sel, tag = "band_q_$i") }
+                                    Spacer(Modifier.weight(1f))
+                                    SmallRound(RichIcons.X, "Remove band ${i + 1}", { put(bands.filterIndexed { j, _ -> j != i }); sel = -1 }, 26.dp, tag = "band_remove_$i")
+                                }
                             }
-                            MonoText("${bands.size} OF 10", Modifier.padding(start = 12.dp), size = 9.sp)
+                            Row(Modifier.padding(start = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(Modifier.press({ if (bands.size < 10) { put(bands + PeqBand(PeqType.PEAK, 1_000f, 0f, 1f)); sel = bands.size } }, enabled = bands.size < 10, label = "Add band", tag = "band_add"), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(RichIcons.Plus, null, tint = c.accent, modifier = Modifier.size(14.dp))
+                                    Body("Add band", Modifier.padding(start = 6.dp), size = 13.sp, weight = FontWeight.SemiBold, color = c.accent)
+                                }
+                                MonoText("${bands.size} OF 10", Modifier.padding(start = 12.dp), size = 9.sp)
+                            }
                         }
                     }
                 }
-                RCard(Modifier.width(300.dp)) {
-                    Column(Modifier.padding(18.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Heading("Preamp", 17.sp, Modifier.weight(1f))
-                            Heading(db(eq.peqPreampDb), 20.sp)
+                val preampCard: @Composable (Modifier) -> Unit = { m ->
+                    RCard(m) {
+                        Column(Modifier.padding(18.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Heading("Preamp", 17.sp, Modifier.weight(1f))
+                                Heading(db(eq.peqPreampDb), 20.sp)
+                            }
+                            Slider01((eq.peqPreampDb + 12f) / 12f, { app.user.setPref("peqAutoPreamp", false); app.setEq(eq.copy(peqPreampDb = kotlin.math.round((it * 12f - 12f) * 2) / 2)) }, Modifier.padding(top = 12.dp).fillMaxWidth(), tag = "peq_preamp")
+                            Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Body("Set preamp automatically", Modifier.weight(1f), size = 13.sp, color = c.ink)
+                                RToggle(auto, { on -> app.user.setPref("peqAutoPreamp", on); if (on) app.setEq(eq.copy(peqPreampDb = -Parametric.peakDb(bands).coerceAtLeast(0f).let { kotlin.math.ceil(it * 2) / 2 })) }, tag = "peq_auto")
+                            }
+                            Body("Harmony lowers the preamp by your largest boost so the EQ can never clip.", Modifier.padding(top = 6.dp), size = 12.sp, maxLines = 3)
                         }
-                        Slider01((eq.peqPreampDb + 12f) / 12f, { app.user.setPref("peqAutoPreamp", false); app.setEq(eq.copy(peqPreampDb = kotlin.math.round((it * 12f - 12f) * 2) / 2)) }, Modifier.padding(top = 12.dp).fillMaxWidth(), tag = "peq_preamp")
-                        Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Body("Set preamp automatically", Modifier.weight(1f), size = 13.sp, color = c.ink)
-                            RToggle(auto, { on -> app.user.setPref("peqAutoPreamp", on); if (on) app.setEq(eq.copy(peqPreampDb = -Parametric.peakDb(bands).coerceAtLeast(0f).let { kotlin.math.ceil(it * 2) / 2 })) }, tag = "peq_auto")
-                        }
-                        Body("Harmony lowers the preamp by your largest boost so the EQ can never clip.", Modifier.padding(top = 6.dp), size = 12.sp, maxLines = 3)
+                    }
+                }
+                if (maxWidth < 920.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                        bandTable(Modifier.fillMaxWidth())
+                        preampCard(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                        bandTable(Modifier.weight(1f))
+                        preampCard(Modifier.width(300.dp))
                     }
                 }
             }

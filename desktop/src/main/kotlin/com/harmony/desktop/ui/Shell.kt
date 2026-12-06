@@ -287,24 +287,32 @@ fun Sidebar(
 ) {
     val c = LocalHarmonyColors.current
     BoxWithConstraints(Modifier.width(216.dp).fillMaxHeight().background(c.sidebar)) {
-        // The frame's spacing when there's room; a little tighter in a shorter window.
+        // The frame's spacing when there's room; tighter in a shorter window, so
+        // every item still shows in the smallest window (700 high) and on a
+        // 1366x768 laptop. Shorter than that, the list scrolls.
         val roomy = maxHeight >= 840.dp
-        val item = if (roomy) 36.dp else 32.dp
-        Column(Modifier.fillMaxSize().padding(bottom = 12.dp)) {
+        val short = maxHeight < 720.dp
+        val item = when {
+            roomy -> 36.dp
+            short -> 28.dp
+            else -> 32.dp
+        }
+        val gap = if (short) 8.dp else 14.dp
+        Column(Modifier.fillMaxSize().padding(bottom = if (short) 8.dp else 12.dp)) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                NavLabel("Browse", if (roomy) 22.dp else 14.dp)
+                NavLabel("Browse", if (roomy) 22.dp else gap)
                 listOf(Section.HOME, Section.GENRES, Section.DISCOVER, Section.ONLINE).forEach { NavItem(it, current, onSelect, item) }
-                NavLabel("Library", 14.dp)
+                NavLabel("Library", gap)
                 listOf(Section.ALBUMS, Section.ARTISTS, Section.SONGS, Section.COMPOSERS, Section.WORKS).forEach { NavItem(it, current, onSelect, item) }
-                NavLabel("Yours", 14.dp)
+                NavLabel("Yours", gap)
                 listOf(Section.PLAYLISTS, Section.TAGS, Section.HISTORY, Section.FAVORITES).forEach { NavItem(it, current, onSelect, item) }
-                NavLabel("Devices", 14.dp)
+                NavLabel("Devices", gap)
                 NavItem(Section.PHONE, current, onSelect, item, badge = phoneBadge, label = phoneLabel)
                 NavItem(Section.CONNECT, current, onSelect, item, badge = connectBadge)
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(if (short) 6.dp else 12.dp))
             }
             HLine(Modifier.padding(horizontal = 24.dp))
-            Spacer(Modifier.height(if (roomy) 13.dp else 6.dp))
+            Spacer(Modifier.height(if (roomy) 13.dp else if (short) 4.dp else 6.dp))
             NavItem(Section.FOLDERS, current, onSelect, item, gap = 2.dp)
             NavItem(Section.SETTINGS, current, onSelect, item, gap = 2.dp)
             ThemeItem(dark, onToggleTheme, item)
