@@ -4,6 +4,23 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 194 — Faster albums, each song written once
+
+- **Albums download up to three songs at once, by default.** Settings can still turn it
+  off. It goes back to one song at a time while music is playing, and for ten minutes
+  after a source asks Harmony to slow down.
+- **A song comes over up to three connections.** When a source's server can send a file
+  in parts, one song downloading alone comes over three connections at once (two each
+  when two songs download, one each from three). A server that limits how fast each
+  connection goes no longer holds the song back. If it turns the extra connections down,
+  the first connection brings the rest, as before.
+- **Each song is written to storage half as often.** The download is no longer copied
+  while it is tagged, and Harmony writes the tags, cover included, as it saves the song
+  into the library. Before, the song was written four times its size; now twice.
+- **Genre, label and copyright are looked up once per album,** not for every song, and
+  the lookups for a song now run while it downloads instead of after it. The song keeps
+  every tag it had: genre, label, copyright, composer, barcode, explicit and release type.
+
 ## Build 193 — Atmos found in the audio itself, Tidal asked again, every check shown
 
 - **Dolby Digital Plus that carries Atmos is now recognised by its audio.** Some files leave
