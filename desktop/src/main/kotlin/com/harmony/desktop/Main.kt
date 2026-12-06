@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
@@ -47,7 +48,18 @@ fun main() {
     AppDirs.startFileLog()
     val app = DesktopApp.create()
     application {
-        val state = rememberWindowState(size = DpSize(1280.dp, 820.dp))
+        // A display smaller than the window's usual size (a 1366x768 laptop at 125%,
+        // say): the window starts, and may shrink to, the size of the display.
+        val screen = remember { GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds }
+        val size = DpSize(minOf(1280, screen.width).dp, minOf(820, screen.height).dp)
+        val fits = screen.width >= 1280 + 96 && screen.height >= 820 + 96
+        val state = rememberWindowState(
+            size = size,
+            position = if (fits) WindowPosition.PlatformDefault else WindowPosition(
+                (screen.x + (screen.width - size.width.value.toInt()) / 2).dp,
+                (screen.y + (screen.height - size.height.value.toInt()) / 2).dp,
+            ),
+        )
         // With the native frame (Windows), the window is framed before it shows,
         // so Windows animates its opening too; it shows after a moment regardless.
         val native = NativeWindow.available
@@ -80,7 +92,9 @@ fun main() {
             undecorated = true,
             onPreviewKeyEvent = { e -> com.harmony.desktop.ui.Shortcuts.handler?.invoke(e) ?: false },
         ) {
-            window.minimumSize = java.awt.Dimension(1100, 700)
+            // Once: setting it again would grow a window that is smaller (maximized or
+            // full screen on a small display) back to it.
+            remember { window.minimumSize = java.awt.Dimension(minOf(1100, screen.width), minOf(700, screen.height)) }
             // F11, taken before anything in the window sees it: it works whatever has
             // the keyboard there (Compose's own key events need its content focused).
             val toggle by rememberUpdatedState(toggleFullScreen)
