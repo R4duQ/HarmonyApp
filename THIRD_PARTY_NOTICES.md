@@ -67,6 +67,10 @@ Bundled in desktop/src/main/resources/fonts, each with its license text next to 
   source or a modified version of it.
   The Rust runtime (rust_backend) and its Kotlin bindings are built from source by
   scripts/ci/build-mornye-backend.sh and are not committed as binaries.
+  Harmony modifies it before building: the changes are the patches in
+  scripts/ci/mornye-patches/80b0232ee36a709fcf6a1e8ca4d8182321f319ee/, under the
+  same license (metadata lookups during the transfer; one file over several
+  connections).
 
 ## Mornye downloads on iOS
 

@@ -125,7 +125,7 @@ class SettingsViewModel @Inject constructor(
     fun setAmoled(on: Boolean) = launch { settings.setAmoledDark(on) }
     fun setDynamicColors(on: Boolean) = launch { settings.setDynamicColors(on) }
     fun setChargingOnly(on: Boolean) = launch { settings.setChargingOnlyAnalysis(on) }
-    fun setExperimentalParallelDownloads(on: Boolean) = launch { settings.setExperimentalParallelDownloads(on) }
+    fun setParallelAlbumDownloads(on: Boolean) = launch { settings.setParallelAlbumDownloads(on) }
     fun setOnlineMixEnabled(on: Boolean) = launch { settings.setOnlineMixEnabled(on) }
     fun setOnlineMixOnMobileData(on: Boolean) = launch { settings.setOnlineMixOnMobileData(on) }
     fun setOnlineMixAutoKeep(on: Boolean) = launch { settings.setOnlineMixAutoKeep(on) }
@@ -299,7 +299,7 @@ fun SettingsScreen(
 
         SettingsSection(stringResource(R.string.settings_adding)) {
             SettingSwitch(stringResource(R.string.settings_parallel), stringResource(R.string.settings_parallel_body),
-                state.experimentalParallelDownloads, viewModel::setExperimentalParallelDownloads)
+                state.parallelAlbumDownloads, viewModel::setParallelAlbumDownloads)
             SettingSwitch(
                 stringResource(R.string.settings_dolby_downloads),
                 stringResource(if (viewModel.phonePlaysDolby) R.string.settings_dolby_downloads_body else R.string.settings_dolby_no_decoder),

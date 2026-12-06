@@ -38,12 +38,12 @@ data class UserSettings(
     val dynamicColors: Boolean = true,
     val chargingOnlyAnalysis: Boolean = false,
     /**
-     * An experiment, off unless switched on: albums download two tracks at
-     * once where the download engine can (the Mornye build). It stays an
-     * experiment until it is shown on a phone to shorten an album without
-     * costing playback or failing more often.
+     * Albums download up to three tracks at once where the download engine
+     * can (the Mornye build), back to one at a time while music plays or after
+     * a source says it is asked too often. On unless switched off; the stored
+     * key keeps its old name, so a choice made while it was an experiment stays.
      */
-    val experimentalParallelDownloads: Boolean = false,
+    val parallelAlbumDownloads: Boolean = true,
     /**
      * Swiping Harmony away from Recents while music plays: false (the
      * default, "strict close") stops playback and removes the notification;
@@ -146,7 +146,7 @@ class SettingsRepository @Inject constructor(
             amoledDark = p[Keys.AMOLED] ?: false,
             dynamicColors = p[Keys.DYNAMIC] ?: true,
             chargingOnlyAnalysis = p[Keys.CHARGING_ONLY] ?: false,
-            experimentalParallelDownloads = p[Keys.PARALLEL_DOWNLOADS] ?: false,
+            parallelAlbumDownloads = p[Keys.PARALLEL_DOWNLOADS] ?: true,
             keepPlayingAfterSwipe = p[Keys.KEEP_PLAYING_AFTER_SWIPE] ?: false,
             crossfadeSeconds = (p[Keys.CROSSFADE] ?: 0).coerceIn(0, 12),
             replayGainMode = p[Keys.REPLAYGAIN]
@@ -224,7 +224,7 @@ class SettingsRepository @Inject constructor(
     suspend fun setAmoledDark(on: Boolean) = edit { it[Keys.AMOLED] = on }
     suspend fun setDynamicColors(on: Boolean) = edit { it[Keys.DYNAMIC] = on }
     suspend fun setChargingOnlyAnalysis(on: Boolean) = edit { it[Keys.CHARGING_ONLY] = on }
-    suspend fun setExperimentalParallelDownloads(on: Boolean) = edit { it[Keys.PARALLEL_DOWNLOADS] = on }
+    suspend fun setParallelAlbumDownloads(on: Boolean) = edit { it[Keys.PARALLEL_DOWNLOADS] = on }
 
     suspend fun setKeepPlayingAfterSwipe(on: Boolean) = edit { it[Keys.KEEP_PLAYING_AFTER_SWIPE] = on }
     suspend fun setCrossfadeSeconds(seconds: Int) = edit { it[Keys.CROSSFADE] = seconds.coerceIn(0, 12) }

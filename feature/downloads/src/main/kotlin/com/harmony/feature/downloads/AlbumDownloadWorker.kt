@@ -32,13 +32,13 @@ import java.util.concurrent.TimeUnit
  * Downloads the album queue: every album with [AlbumJourney.queuedAt] set,
  * oldest first, each one's selected tracks in disc and track order.
  *
- * One track at a time. Two at once is an experiment, off unless switched on
- * in Settings, and only on Mornye, whose runtime can take the provider from
- * each request; on SpotiFLAC and Soulseek the provider order (or the peer
- * connection) belongs to the runtime and two downloads would change each
- * other's route mid-transfer. While music plays the album always goes back to
- * one at a time ([SpotiFlacParallelPolicy]). The engine is shared with
- * single-track downloads ([DownloadEngineGate]).
+ * Up to three tracks at once on Mornye, whose runtime can take the provider
+ * from each request (Settings can switch it off); on SpotiFLAC and Soulseek
+ * one at a time, since the provider order (or the peer connection) belongs to
+ * the runtime and two downloads would change each other's route mid-transfer.
+ * While music plays, or for a while after a source says it is asked too
+ * often, the album goes back to one at a time ([SpotiFlacParallelPolicy]).
+ * The engine is shared with single-track downloads ([DownloadEngineGate]).
  *
  * For each track: reuse the same recording if it is already in the library;
  * otherwise download it through the selected engine with the album's tags
@@ -155,19 +155,20 @@ class AlbumDownloadWorker @AssistedInject constructor(
         status.publishActive(ActiveDownload(album.title, album.source, "Preparing ${selected.size} selected tracks…", albumId = album.id))
         // The library as it is now: nothing downloaded here is in it before the scan below.
         val librarySongs = library.observeSongs().first()
-        // One track at a time, unless the two-at-once experiment is switched on in
-        // Settings and the engine can do it (SpotiFlacParallelPolicy).
+        // Several tracks at once where Settings allows it and the engine can do it
+        // (SpotiFlacParallelPolicy); otherwise one at a time.
         var parallel = 1
         if (album.source == "SPOTIFLAC") {
-            spoti.setParallelDownloadsEnabled(settings.settings.first().experimentalParallelDownloads)
+            spoti.setParallelDownloadsEnabled(settings.settings.first().parallelAlbumDownloads)
             parallel = spoti.parallelDownloads
             // Each track's provider ids, looked up while the first ones download.
             spoti.prefetchProviderIdentifiers(selected.filter { it.uri == null }.map { identified(album, it) })
         }
         fun jobsNow(): Int = SpotiFlacParallelPolicy.jobs(
-            experimentOn = parallel > 1,
+            on = parallel > 1,
             runtimeJobs = parallel,
             playing = playback.playerState.value.let { it.isPlaying || it.isBuffering },
+            rateLimited = spoti.rateLimitedRecently,
         )
         val merge = Any()
         var stop = false
@@ -178,7 +179,8 @@ class AlbumDownloadWorker @AssistedInject constructor(
                 // The worker's own check (Pause), not the coroutine scope's.
                 this@AlbumDownloadWorker.ensureActive()
                 turns.acquire()
-                // Music is playing: playback comes first, so the next track waits for the one in flight.
+                // Music is playing (playback comes first), or a source asked to slow down:
+                // the next track waits for the ones in flight.
                 while (inFlight.get() > 0 && jobsNow() == 1) {
                     delay(PLAYBACK_YIELD_MS)
                     this@AlbumDownloadWorker.ensureActive()

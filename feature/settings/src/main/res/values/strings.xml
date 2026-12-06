@@ -58,8 +58,8 @@
     <string name="settings_charging">Analyse only while charging</string>
     <string name="settings_charging_body">Learning your songs\' mood and energy waits for the charger</string>
     <string name="settings_adding">Adding music</string>
-    <string name="settings_parallel">Two album songs at once (experimental)</string>
-    <string name="settings_parallel_body">Faster albums with the Mornye build. One at a time while music plays.</string>
+    <string name="settings_parallel">Up to three album songs at once</string>
+    <string name="settings_parallel_body">Faster albums with the Mornye build. One at a time while music plays, or when a source asks to slow down.</string>
     <string name="settings_sources_note">Sources, the Soulseek account and the download folder are on the Get music page, under From:.</string>
     <string name="settings_tools">Tools</string>
     <string name="settings_edit_tags">Edit tags</string>
