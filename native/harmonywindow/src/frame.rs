@@ -7,7 +7,8 @@ use std::sync::{Mutex, OnceLock};
 use crate::hit::{hit, Hit, Rect};
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -18,13 +19,15 @@ use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW, GetClientRect, GetWindowLongPtrW,
-    GetWindowThreadProcessId, IsWindow, IsZoomed, PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW,
-    SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx, CWPSTRUCT, GA_ROOT, GWL_STYLE, HTBOTTOM,
-    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT,
-    MINMAXINFO, NCCALCSIZE_PARAMS, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SMTO_ABORTIFHUNG, SMTO_NORMAL,
+    GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsZoomed, PostMessageW,
+    RegisterWindowMessageW, SendMessageTimeoutW, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos,
+    SetWindowsHookExW, UnhookWindowsHookEx, CWPSTRUCT, GA_ROOT, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+    HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOP, MINMAXINFO,
+    NCCALCSIZE_PARAMS, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SMTO_ABORTIFHUNG, SMTO_NORMAL,
     SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SWP_NOZORDER, WH_CALLWNDPROC, WM_GETMINMAXINFO, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY,
-    WM_NCHITTEST, WM_SYSCOMMAND, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    SWP_NOSIZE, SWP_NOZORDER, WH_CALLWNDPROC, WINDOWPLACEMENT, WM_GETMINMAXINFO, WM_NCACTIVATE, WM_NCCALCSIZE,
+    WM_NCDESTROY, WM_NCHITTEST, WM_SYSCOMMAND, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    WS_THICKFRAME,
 };
 
 /// The subclasses' ids: one for the window, one for the windows inside it.
@@ -40,6 +43,16 @@ pub const MAX_HOLES: usize = 8;
 struct Frame {
     caption: i32,
     holes: [Rect; MAX_HOLES],
+    /// Set while the window fills its monitor (full screen): what it goes back to.
+    full: Option<Restore>,
+}
+
+/// A window's style and place before it went full screen.
+#[derive(Clone, Copy)]
+struct Restore {
+    style: u32,
+    placement: WINDOWPLACEMENT,
+    rect: RECT,
 }
 
 fn frames() -> &'static Mutex<HashMap<isize, Frame>> {
@@ -175,9 +188,31 @@ unsafe fn border_y(hwnd: HWND) -> i32 {
     GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
 }
 
+/// Where the window goes maximized, and its monitor, in screen pixels: the
+/// monitor's work area plus the sizing border that hangs over its edges
+/// (WM_NCCALCSIZE then keeps the app inside the work area). Full screen,
+/// maximized (again, after a minimize, say) is the whole monitor.
+unsafe fn maximized(hwnd: HWND) -> Option<(RECT, RECT)> {
+    let mut m: MONITORINFO = std::mem::zeroed();
+    m.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if monitor.is_null() || GetMonitorInfoW(monitor, &mut m) == 0 {
+        return None;
+    }
+    if is_fullscreen(hwnd) {
+        return Some((m.rcMonitor, m.rcMonitor));
+    }
+    let (w, bx, by) = (m.rcWork, border(hwnd), border_y(hwnd));
+    Some((RECT { left: w.left - bx, top: w.top - by, right: w.right + bx, bottom: w.bottom + by }, m.rcMonitor))
+}
+
 /// What the screen point in [lparam] is on the window [frame_hwnd], if we frame it.
 unsafe fn hit_at(frame_hwnd: HWND, lparam: LPARAM) -> Option<Hit> {
     let frame = with_frame(frame_hwnd, |f| *f)?;
+    // Full screen: no title bar to move it by, no edges to resize it by.
+    if frame.full.is_some() {
+        return Some(Hit::Client);
+    }
     let mut p = POINT { x: (lparam & 0xFFFF) as i16 as i32, y: ((lparam >> 16) & 0xFFFF) as i16 as i32 };
     ScreenToClient(frame_hwnd, &mut p);
     let mut rc: RECT = std::mem::zeroed();
@@ -198,8 +233,9 @@ unsafe extern "system" fn frame_proc(
         WM_NCCALCSIZE if wparam != 0 => {
             // The whole window is the app's. A maximized window hangs over the
             // monitor's edges by the sizing border: keep it to the work area.
+            // A full screen window keeps the whole monitor, taskbar's place included.
             let params = &mut *(lparam as *mut NCCALCSIZE_PARAMS);
-            if IsZoomed(hwnd) != 0 {
+            if IsZoomed(hwnd) != 0 && !is_fullscreen(hwnd) {
                 let r = &mut params.rgrc[0];
                 let mut info: MONITORINFO = std::mem::zeroed();
                 info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
@@ -222,20 +258,18 @@ unsafe extern "system" fn frame_proc(
         }
         WM_GETMINMAXINFO => {
             // AWT fills in the smallest size; Windows' maximized size is set
-            // here: the monitor's work area, plus the border that hangs over
-            // its edges (WM_NCCALCSIZE then keeps the app inside the work area).
+            // here (see [maximized]).
             let result = DefSubclassProc(hwnd, msg, wparam, lparam);
             let info = &mut *(lparam as *mut MINMAXINFO);
-            let mut m: MONITORINFO = std::mem::zeroed();
-            m.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            if !monitor.is_null() && GetMonitorInfoW(monitor, &mut m) != 0 {
-                let (work, mon) = (m.rcWork, m.rcMonitor);
-                let (bx, by) = (border(hwnd), border_y(hwnd));
-                info.ptMaxPosition = POINT { x: work.left - mon.left - bx, y: work.top - mon.top - by };
-                info.ptMaxSize = POINT { x: work.right - work.left + 2 * bx, y: work.bottom - work.top + 2 * by };
+            if let Some((r, mon)) = maximized(hwnd) {
+                info.ptMaxPosition = POINT { x: r.left - mon.left, y: r.top - mon.top };
+                info.ptMaxSize = POINT { x: r.right - r.left, y: r.bottom - r.top };
                 info.ptMaxTrackSize.x = info.ptMaxTrackSize.x.max(info.ptMaxSize.x);
                 info.ptMaxTrackSize.y = info.ptMaxTrackSize.y.max(info.ptMaxSize.y);
+                // On a display smaller than the app's smallest size, the window
+                // may be as small as the display: maximized and full screen fit it.
+                info.ptMinTrackSize.x = info.ptMinTrackSize.x.min(info.ptMaxSize.x);
+                info.ptMinTrackSize.y = info.ptMinTrackSize.y.min(info.ptMaxSize.y);
             }
             result
         }
@@ -339,13 +373,7 @@ unsafe fn install_here(hwnd: HWND) -> bool {
         SetWindowLongPtrW(hwnd, GWL_STYLE, wanted as isize);
     }
     // Rounded corners on Windows 11 (ignored before it).
-    let round = DWMWCP_ROUND;
-    DwmSetWindowAttribute(
-        hwnd,
-        DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-        &round as *const _ as *const c_void,
-        std::mem::size_of_val(&round) as u32,
-    );
+    corners(hwnd, DWMWCP_ROUND);
     // The system's shadow, on Windows 10 too.
     let margins = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 1 };
     DwmExtendFrameIntoClientArea(hwnd, &margins);
@@ -358,6 +386,107 @@ unsafe fn install_here(hwnd: HWND) -> bool {
         0,
         SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
     );
+    true
+}
+
+/// Rounded or square corners, on Windows 11 (ignored before it).
+unsafe fn corners(hwnd: HWND, preference: DWM_WINDOW_CORNER_PREFERENCE) {
+    DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+        &preference as *const _ as *const c_void,
+        std::mem::size_of_val(&preference) as u32,
+    );
+}
+
+/// Whether the window [hwnd] is in fills its monitor (see [set_fullscreen]).
+///
+/// # Safety
+/// [hwnd] must be a window of this process.
+pub unsafe fn is_fullscreen(hwnd: HWND) -> bool {
+    with_frame(root(hwnd), |f| f.full.is_some()).unwrap_or(false)
+}
+
+/// Full screen (F11): the window covers its whole monitor, taskbar included,
+/// with square corners, and can't be moved or resized; off, it goes back to
+/// where and how it was (maximized or not). Only for a window [install] framed;
+/// false if it isn't one.
+///
+/// # Safety
+/// [hwnd] must be a window of this process.
+pub unsafe fn set_fullscreen(hwnd: HWND, on: bool) -> bool {
+    if hwnd.is_null() || IsWindow(hwnd) == 0 {
+        return false;
+    }
+    let hwnd = root(hwnd);
+    on_window_thread(hwnd, || fullscreen_here(hwnd, on)).unwrap_or(false)
+}
+
+/// [set_fullscreen], on the window's own thread. As Windows' own guidance
+/// does it: take away the caption and sizing border, then cover the monitor;
+/// coming back, the style and the saved placement are put back.
+unsafe fn fullscreen_here(hwnd: HWND, on: bool) -> bool {
+    let Some(full) = with_frame(hwnd, |f| f.full) else { return false };
+    if on == full.is_some() {
+        return true;
+    }
+    let keep = SWP_NOOWNERZORDER | SWP_FRAMECHANGED;
+    match full {
+        None => {
+            let mut placement: WINDOWPLACEMENT = std::mem::zeroed();
+            placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            let mut rect: RECT = std::mem::zeroed();
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if GetWindowPlacement(hwnd, &mut placement) == 0
+                || GetWindowRect(hwnd, &mut rect) == 0
+                || monitor.is_null()
+                || GetMonitorInfoW(monitor, &mut info) == 0
+            {
+                return false;
+            }
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            with_frame(hwnd, |f| f.full = Some(Restore { style, placement, rect }));
+            SetWindowLongPtrW(hwnd, GWL_STYLE, (style & !(WS_CAPTION | WS_THICKFRAME)) as isize);
+            corners(hwnd, DWMWCP_DONOTROUND);
+            let m = info.rcMonitor;
+            SetWindowPos(hwnd, HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top, keep);
+        }
+        Some(restore) => {
+            with_frame(hwnd, |f| f.full = None);
+            SetWindowLongPtrW(hwnd, GWL_STYLE, restore.style as isize);
+            corners(hwnd, DWMWCP_ROUND);
+            SetWindowPlacement(hwnd, &restore.placement);
+            match maximized(hwnd).filter(|_| IsZoomed(hwnd) != 0) {
+                // Maximized before, and still: back to the work area (an already
+                // maximized window isn't moved by SetWindowPlacement).
+                Some((r, _)) => SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    keep | SWP_NOZORDER | SWP_NOACTIVATE,
+                ),
+                // Exactly where it was: SetWindowPlacement tidies a window that
+                // doesn't fit the work area into it.
+                None => {
+                    let r = restore.rect;
+                    SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        keep | SWP_NOZORDER | SWP_NOACTIVATE,
+                    )
+                }
+            };
+        }
+    }
     true
 }
 
@@ -445,6 +574,16 @@ pub extern "system" fn Java_com_harmony_desktop_NativeWindow_setHole(
     bottom: i32,
 ) {
     guard((), || unsafe { set_hole(hwnd as isize as HWND, index.max(0) as usize, Rect { left, top, right, bottom }) });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_harmony_desktop_NativeWindow_setFullscreen(
+    _env: Env,
+    _class: Class,
+    hwnd: i64,
+    on: BOOL,
+) -> BOOL {
+    guard(0, || unsafe { set_fullscreen(hwnd as isize as HWND, on != 0) } as BOOL)
 }
 
 #[no_mangle]

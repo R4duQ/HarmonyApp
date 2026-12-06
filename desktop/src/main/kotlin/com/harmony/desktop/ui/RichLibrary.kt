@@ -231,8 +231,8 @@ fun RichAlbumsPage(app: DesktopApp, loader: ImageLoader) {
                     FocusButton(focus.total, focusOpen) { focusOpen = !focusOpen }
                     RSelect(sort, AlbumSorts, { app.user.setPref("albumSort", it) }, icon = RichIcons.Sort)
                     listOf("All", "Lossless", "Hi-res", "Played").forEach { q -> RChip(q, q == quick, { app.user.setPref("albumQuick", q) }, tag = "albums_quick_$q") }
-                    Spacer(Modifier.weight(1f))
-                    RFilterField(filter, { filter = it }, "Filter albums", tag = "albums_filter")
+                    // What's left of the row: the filter narrows in a small window instead of pushing the view buttons out.
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { RFilterField(filter, { filter = it }, "Filter albums", tag = "albums_filter") }
                     RIconButton(RichIcons.Grid, "Grid", { app.user.setPref("albumGrid", true) }, size = 32.dp, iconSize = 15.dp, fill = if (grid) c.selected else Color.Transparent, tint = if (grid) c.accent else c.muted)
                     RIconButton(RichIcons.ListIcon, "List", { app.user.setPref("albumGrid", false) }, size = 32.dp, iconSize = 15.dp, fill = if (!grid) c.selected else Color.Transparent, tint = if (!grid) c.accent else c.muted)
                 }

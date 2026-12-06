@@ -103,18 +103,21 @@ fun BoxScope.PlayerOverlay(
     if (popover != null) {
         Box(Modifier.matchParentSize().clickable(remember { MutableInteractionSource() }, indication = null, onClick = onClose))
         val bottom = with(density) { (rootSize.height - fx.playerTop).toDp() } + 10.dp
+        // The room between the title bar (52) and the player: a popover taller than
+        // that (a short window) scrolls instead of going under the title bar.
+        val room = (with(density) { fx.playerTop.toDp() } - 52.dp - 20.dp).coerceAtLeast(240.dp)
         val open = remember(popover) { Animatable(0f) }
         LaunchedEffect(popover) { open.animateTo(1.4f, tween(1400, easing = LinearEasing)) }
         val t = open.value
         when (popover) {
             PlayerPopover.SIGNAL -> {
                 val right = with(density) { (rootSize.width - fx.signalAnchor.right).toDp() } - 140.dp
-                SignalPathPanel(app, t, onClose, onOpenSoundStudio, Modifier.align(Alignment.BottomEnd).padding(end = right.coerceAtLeast(16.dp), bottom = bottom))
+                SignalPathPanel(app, t, onClose, onOpenSoundStudio, Modifier.align(Alignment.BottomEnd).padding(end = right.coerceAtLeast(16.dp), bottom = bottom).heightIn(max = room))
             }
-            PlayerPopover.VOLUME -> VolumePanel(app, t, onClose, onOpenSoundStudio, onOpenDeviceSetup, onOpenConnect, Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = bottom))
+            PlayerPopover.VOLUME -> VolumePanel(app, t, onClose, onOpenSoundStudio, onOpenDeviceSetup, onOpenConnect, Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = bottom).heightIn(max = room))
             PlayerPopover.MORE -> {
                 val right = with(density) { (rootSize.width - fx.moreAnchor.right).toDp() }
-                MoreMenu(app, t, onClose, onOpenAlbum, onOpenArtist, onFileInfo, Modifier.align(Alignment.BottomEnd).padding(end = right.coerceAtLeast(8.dp), bottom = bottom))
+                MoreMenu(app, t, onClose, onOpenAlbum, onOpenArtist, onFileInfo, Modifier.align(Alignment.BottomEnd).padding(end = right.coerceAtLeast(8.dp), bottom = bottom).heightIn(max = room))
             }
         }
     }
@@ -136,6 +139,7 @@ private fun Panel(width: Dp, t: Float, modifier: Modifier, tag: String, content:
             .border(1.dp, c.line, RoundedCornerShape(12.dp))
             .clickable(remember { MutableInteractionSource() }, indication = null) {}
             .testTag(tag)
+            .verticalScroll(rememberScrollState())
             .padding(17.dp),
         content = content,
     )
@@ -198,7 +202,7 @@ private fun SignalPathPanel(app: DesktopApp, t: Float, onClose: () -> Unit, onOp
             else "Nothing changes the audio on its way: you hear the file as it was made.",
             Modifier.rise(t, 1).padding(top = 12.dp), size = 12.sp, maxLines = 2, lineHeight = 17.sp,
         )
-        Column(Modifier.padding(top = 12.dp).heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+        Column(Modifier.padding(top = 12.dp)) {
             stages.forEachIndexed { i, s ->
                 Row(Modifier.rise(t, 2 + i).fillMaxWidth().height(if (i == stages.lastIndex) 52.dp else 58.dp)) {
                     Box(Modifier.width(18.dp).fillMaxSize()) {

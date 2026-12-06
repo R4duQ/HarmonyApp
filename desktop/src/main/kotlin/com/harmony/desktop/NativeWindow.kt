@@ -7,7 +7,7 @@ import java.util.logging.Logger
  * Harmony for Windows' window frame, in Rust (native/harmonywindow): the
  * window gets Windows' own rounded corners, shadow and animations (opening,
  * minimizing, maximizing, restoring), and Windows moves, snaps and resizes it
- * from the app's own title bar.
+ * from the app's own title bar. F11 makes it full screen.
  *
  * Absent (another system, or the library missing), [available] is false and
  * the window does all of that itself, as before.
@@ -49,6 +49,18 @@ object NativeWindow {
     @JvmStatic external fun setHole(hwnd: Long, index: Int, left: Int, top: Int, right: Int, bottom: Int)
 
     @JvmStatic external fun command(hwnd: Long, cmd: Int): Int
+
+    @JvmStatic external fun setFullscreen(hwnd: Long, on: Int): Int
+
+    /** Full screen on or off (F11): true when the window is now as asked. */
+    fun fullScreen(hwnd: Long, on: Boolean): Boolean {
+        val ok = runCatching { setFullscreen(hwnd, if (on) 1 else 0) != 0 }.getOrElse {
+            log.warning("Full screen failed: $it")
+            false
+        }
+        if (ok) log.info(if (on) "Full screen on" else "Full screen off") else log.warning("Full screen could not be turned ${if (on) "on" else "off"}")
+        return ok
+    }
 
     /** Frames the window [hwnd] is in; false when it can't (then the app does it all itself). */
     fun tryInstall(hwnd: Long): Boolean {

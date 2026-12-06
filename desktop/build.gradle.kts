@@ -44,7 +44,13 @@ tasks.test {
     (findProperty("ffmpegDir") as String?)?.let { systemProperty("harmony.ffmpeg.dir", it) }
     // The ten-minute Connect fault simulation (ConnectSoakTest) runs only when asked: -PconnectSoak=true.
     (findProperty("connectSoak") as String?)?.let { systemProperty("connect.soak", it) }
-    systemProperty("screenshots.dir", layout.buildDirectory.dir("screenshots").get().asFile.absolutePath)
+    // Screenshots at another window size: -PshotsWidth=1100 -PshotsHeight=700 (into build/screenshots-1100x700).
+    val shotsWidth = findProperty("shotsWidth") as String?
+    val shotsHeight = findProperty("shotsHeight") as String?
+    shotsWidth?.let { systemProperty("shots.width", it) }
+    shotsHeight?.let { systemProperty("shots.height", it) }
+    val shotsDir = if (shotsWidth != null || shotsHeight != null) "screenshots-${shotsWidth ?: 1280}x${shotsHeight ?: 820}" else "screenshots"
+    systemProperty("screenshots.dir", layout.buildDirectory.dir(shotsDir).get().asFile.absolutePath)
     testLogging { events("passed", "failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
 

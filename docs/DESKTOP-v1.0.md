@@ -31,7 +31,13 @@ say "Windows protected your PC": choose **More info**, then **Run anyway**.
 - **A real Windows window.** Rounded corners and the system's shadow (Windows 11), Windows'
   own animations when the window opens, minimizes, maximizes and comes back, and Snap: drag
   the title bar to an edge, double-click it to maximize, right-click it for the window menu.
-  Maximized, it stops at the taskbar.
+  Maximized, it stops at the taskbar. **F11** makes it full screen, over the taskbar too;
+  F11 again, or the button next to Close, puts it back.
+- **Any window size.** From the smallest window (1100 × 700, a 1366 × 768 laptop) to 1440p
+  and 4K: the sidebar tightens in a short window, popovers scroll instead of running off the
+  top, the Parametric EQ puts the preamp under the bands in a narrow one, and the cover on
+  Now playing grows on a large screen. On a display smaller than that, the window starts at
+  the display's size, and maximized or full screen it fits the display exactly.
 - **Search.** The search at the top opens a page of its own: one big field, ideas to try in it,
   and, before you type, **Recently played**: the songs you listened to on this computer and on
   your phone (linked, or through Connect), newest first, by where they played. Pick one to play

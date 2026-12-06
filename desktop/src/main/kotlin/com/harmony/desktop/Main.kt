@@ -11,10 +11,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
@@ -27,6 +29,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
@@ -34,6 +37,9 @@ import com.harmony.desktop.ui.HarmonyDesktopApp
 import com.harmony.desktop.ui.WindowChrome
 import java.awt.Cursor
 import java.awt.GraphicsEnvironment
+import java.awt.KeyEventDispatcher
+import java.awt.KeyboardFocusManager
+import java.awt.event.KeyEvent
 import java.awt.MouseInfo
 import java.awt.Point
 import java.awt.Rectangle
@@ -42,12 +48,39 @@ fun main() {
     AppDirs.startFileLog()
     val app = DesktopApp.create()
     application {
-        val state = rememberWindowState(size = DpSize(1280.dp, 820.dp))
+        // A display smaller than the window's usual size (a 1366x768 laptop at 125%,
+        // say): the window starts, and may shrink to, the size of the display.
+        val screen = remember { GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds }
+        val size = DpSize(minOf(1280, screen.width).dp, minOf(820, screen.height).dp)
+        val fits = screen.width >= 1280 + 96 && screen.height >= 820 + 96
+        val state = rememberWindowState(
+            size = size,
+            position = if (fits) WindowPosition.PlatformDefault else WindowPosition(
+                (screen.x + (screen.width - size.width.value.toInt()) / 2).dp,
+                (screen.y + (screen.height - size.height.value.toInt()) / 2).dp,
+            ),
+        )
         // With the native frame (Windows), the window is framed before it shows,
         // so Windows animates its opening too; it shows after a moment regardless.
         val native = NativeWindow.available
         var visible by remember { mutableStateOf(!native) }
         if (native) LaunchedEffect(Unit) { delay(2_500); visible = true }
+        // The framed window's handle, once the native frame is on.
+        var hwnd by remember { mutableStateOf(0L) }
+        // Full screen (F11). Framed, Windows' way (NativeWindow); otherwise Compose's.
+        var nativeFull by remember { mutableStateOf(false) }
+        var beforeFull by remember { mutableStateOf(WindowPlacement.Floating) }
+        val fullScreen = if (hwnd != 0L) nativeFull else state.placement == WindowPlacement.Fullscreen
+        val toggleFullScreen = {
+            if (hwnd != 0L) {
+                if (NativeWindow.fullScreen(hwnd, !nativeFull)) nativeFull = !nativeFull
+            } else if (state.placement == WindowPlacement.Fullscreen) {
+                state.placement = beforeFull
+            } else {
+                beforeFull = state.placement
+                state.placement = WindowPlacement.Fullscreen
+            }
+        }
         // Harmony draws its own title bar (as designed). On Windows the frame is
         // Windows' own, hidden (NativeWindow): rounded corners, shadow, its
         // animations, Snap. Without it, the window moves, resizes and maximizes itself.
@@ -57,13 +90,29 @@ fun main() {
             state = state,
             visible = visible,
             undecorated = true,
-            onPreviewKeyEvent = { com.harmony.desktop.ui.Shortcuts.handler?.invoke(it) ?: false },
+            onPreviewKeyEvent = { e -> com.harmony.desktop.ui.Shortcuts.handler?.invoke(e) ?: false },
         ) {
-            window.minimumSize = java.awt.Dimension(1100, 700)
+            // Once: setting it again would grow a window that is smaller (maximized or
+            // full screen on a small display) back to it.
+            remember { window.minimumSize = java.awt.Dimension(minOf(1100, screen.width), minOf(700, screen.height)) }
+            // F11, taken before anything in the window sees it: it works whatever has
+            // the keyboard there (Compose's own key events need its content focused).
+            val toggle by rememberUpdatedState(toggleFullScreen)
+            DisposableEffect(Unit) {
+                val held = booleanArrayOf(false) // Held down, F11 repeats: only the first press counts.
+                val f11 = KeyEventDispatcher { e ->
+                    if (e.keyCode != KeyEvent.VK_F11) return@KeyEventDispatcher false
+                    if (e.id == KeyEvent.KEY_PRESSED && !held[0]) toggle()
+                    held[0] = e.id == KeyEvent.KEY_PRESSED
+                    true
+                }
+                val keys = KeyboardFocusManager.getCurrentKeyboardFocusManager()
+                keys.addKeyEventDispatcher(f11)
+                onDispose { keys.removeKeyEventDispatcher(f11) }
+            }
             // Every size drawn on its own (desktop/tools/icons.py): Windows picks the one
             // for the title bar, the taskbar and Alt+Tab at the display's scale.
             remember { window.iconImages = harmonyIcons() }
-            var hwnd by remember { mutableStateOf(0L) }
             if (native) LaunchedEffect(Unit) {
                 if (!window.isDisplayable) window.addNotify()
                 val handle = window.windowHandle.takeIf { it != 0L } ?: runCatching { NativeWindow.findFrame() }.getOrDefault(0L)
@@ -81,6 +130,8 @@ fun main() {
                     dragArea = Modifier,
                     reportCaption = { NativeWindow.setCaption(hwnd, it) },
                     reportHole = { i, r -> NativeWindow.setHole(hwnd, i, r.left.toInt(), r.top.toInt(), r.right.roundUp(), r.bottom.roundUp()) },
+                    fullScreen = fullScreen,
+                    onToggleFullScreen = toggleFullScreen,
                 )
             } else {
                 WindowChrome(
@@ -88,12 +139,14 @@ fun main() {
                     onMinimize = { state.isMinimized = true },
                     onToggleMaximize = { toggleMaximized(window, state) },
                     onClose = { app.close(); exitApplication() },
-                    dragArea = Modifier.moveWindow(window, state),
+                    dragArea = if (fullScreen) Modifier else Modifier.moveWindow(window, state),
+                    fullScreen = fullScreen,
+                    onToggleFullScreen = toggleFullScreen,
                 )
             }
             Box(Modifier.fillMaxSize()) {
                 HarmonyDesktopApp(app, chrome)
-                if (!maximized && !framed) ResizeEdges(window)
+                if (!maximized && !fullScreen && !framed) ResizeEdges(window)
             }
         }
     }

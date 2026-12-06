@@ -93,7 +93,7 @@ fun NowPlayingScreen(app: DesktopApp, loader: ImageLoader, tab: Int, onPopover: 
         val now = np!!
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val side = (maxWidth * 0.066f).coerceIn(28.dp, 96.dp)
-            val cover = minOf(maxWidth * 0.31f, maxHeight - 340.dp).coerceIn(220.dp, 440.dp)
+            val cover = minOf(maxWidth * 0.31f, maxHeight - 340.dp).coerceIn(220.dp, 600.dp)
             Column(Modifier.fillMaxSize()) {
                 NpTopBar(app, now, track, tab, popover, onPopover, onFileInfo)
                 Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = side).padding(top = 30.dp), horizontalArrangement = Arrangement.spacedBy(side.coerceAtMost(72.dp))) {
