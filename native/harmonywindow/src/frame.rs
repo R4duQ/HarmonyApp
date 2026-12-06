@@ -19,14 +19,15 @@ use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW, GetClientRect, GetWindowLongPtrW,
-    GetWindowPlacement, GetWindowThreadProcessId, IsWindow, IsZoomed, PostMessageW, RegisterWindowMessageW,
-    SendMessageTimeoutW, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx,
-    CWPSTRUCT, GA_ROOT, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
-    HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOP, MINMAXINFO, NCCALCSIZE_PARAMS, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE,
-    SC_RESTORE, SMTO_ABORTIFHUNG, SMTO_NORMAL, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, WH_CALLWNDPROC, WINDOWPLACEMENT,
-    WM_GETMINMAXINFO, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_SYSCOMMAND, WS_CAPTION,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsZoomed, PostMessageW,
+    RegisterWindowMessageW, SendMessageTimeoutW, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos,
+    SetWindowsHookExW, UnhookWindowsHookEx, CWPSTRUCT, GA_ROOT, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+    HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOP, MINMAXINFO,
+    NCCALCSIZE_PARAMS, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SMTO_ABORTIFHUNG, SMTO_NORMAL,
+    SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, WH_CALLWNDPROC, WINDOWPLACEMENT, WM_GETMINMAXINFO, WM_NCACTIVATE, WM_NCCALCSIZE,
+    WM_NCDESTROY, WM_NCHITTEST, WM_SYSCOMMAND, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    WS_THICKFRAME,
 };
 
 /// The subclasses' ids: one for the window, one for the windows inside it.
@@ -51,6 +52,7 @@ struct Frame {
 struct Restore {
     style: u32,
     placement: WINDOWPLACEMENT,
+    rect: RECT,
 }
 
 fn frames() -> &'static Mutex<HashMap<isize, Frame>> {
@@ -264,6 +266,10 @@ unsafe extern "system" fn frame_proc(
                 info.ptMaxSize = POINT { x: r.right - r.left, y: r.bottom - r.top };
                 info.ptMaxTrackSize.x = info.ptMaxTrackSize.x.max(info.ptMaxSize.x);
                 info.ptMaxTrackSize.y = info.ptMaxTrackSize.y.max(info.ptMaxSize.y);
+                // On a display smaller than the app's smallest size, the window
+                // may be as small as the display: maximized and full screen fit it.
+                info.ptMinTrackSize.x = info.ptMinTrackSize.x.min(info.ptMaxSize.x);
+                info.ptMinTrackSize.y = info.ptMinTrackSize.y.min(info.ptMaxSize.y);
             }
             result
         }
@@ -431,15 +437,17 @@ unsafe fn fullscreen_here(hwnd: HWND, on: bool) -> bool {
             placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
             let mut info: MONITORINFO = std::mem::zeroed();
             info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            let mut rect: RECT = std::mem::zeroed();
             let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
             if GetWindowPlacement(hwnd, &mut placement) == 0
+                || GetWindowRect(hwnd, &mut rect) == 0
                 || monitor.is_null()
                 || GetMonitorInfoW(monitor, &mut info) == 0
             {
                 return false;
             }
             let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-            with_frame(hwnd, |f| f.full = Some(Restore { style, placement }));
+            with_frame(hwnd, |f| f.full = Some(Restore { style, placement, rect }));
             SetWindowLongPtrW(hwnd, GWL_STYLE, (style & !(WS_CAPTION | WS_THICKFRAME)) as isize);
             corners(hwnd, DWMWCP_DONOTROUND);
             let m = info.rcMonitor;
@@ -462,8 +470,19 @@ unsafe fn fullscreen_here(hwnd: HWND, on: bool) -> bool {
                     r.bottom - r.top,
                     keep | SWP_NOZORDER | SWP_NOACTIVATE,
                 ),
+                // Exactly where it was: SetWindowPlacement tidies a window that
+                // doesn't fit the work area into it.
                 None => {
-                    SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, keep | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER)
+                    let r = restore.rect;
+                    SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        keep | SWP_NOZORDER | SWP_NOACTIVATE,
+                    )
                 }
             };
         }

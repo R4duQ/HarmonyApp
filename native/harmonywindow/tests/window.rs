@@ -4,15 +4,15 @@
 
 use harmonywindow::hit::Rect;
 use harmonywindow::{install, is_fullscreen, set_caption, set_fullscreen, set_hole};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, GetWindowLongPtrW,
     GetWindowRect, IsZoomed, PostThreadMessageW, RegisterClassW, SendMessageW, SetWindowPos, ShowWindow,
-    TranslateMessage, GWL_STYLE, HTCAPTION, HTCLIENT, HTLEFT, HTTOPRIGHT, HTTRANSPARENT, MSG, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_MAXIMIZE, SW_SHOWNOACTIVATE, WM_NCHITTEST, WM_QUIT, WNDCLASSW, WS_CAPTION, WS_CHILD,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
+    TranslateMessage, GWL_STYLE, HTCAPTION, HTCLIENT, HTLEFT, HTTOPRIGHT, HTTRANSPARENT, MINMAXINFO, MSG,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_MAXIMIZE, SW_SHOWNOACTIVATE, WM_GETMINMAXINFO, WM_NCHITTEST, WM_QUIT, WNDCLASSW,
+    WS_CAPTION, WS_CHILD, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
 };
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -23,9 +23,24 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
+/// Like AWT on a display smaller than the app's smallest size: a smallest
+/// size bigger than the monitor.
+unsafe extern "system" fn too_big(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let result = DefWindowProcW(hwnd, msg, w, l);
+    if msg == WM_GETMINMAXINFO {
+        let m = monitor(hwnd);
+        (*(l as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: m.2 - m.0 + 200, y: m.3 - m.1 + 200 };
+    }
+    result
+}
+
 /// An undecorated window, as AWT makes one.
 unsafe fn popup() -> HWND {
-    let class = wide("HarmonyWindowTest");
+    window("HarmonyWindowTest", proc)
+}
+
+unsafe fn window(name: &str, proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT) -> HWND {
+    let class = wide(name);
     let instance = GetModuleHandleW(std::ptr::null());
     let wc =
         WNDCLASSW { lpfnWndProc: Some(proc), hInstance: instance, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
@@ -250,6 +265,26 @@ fn full_screen_from_maximized_goes_back_to_maximized() {
         assert!(set_fullscreen(hwnd, false));
         assert_ne!(IsZoomed(hwnd), 0, "maximized again");
         assert_eq!(rect(hwnd), maximized);
+        DestroyWindow(hwnd);
+    }
+}
+
+#[test]
+fn a_display_smaller_than_the_smallest_size_is_still_filled_exactly() {
+    unsafe {
+        let hwnd = window("HarmonyWindowTestTooBig", too_big);
+        assert!(install(hwnd));
+        let m = monitor(hwnd);
+        SetWindowPos(hwnd, std::ptr::null_mut(), m.0 + 40, m.1 + 30, 600, 400, SWP_NOZORDER | SWP_NOACTIVATE);
+        let before = rect(hwnd);
+
+        assert!(set_fullscreen(hwnd, true));
+        assert_eq!(rect(hwnd), m, "the monitor, not the smallest size");
+        assert!(set_fullscreen(hwnd, false));
+        assert_eq!(rect(hwnd), before, "exactly where it was, though it doesn't fit the work area");
+
+        ShowWindow(hwnd, SW_MAXIMIZE);
+        assert!(client(hwnd).0 <= m.2 - m.0 && client(hwnd).1 <= m.3 - m.1, "maximized fits the monitor");
         DestroyWindow(hwnd);
     }
 }
