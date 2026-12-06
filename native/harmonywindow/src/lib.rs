@@ -14,7 +14,9 @@
 //!   (move, double-click to maximize, Snap, the system menu) are. The title bar's
 //!   buttons and search field are "holes", reported by the app, that stay the
 //!   app's own;
-//! - on Windows 11, the corners are rounded and the shadow is the system's.
+//! - on Windows 11, the corners are rounded and the shadow is the system's;
+//! - full screen (F11) takes the caption and sizing border away and covers the
+//!   whole monitor, taskbar included; leaving it puts the window back.
 //!
 //! The Kotlin side is `com.harmony.desktop.NativeWindow`. On other systems
 //! this library is empty.

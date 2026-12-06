@@ -76,7 +76,8 @@ jobs:
 
       - name: Open Harmony and check its window
         # The real app, as built: its window must have the native frame (rounded
-        # corners, Windows' animations, Snap). A picture of it is kept with the build.
+        # corners, Windows' animations, Snap), and F11 must make it full screen and
+        # put it back. Pictures of it are kept with the build.
         shell: pwsh
         timeout-minutes: 5
         run: |
@@ -97,6 +98,9 @@ jobs:
             [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
             [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
             [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
           }
           "@
           [Win]::SetProcessDPIAware() | Out-Null
@@ -123,13 +127,39 @@ jobs:
             $corner = $bmp.Clone((New-Object System.Drawing.Rectangle ($r.Left - $x), ($r.Top - $y), 40, 40), $bmp.PixelFormat)
             $corner.Save("desktop\build\screenshots\app-window-corner.png")
           }
+          # F11: the whole monitor, taskbar included; F11 again: back where it was.
+          if ($hwnd -ne [IntPtr]::Zero) {
+            $rectText = { param($q) "$($q.Left),$($q.Top),$($q.Right),$($q.Bottom)" }
+            $before = New-Object Win+RECT
+            [Win]::GetWindowRect($hwnd, [ref]$before) | Out-Null
+            # A tap of Alt lets this script bring the window to the front.
+            [Win]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [Win]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+            [Win]::SetForegroundWindow($hwnd) | Out-Null
+            Start-Sleep -Milliseconds 800
+            Write-Host "In front: $([Win]::GetForegroundWindow() -eq $hwnd)"
+            [System.Windows.Forms.SendKeys]::SendWait('{F11}')
+            Start-Sleep -Seconds 3
+            $full = New-Object Win+RECT
+            [Win]::GetWindowRect($hwnd, [ref]$full) | Out-Null
+            $mon = [System.Windows.Forms.Screen]::FromHandle($hwnd).Bounds
+            $shot = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+            [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen(0, 0, 0, 0, $shot.Size)
+            $shot.Save("desktop\build\screenshots\app-window-fullscreen.png")
+            [System.Windows.Forms.SendKeys]::SendWait('{F11}')
+            Start-Sleep -Seconds 3
+            $back = New-Object Win+RECT
+            [Win]::GetWindowRect($hwnd, [ref]$back) | Out-Null
+            Write-Host "Window $(& $rectText $before); full screen $(& $rectText $full) on monitor $($mon.Left),$($mon.Top),$($mon.Right),$($mon.Bottom); back $(& $rectText $back)"
+          }
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           Get-Content $log -ErrorAction SilentlyContinue
           if (-not (Select-String -Path $log -Pattern 'Native window frame on' -Quiet)) { throw 'The window did not get its native frame' }
           if ($hwnd -ne [IntPtr]::Zero) {
             if (($style -band 0x00040000) -eq 0 -or ($style -band 0x80000000) -ne 0) { throw 'The window does not have the frame styles' }
+            if ($full.Left -ne $mon.Left -or $full.Top -ne $mon.Top -or $full.Right -ne $mon.Right -or $full.Bottom -ne $mon.Bottom) { throw 'F11 did not make the window full screen' }
+            if ((& $rectText $back) -ne (& $rectText $before)) { throw 'F11 again did not put the window back' }
           }
-          Write-Host 'Native window frame: OK'
+          Write-Host 'Native window frame and full screen: OK'
 
       - uses: actions/upload-artifact@v4
         if: always()

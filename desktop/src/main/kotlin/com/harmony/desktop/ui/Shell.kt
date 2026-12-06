@@ -75,6 +75,9 @@ class WindowChrome(
     val reportCaption: (Int) -> Unit = {},
     /** Where the bar's own controls are, in window pixels, so Windows leaves them to the app. */
     val reportHole: (Int, androidx.compose.ui.geometry.Rect) -> Unit = { _, _ -> },
+    /** Full screen (F11): the whole monitor, taskbar included; the maximize button then leaves it. */
+    val fullScreen: Boolean = false,
+    val onToggleFullScreen: () -> Unit = {},
 )
 
 val LocalWindowChrome = staticCompositionLocalOf<WindowChrome?> { null }
@@ -235,7 +238,11 @@ private fun CaptionButtons(chrome: WindowChrome?, modifier: Modifier) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Caption(Glyphs.Minimize, "Minimize", { chrome?.onMinimize?.invoke() }, Color.Transparent)
-        Caption(if (chrome?.maximized == true) Glyphs.Restore else Glyphs.Maximize, if (chrome?.maximized == true) "Restore" else "Maximize", { chrome?.onToggleMaximize?.invoke() }, Color.Transparent)
+        when {
+            chrome?.fullScreen == true -> Caption(Glyphs.ExitFullScreen, "Exit full screen", { chrome.onToggleFullScreen() }, Color.Transparent)
+            chrome?.maximized == true -> Caption(Glyphs.Restore, "Restore", { chrome.onToggleMaximize() }, Color.Transparent)
+            else -> Caption(Glyphs.Maximize, "Maximize", { chrome?.onToggleMaximize?.invoke() }, Color.Transparent)
+        }
         Box(Modifier.width(1.dp).height(20.dp).background(c.line))
         Caption(Glyphs.Close, "Close", { chrome?.onClose?.invoke() }, c.selected, close = true)
     }

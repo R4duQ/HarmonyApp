@@ -20,6 +20,10 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
@@ -48,6 +52,24 @@ fun main() {
         val native = NativeWindow.available
         var visible by remember { mutableStateOf(!native) }
         if (native) LaunchedEffect(Unit) { delay(2_500); visible = true }
+        // The framed window's handle, once the native frame is on.
+        var hwnd by remember { mutableStateOf(0L) }
+        // Full screen (F11). Framed, Windows' way (NativeWindow); otherwise Compose's.
+        var nativeFull by remember { mutableStateOf(false) }
+        var beforeFull by remember { mutableStateOf(WindowPlacement.Floating) }
+        val fullScreen = if (hwnd != 0L) nativeFull else state.placement == WindowPlacement.Fullscreen
+        val toggleFullScreen = {
+            if (hwnd != 0L) {
+                if (NativeWindow.fullScreen(hwnd, !nativeFull)) nativeFull = !nativeFull
+            } else if (state.placement == WindowPlacement.Fullscreen) {
+                state.placement = beforeFull
+            } else {
+                beforeFull = state.placement
+                state.placement = WindowPlacement.Fullscreen
+            }
+        }
+        // Held down, F11 repeats: only the first press counts.
+        val f11 = remember { booleanArrayOf(false) }
         // Harmony draws its own title bar (as designed). On Windows the frame is
         // Windows' own, hidden (NativeWindow): rounded corners, shadow, its
         // animations, Snap. Without it, the window moves, resizes and maximizes itself.
@@ -57,13 +79,20 @@ fun main() {
             state = state,
             visible = visible,
             undecorated = true,
-            onPreviewKeyEvent = { com.harmony.desktop.ui.Shortcuts.handler?.invoke(it) ?: false },
+            onPreviewKeyEvent = { e ->
+                if (e.key == Key.F11) {
+                    if (e.type == KeyEventType.KeyDown && !f11[0]) toggleFullScreen()
+                    f11[0] = e.type == KeyEventType.KeyDown
+                    true
+                } else {
+                    com.harmony.desktop.ui.Shortcuts.handler?.invoke(e) ?: false
+                }
+            },
         ) {
             window.minimumSize = java.awt.Dimension(1100, 700)
             // Every size drawn on its own (desktop/tools/icons.py): Windows picks the one
             // for the title bar, the taskbar and Alt+Tab at the display's scale.
             remember { window.iconImages = harmonyIcons() }
-            var hwnd by remember { mutableStateOf(0L) }
             if (native) LaunchedEffect(Unit) {
                 if (!window.isDisplayable) window.addNotify()
                 val handle = window.windowHandle.takeIf { it != 0L } ?: runCatching { NativeWindow.findFrame() }.getOrDefault(0L)
@@ -81,6 +110,8 @@ fun main() {
                     dragArea = Modifier,
                     reportCaption = { NativeWindow.setCaption(hwnd, it) },
                     reportHole = { i, r -> NativeWindow.setHole(hwnd, i, r.left.toInt(), r.top.toInt(), r.right.roundUp(), r.bottom.roundUp()) },
+                    fullScreen = fullScreen,
+                    onToggleFullScreen = toggleFullScreen,
                 )
             } else {
                 WindowChrome(
@@ -88,12 +119,14 @@ fun main() {
                     onMinimize = { state.isMinimized = true },
                     onToggleMaximize = { toggleMaximized(window, state) },
                     onClose = { app.close(); exitApplication() },
-                    dragArea = Modifier.moveWindow(window, state),
+                    dragArea = if (fullScreen) Modifier else Modifier.moveWindow(window, state),
+                    fullScreen = fullScreen,
+                    onToggleFullScreen = toggleFullScreen,
                 )
             }
             Box(Modifier.fillMaxSize()) {
                 HarmonyDesktopApp(app, chrome)
-                if (!maximized && !framed) ResizeEdges(window)
+                if (!maximized && !fullScreen && !framed) ResizeEdges(window)
             }
         }
     }

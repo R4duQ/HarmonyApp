@@ -133,6 +133,29 @@ class UiShots {
     @Test fun richHome() = nowPlayingLocal("rich-home", dark = true, extra = 1400)
     @Test fun emptyLight() = shot("empty-light", app(dark = false, library = emptyList()))
 
+    // Full screen (F11): the maximize button becomes Exit full screen, and leaves it.
+    @Test fun fullScreenTitleBar() = runDesktopComposeUiTest(width, height) {
+        val app = app()
+        var left = 0
+        mainClock.autoAdvance = false
+        setContent {
+            HarmonyDesktopApp(
+                app,
+                com.harmony.desktop.ui.WindowChrome(
+                    maximized = true, onMinimize = {}, onToggleMaximize = {}, onClose = {}, dragArea = Modifier,
+                    fullScreen = true, onToggleFullScreen = { left++ },
+                ),
+            )
+        }
+        mainClock.advanceTimeBy(800)
+        assertEquals(0, onAllNodesWithTag("caption_restore").fetchSemanticsNodes().size)
+        ImageIO.write(onAllNodes(isRoot())[0].captureToImage().toAwtImage(), "png", File(dir, "full-screen.png"))
+        onNodeWithTag("caption_exit full screen").performSemanticsAction(SemanticsActions.OnClick)
+        waitForIdle()
+        assertEquals(1, left)
+        app.close()
+    }
+
     // Browse.
     @Test fun genresLight() = shot("genres-light", app(dark = false), nav = "nav_genres", extra = 300)
     @Test fun genres() = shot("genres", app(), nav = "nav_genres", extra = 300)

@@ -3,14 +3,16 @@
 #![cfg(windows)]
 
 use harmonywindow::hit::Rect;
-use harmonywindow::{install, set_caption, set_hole};
+use harmonywindow::{install, is_fullscreen, set_caption, set_fullscreen, set_hole};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, GetWindowLongPtrW,
-    GetWindowRect, PostThreadMessageW, RegisterClassW, SendMessageW, ShowWindow, TranslateMessage, GWL_STYLE,
-    HTCAPTION, HTCLIENT, HTLEFT, HTTOPRIGHT, HTTRANSPARENT, MSG, SW_MAXIMIZE, SW_SHOWNOACTIVATE, WM_NCHITTEST, WM_QUIT,
-    WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
+    GetWindowRect, IsZoomed, PostThreadMessageW, RegisterClassW, SendMessageW, SetWindowPos, ShowWindow,
+    TranslateMessage, GWL_STYLE, HTCAPTION, HTCLIENT, HTLEFT, HTTOPRIGHT, HTTRANSPARENT, MSG, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_MAXIMIZE, SW_SHOWNOACTIVATE, WM_NCHITTEST, WM_QUIT, WNDCLASSW, WS_CAPTION, WS_CHILD,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
 };
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -170,4 +172,94 @@ fn a_window_made_on_another_thread_is_framed_too() {
         PostThreadMessageW(thread, WM_QUIT, 0, 0);
     }
     toolkit.join().unwrap();
+}
+
+fn rect(hwnd: HWND) -> (i32, i32, i32, i32) {
+    unsafe {
+        let mut w: RECT = std::mem::zeroed();
+        GetWindowRect(hwnd, &mut w);
+        (w.left, w.top, w.right, w.bottom)
+    }
+}
+
+fn client(hwnd: HWND) -> (i32, i32) {
+    unsafe {
+        let mut c: RECT = std::mem::zeroed();
+        GetClientRect(hwnd, &mut c);
+        (c.right - c.left, c.bottom - c.top)
+    }
+}
+
+fn monitor(hwnd: HWND) -> (i32, i32, i32, i32) {
+    unsafe {
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        assert_ne!(GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info), 0);
+        let m = info.rcMonitor;
+        (m.left, m.top, m.right, m.bottom)
+    }
+}
+
+#[test]
+fn full_screen_covers_the_monitor_and_comes_back() {
+    unsafe {
+        let hwnd = popup();
+        assert!(install(hwnd));
+        SetWindowPos(hwnd, std::ptr::null_mut(), 120, 90, 800, 560, SWP_NOZORDER | SWP_NOACTIVATE);
+        set_caption(hwnd, 52);
+        set_hole(hwnd, 0, Rect { left: 474, top: 9, right: 706, bottom: 43 });
+        let before = rect(hwnd);
+
+        assert!(set_fullscreen(hwnd, true));
+        assert!(is_fullscreen(hwnd));
+        let m = monitor(hwnd);
+        assert_eq!(rect(hwnd), m, "the whole monitor, taskbar's place included");
+        assert_eq!(client(hwnd), (m.2 - m.0, m.3 - m.1), "all of it the app's");
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        assert_eq!(
+            style & (WS_CAPTION | WS_THICKFRAME),
+            0,
+            "no caption or sizing border: Windows sees a full screen window"
+        );
+        assert_eq!(at(hwnd, 300, 25), HTCLIENT, "the title bar doesn't move it");
+        assert_eq!(at(hwnd, 1, 400), HTCLIENT, "the edges don't resize it");
+        assert!(set_fullscreen(hwnd, true), "asking again is harmless");
+
+        assert!(set_fullscreen(hwnd, false));
+        assert!(!is_fullscreen(hwnd));
+        assert_eq!(rect(hwnd), before, "back where it was");
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        assert_eq!(style & (WS_CAPTION | WS_THICKFRAME), WS_CAPTION | WS_THICKFRAME);
+        assert_eq!(at(hwnd, 300, 25), HTCAPTION);
+        assert_eq!(at(hwnd, 1, 400), HTLEFT);
+        DestroyWindow(hwnd);
+    }
+}
+
+#[test]
+fn full_screen_from_maximized_goes_back_to_maximized() {
+    unsafe {
+        let hwnd = popup();
+        assert!(install(hwnd));
+        ShowWindow(hwnd, SW_MAXIMIZE);
+        let maximized = rect(hwnd);
+        assert!(set_fullscreen(hwnd, true));
+        let m = monitor(hwnd);
+        assert_eq!(rect(hwnd), m);
+        assert_eq!(client(hwnd), (m.2 - m.0, m.3 - m.1), "not kept to the work area any more");
+        assert!(set_fullscreen(hwnd, false));
+        assert_ne!(IsZoomed(hwnd), 0, "maximized again");
+        assert_eq!(rect(hwnd), maximized);
+        DestroyWindow(hwnd);
+    }
+}
+
+#[test]
+fn only_a_framed_window_goes_full_screen() {
+    unsafe {
+        let hwnd = popup();
+        assert!(!set_fullscreen(hwnd, true));
+        assert!(!is_fullscreen(hwnd));
+        DestroyWindow(hwnd);
+    }
 }
