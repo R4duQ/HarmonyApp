@@ -11,19 +11,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
@@ -38,6 +36,9 @@ import com.harmony.desktop.ui.HarmonyDesktopApp
 import com.harmony.desktop.ui.WindowChrome
 import java.awt.Cursor
 import java.awt.GraphicsEnvironment
+import java.awt.KeyEventDispatcher
+import java.awt.KeyboardFocusManager
+import java.awt.event.KeyEvent
 import java.awt.MouseInfo
 import java.awt.Point
 import java.awt.Rectangle
@@ -68,8 +69,6 @@ fun main() {
                 state.placement = WindowPlacement.Fullscreen
             }
         }
-        // Held down, F11 repeats: only the first press counts.
-        val f11 = remember { booleanArrayOf(false) }
         // Harmony draws its own title bar (as designed). On Windows the frame is
         // Windows' own, hidden (NativeWindow): rounded corners, shadow, its
         // animations, Snap. Without it, the window moves, resizes and maximizes itself.
@@ -79,17 +78,24 @@ fun main() {
             state = state,
             visible = visible,
             undecorated = true,
-            onPreviewKeyEvent = { e ->
-                if (e.key == Key.F11) {
-                    if (e.type == KeyEventType.KeyDown && !f11[0]) toggleFullScreen()
-                    f11[0] = e.type == KeyEventType.KeyDown
-                    true
-                } else {
-                    com.harmony.desktop.ui.Shortcuts.handler?.invoke(e) ?: false
-                }
-            },
+            onPreviewKeyEvent = { e -> com.harmony.desktop.ui.Shortcuts.handler?.invoke(e) ?: false },
         ) {
             window.minimumSize = java.awt.Dimension(1100, 700)
+            // F11, taken before anything in the window sees it: it works whatever has
+            // the keyboard there (Compose's own key events need its content focused).
+            val toggle by rememberUpdatedState(toggleFullScreen)
+            DisposableEffect(Unit) {
+                val held = booleanArrayOf(false) // Held down, F11 repeats: only the first press counts.
+                val f11 = KeyEventDispatcher { e ->
+                    if (e.keyCode != KeyEvent.VK_F11) return@KeyEventDispatcher false
+                    if (e.id == KeyEvent.KEY_PRESSED && !held[0]) toggle()
+                    held[0] = e.id == KeyEvent.KEY_PRESSED
+                    true
+                }
+                val keys = KeyboardFocusManager.getCurrentKeyboardFocusManager()
+                keys.addKeyEventDispatcher(f11)
+                onDispose { keys.removeKeyEventDispatcher(f11) }
+            }
             // Every size drawn on its own (desktop/tools/icons.py): Windows picks the one
             // for the title bar, the taskbar and Alt+Tab at the display's scale.
             remember { window.iconImages = harmonyIcons() }
