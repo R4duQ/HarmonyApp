@@ -345,76 +345,25 @@ Import playlist file (M3U) · Rescan now.
 
 ### 2.9 Add
 
-```
-┌──────────────────────────────────────┐
-│ Add                    (●1) 🎚  ⚙    │
-│ [🔍 Song, album or paste a link     ]│  SearchField, autofocus off
-│                                      │
-│ ┌────────────┐ ┌────────────┐        │  4 doors, 2×2, 112dp tall cards
-│ │ 🎤 Identify│ │ ⇪ From     │        │
-│ │ a song     │ │ Spotify    │        │
-│ └────────────┘ └────────────┘        │
-│ ┌────────────┐ ┌────────────┐        │
-│ │ ✦ Discover │ │ 💻 From your│       │
-│ │ new music  │ │ computer   │        │
-│ └────────────┘ └────────────┘        │
-│                                      │
-│ In progress                     All ›│  last 3 Activity items, inline
-│ Kind of Blue · 4 of 9 songs   ▮▮▮▯▯  │
-│                                      │
-│ Recently added                       │  last 5 downloads (download_records)
-└──────────────────────────────────────┘
-```
+Replaced by `11-download-rules.md` §5 (layout) and §6 (*Get options*). In
+short:
 
-#### Search results (the same screen, results state)
+- One field, "Song, album or paste a link", with the mic for Identify. From
+  3 characters it searches songs and albums together; a pasted link is
+  recognised first (R5).
+- Empty field: *Other ways* as three compact rows (Spotify playlist,
+  Discover, From your computer), then *Getting now* (the first 3 rows of
+  Activity) and *Recently added*.
+- Results: the link card, the top result, songs (5, then *More*), albums
+  (3, then *More*). No tabs. Owned songs say *In your library* with [Play]
+  (R6).
+- One tap on [Get] starts it (R2); the chevron opens *Get options*, which
+  applies to that download only (R4). Lasting choices, the Soulseek account
+  and both folders live in Settings › Adding music (R17).
+- Progress shows on the row with the same words as Activity (R7, R10).
 
-- **Tabs:** **Songs · Albums** (`AlbumSearchViewModel` for albums).
-- **Each result:** artwork, title, artist, year, plus the **best available
-  quality** in words, for example "Lossless" or "Hi-Res 24/96". If the song
-  is already owned, the row says "In your library ✓" (moss), and tapping it
-  plays the song.
-- **Primary action:** [Get] (Tonal, 48 dp).
-  - For a song: `selectSpotiFlacSearchResult` → `downloadSpotiFlacSearchResult`,
-    using the preferred source.
-  - For an album: `AlbumSearchViewModel.downloadAll` (queued in Activity).
-- **Other ways** (secondary, under the results): "Not what you want? Try
-  Soulseek · YouTube · a direct link." Each opens that source's search,
-  pre-filled with the same text (`selectPreferredDownloadSource`,
-  `searchSoulseek`).
-- **Pasted link:** the field detects the kind of link.
-  - YouTube → a "Convert to FLAC" card with the title check
-    (`downloadYouTubeAsFlac`).
-  - A direct `.flac` → [Download] (`setDirectFlacUrl` + `downloadFlac`).
-  - A Spotify playlist link → the Spotify flow, pre-filled
-    (`importPlaylistLink`).
-  - A Deezer or Spotify track link → resolved, then shown as a result.
-
-#### Get, after the tap
-
-- The row turns into an inline progress bar ("Getting… 34%") and the
-  Activity pill counts up.
-- **Success (the peak moment):** the row says "Added to your library". A
-  check morphs into a 24 dp sleeve glyph (`medium`, or no motion under
-  reduced motion; critique U9). [Play] sits on the right.
-- **First Get only:** a one-time coach line under the Activity pill says
-  "Progress lives here" (critique U4).
-- **Needs you (verification):** an slate StatusLine, "Tidal wants a quick
-  check in your browser", with [Open browser]. On return the download
-  resumes automatically (`prepareSpotiFlacVerification` →
-  `checkProviderVerificationAndRetry`).
-- **Failed:** a wine StatusLine with the three parts of P4, and actions
-  [Try another way] and [Details].
-
-**Source preferences** (a gear in the search field's trailing area):
-
-- Preferred source: Automatic / SpotiFLAC / Soulseek / YouTube.
-- Output format.
-- Soulseek account (connect, format preference, free slots only, shared
-  folder).
-- Download folder.
-- Parallel downloads (Experimental).
-
-This is where the machinery lives, one tap deep (P1).
+Figma: page *Descărcare · Redesign*, frames `DL · Adaugă · …`; exports in
+`design/figma/downloads/`.
 
 ### 2.10 Identify a song
 
@@ -516,30 +465,14 @@ The account can be disconnected from the overflow menu
 
 ### 2.14 Activity (sheet, global)
 
-**Opening.** The pill in the top bar opens the sheet. The pill shows:
+Replaced by `11-download-rules.md` §7. The pill (hidden / `● n` / slate
+`! n` / wine `× n`) counts every running item, songs and albums together.
+The sheet groups *Needs you*, *Getting now*, *Up next* (3), *Didn't work*
+and *Done today*, then [See all] opens the Downloads page, which has the
+same groups in full, *Pause all* and per-row actions. Every other screen
+mirrors the same row (R7).
 
-| Pill | Meaning |
-|---|---|
-| Hidden | Nothing is running |
-| `● 3` | Things are running |
-| Slate `! 1` | Something needs you |
-| Wine `× 1` | Something failed |
-
-**Groups:**
-
-1. **Needs you** (verification, transfer offers).
-2. **Running:**
-   - each download, with progress;
-   - album queues ("Kind of Blue · song 4 of 9"), with [Pause] / [Cancel];
-   - transfers;
-   - library analysis ("Analysing your songs · 42%, paused until charging").
-3. **Failed**, with retry.
-4. **Done today**, collapsible.
-
-The **actions** come from AlbumQueueViewModel (`pause`, `resume`, `cancel`,
-`retryTrack`, `skipTrack`), DownloadsViewModel (`cancelSpotiFlacDownload`,
-`cancelSoulseekDownload`, `retryFailedEngineDownload`) and
-DiscoveryDownloadViewModel.
+Library analysis and computer transfers keep their rows in the sheet.
 
 ### 2.15 Sound
 
@@ -623,15 +556,18 @@ Android Auto: browse tree Recent · Mixes · Playlists · Albums · Artists (unc
 
 ### Flow B: Get a song or album (J3)
 
+See the journeys D1–D7 in `11-download-rules.md` §3.
+
 ```
-Add → type "kind of blue" → results (Songs | Albums)
-  ├─ Album "Kind of Blue" [Get] ─▶ queued ─▶ Activity pill ●1
-  │       └─ row: "4 of 9 songs" ─▶ done: "Added to your library ✓" [Play]
-  ├─ Song [Get] ─▶ inline progress ─▶ ✓ Added [Play]
-  ├─ needs verification ─▶ [Open browser] ─▶ mornye://callback ─▶ auto-resume
-  └─ failed ─▶ "Not found on Tidal, Qobuz or Deezer." [Try another way] ─▶ Soulseek/YouTube, pre-filled
-Paste link ─▶ detected kind ─▶ matching action card
-Identify ─▶ Listen ─▶ match ─▶ [Get it] ─▶ same as Song [Get]
+Add → type "kind of blue" → results (link card · top result · songs · albums)
+  ├─ Song [Get] ─▶ row: "Getting… 34%" (same row in Activity) ─▶ "Added" [Play]
+  ├─ Album [Get 9 songs] ─▶ queued ─▶ "Getting song 4 of 9" ─▶ "Added" [Play]
+  │       └─ some missing ─▶ "Partly added · 8 of 9" [Retry the 1]
+  ├─ owned ─▶ "In your library" [Play]; Get it anyway is in Get options
+  ├─ needs a quick check ─▶ Downloads › Needs you [Open browser] ─▶ every download waiting on that source continues
+  └─ didn't work ─▶ what happened · what Harmony tried · one action
+Paste a link ─▶ link card (YouTube, Spotify playlist/track/album, Deezer, Tidal, .flac) ─▶ [Get]
+Identify ─▶ result (ISRC kept) ─▶ [Get] ─▶ same as Song
 ```
 
 ### Flow C: Bring a Spotify playlist (J4)
