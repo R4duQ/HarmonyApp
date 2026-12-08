@@ -4,13 +4,13 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.harmony.core.database.dao.DownloadRecordDao
-import com.harmony.core.database.entity.DownloadRecordEntity
 import com.harmony.core.model.Song
 import com.harmony.core.datastore.SettingsRepository
 import com.harmony.domain.library.repository.LibraryRepository
 import com.harmony.domain.library.repository.PlaylistRepository
-import com.harmony.domain.library.usecase.ScanLibraryUseCase
+import com.harmony.feature.downloads.queue.DownloadRecorder
+import com.harmony.feature.downloads.queue.SongDownloader
+import com.harmony.feature.downloads.queue.SoulseekPick
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -67,8 +67,7 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
     private val downloadRepository: MusicDownloadRepository,
     private val spotiFlacEngine: SpotiFlacDownloadEngine,
     private val soulseekClient: SoulseekClient,
-    private val downloadRecordDao: DownloadRecordDao,
-    private val scanLibrary: ScanLibraryUseCase,
+    private val songs: SongDownloader,
     private val settings: SettingsRepository,
     downloadStatusCenter: DownloadStatusCenter,
 ) : ViewModel() {
@@ -688,226 +687,66 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
 
     private suspend fun downloadWithSpotiFlac(remote: SpotifyPlaylistTrack): Song {
         updateTrack(remote.stableKey, PlaylistTransferTrackStatus.DOWNLOADING, "Resolving lossless provider…")
-        var staged: java.io.File? = null
-        try {
-            val downloaded = spotiFlacEngine.download(
-                track = remote.toIdentifiedTrack(),
-                outputFormat = _state.value.spotiFlacOutputFormat,
-                requestOwner = SpotiFlacRequestOwner.PLAYLIST_TRANSFER,
-            ) { progress ->
-                val detail = progress.detail ?: progress.stage.label
-                _state.update { it.copy(activeDetail = detail, activeProgress = progress.fraction) }
-                publishActive(remote, detail, progress.fraction)
+        val saved = songs.spotiFlac(
+            track = remote.toIdentifiedTrack(),
+            format = _state.value.spotiFlacOutputFormat,
+            owner = SpotiFlacRequestOwner.PLAYLIST_TRANSFER,
+            record = recordAs(remote),
+            // The playlist matches by its own rules once the song is in the library.
+            checkIdentity = false,
+            // The song is looked up in the library next, so the scan must be done.
+            scan = DownloadRecorder.Scan.NOW,
+        ) { step ->
+            if (step is SongDownloader.Step.Engine) {
+                val detail = step.progress.detail ?: step.progress.stage.label
+                _state.update { it.copy(activeDetail = detail, activeProgress = step.progress.fraction) }
+                publishActive(remote, detail, step.progress.fraction)
             }
-            staged = downloaded.tempFile
-            val validation = when (downloaded.outputFormat) {
-                SpotiFlacOutputFormat.FLAC_LOSSLESS, SpotiFlacOutputFormat.FLAC_HI_RES_96 -> downloadRepository.validateStagedFlac(downloaded.tempFile)
-                SpotiFlacOutputFormat.MP3_320 -> downloadRepository.validateStagedMp3(downloaded.tempFile)
-            }
-            val saved = when (downloaded.outputFormat) {
-                SpotiFlacOutputFormat.FLAC_LOSSLESS, SpotiFlacOutputFormat.FLAC_HI_RES_96 ->
-                    downloadRepository.publishStagedFlac(downloaded.tempFile, downloaded.suggestedFileName)
-                SpotiFlacOutputFormat.MP3_320 ->
-                    downloadRepository.publishStagedMp3(downloaded.tempFile, downloaded.suggestedFileName)
-            }
-            staged = null
-            recordDownloadAndScan(
-                uri = saved.uri.toString(),
-                remote = remote,
-                source = DownloadSource.SPOTIFLAC,
-                provider = downloaded.provider,
-                format = downloaded.outputFormat.historyLabel,
-                bitDepth = if (downloaded.outputFormat.isLosslessOutput) {
-                    downloaded.bitDepth ?: validation.bitDepth
-                } else null,
-                sampleRateHz = downloaded.sampleRateHz ?: validation.sampleRateHz,
-                fileSizeBytes = saved.sizeBytes,
-                originalTrackId = downloaded.originalTrackId ?: remote.spotifyId,
-                isrc = downloaded.isrc ?: remote.isrc,
-            )
-            return findPublishedSong(saved.uri.toString(), remote)
-        } finally {
-            staged?.let { file -> runCatching { file.delete() } }
         }
+        return findPublishedSong(saved.uri, remote)
     }
 
     private suspend fun downloadWithSoulseek(remote: SpotifyPlaylistTrack): Song {
-        check(soulseekClient.connectionState.value.status == SoulseekConnectionStatus.CONNECTED) {
-            "Soulseek disconnected before this track could start."
-        }
         val preference = _state.value.soulseekFormatPreference
         updateTrack(remote.stableKey, PlaylistTransferTrackStatus.SEARCHING, "Searching Soulseek peers…")
-        val results = soulseekClient.searchFlac(
-            query = remote.displayName,
-            mode = SoulseekSearchMode.BALANCED,
-            onlyFreeSlots = false,
-            formatPreference = preference,
-        )
-        val sources = orderedSoulseekSources(results).take(MAX_SOULSEEK_SOURCES_PER_TRACK)
-        if (sources.isEmpty()) {
+        val results = songs.findOnSoulseek(remote.displayName, preference)
+        if (SoulseekPick.attemptOrder(results, max = MAX_SOULSEEK_SOURCES_PER_TRACK).isEmpty()) {
             throw SoulseekException("No matching ${preference.label} source was found.")
         }
-
-        try {
-            soulseekClient.racePeerConnections(sources.take(3), maxPeers = 3)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Throwable) {
-            // Preconnecting is only a latency optimization. The ordinary peer
-            // request below remains authoritative when a warm-up fails.
-        }
-        var lastFailure: Throwable? = null
-        val queuedSources = LinkedHashMap<String, Pair<SoulseekSearchCandidate, Int>>()
-        for ((index, source) in sources.withIndex()) {
-            try {
-                return transferSoulseekSource(
-                    remote = remote,
-                    source = source,
-                    patience = SoulseekDownloadPatience.FAST,
-                    detail = "Source ${index + 1}/${sources.size} · ${source.username}",
+        val saved = songs.soulseek(
+            results = results,
+            maxSources = MAX_SOULSEEK_SOURCES_PER_TRACK,
+            record = recordAs(remote),
+            scan = DownloadRecorder.Scan.NOW,
+        ) { step ->
+            when (step) {
+                is SongDownloader.Step.TryingPeer -> updateTrack(
+                    remote.stableKey,
+                    PlaylistTransferTrackStatus.DOWNLOADING,
+                    "Source ${step.attempt}/${step.of} · ${step.peer.username}",
                 )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: PublishedFileIndexException) {
-                throw failure
-            } catch (failure: Throwable) {
-                lastFailure = failure
-                if (failure is SoulseekQueuedException) {
-                    queuedSources[source.id] = source to failure.queuePlace
-                }
-                delay(50)
-            }
-        }
-
-        // Every fast source was busy or unreachable. Preserve the existing
-        // Downloads behavior by waiting once in the shallowest confirmed queue,
-        // then giving that peer one immediate final request when the wait ends.
-        val patientTarget = queuedSources.values.minByOrNull { (_, place) ->
-            if (place > 0) place else UNKNOWN_QUEUE_PLACE_RANK
-        }
-        if (patientTarget != null) {
-            val (source, place) = patientTarget
-            val patientPlan = listOf(
-                SoulseekDownloadPatience.PATIENT to if (place > 0) {
-                    "Waiting in ${source.username}'s queue (#$place)…"
-                } else {
-                    "Waiting in ${source.username}'s queue…"
-                },
-                SoulseekDownloadPatience.FAST to "Queue wait ended · asking ${source.username} once more…",
-            )
-            for ((patience, detail) in patientPlan) {
-                try {
-                    return transferSoulseekSource(remote, source, patience, detail)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: PublishedFileIndexException) {
-                    throw failure
-                } catch (failure: Throwable) {
-                    lastFailure = failure
-                }
-            }
-        }
-        throw lastFailure ?: SoulseekException("No reachable Soulseek source was found.")
-    }
-
-    private suspend fun transferSoulseekSource(
-        remote: SpotifyPlaylistTrack,
-        source: SoulseekSearchCandidate,
-        patience: SoulseekDownloadPatience,
-        detail: String,
-    ): Song {
-        var staged: java.io.File? = null
-        var published = false
-        try {
-            updateTrack(remote.stableKey, PlaylistTransferTrackStatus.DOWNLOADING, detail)
-            val downloaded = soulseekClient.download(source, patience = patience)
-            staged = downloaded.tempFile
-            val saved = if (source.extension.equals("mp3", ignoreCase = true)) {
-                downloadRepository.validateStagedMp3(downloaded.tempFile)
-                downloadRepository.publishStagedMp3(downloaded.tempFile, downloaded.suggestedFileName)
-            } else {
-                downloadRepository.validateStagedFlac(downloaded.tempFile)
-                downloadRepository.publishStagedFlac(downloaded.tempFile, downloaded.suggestedFileName)
-            }
-            published = true
-            staged = null
-            recordDownloadAndScan(
-                uri = saved.uri.toString(),
-                remote = remote,
-                source = DownloadSource.SOULSEEK,
-                format = source.extension.uppercase(),
-                bitDepth = source.bitDepth,
-                sampleRateHz = source.sampleRate,
-                fileSizeBytes = saved.sizeBytes,
-                soulseekUsername = source.username,
-                originalTrackId = remote.spotifyId,
-                isrc = remote.isrc,
-            )
-            return findPublishedSong(saved.uri.toString(), remote)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Throwable) {
-            if (published) {
-                throw PublishedFileIndexException(
-                    "The Soulseek file was saved, but Harmony could not finish indexing it: " +
-                        (failure.message ?: "library scan failed"),
-                    failure,
+                is SongDownloader.Step.WaitingForPeer -> updateTrack(
+                    remote.stableKey,
+                    PlaylistTransferTrackStatus.DOWNLOADING,
+                    when {
+                        step.again -> "Queue wait ended · asking ${step.peer.username} once more…"
+                        step.place > 0 -> "Waiting in ${step.peer.username}'s queue (#${step.place})…"
+                        else -> "Waiting in ${step.peer.username}'s queue…"
+                    },
                 )
+                else -> Unit
             }
-            throw failure
-        } finally {
-            staged?.let { file -> runCatching { file.delete() } }
         }
+        return findPublishedSong(saved.uri, remote)
     }
 
-    private fun orderedSoulseekSources(results: List<SoulseekSearchCandidate>): List<SoulseekSearchCandidate> {
-        if (results.isEmpty()) return emptyList()
-        val bestMatch = results.maxOf { it.score }
-        val safeMinimum = maxOf(65, bestMatch - 10)
-        return results.asSequence()
-            .filter { it.score >= safeMinimum }
-            .distinctBy { it.username.lowercase() }
-            .sortedWith(
-                compareByDescending<SoulseekSearchCandidate> { it.freeUploadSlot }
-                    .thenBy { it.queueLength.coerceAtLeast(0) }
-                    .thenByDescending { it.averageSpeedBytesPerSecond }
-                    .thenByDescending { it.score },
-            )
-            .toList()
-    }
-
-    private suspend fun recordDownloadAndScan(
-        uri: String,
-        remote: SpotifyPlaylistTrack,
-        source: DownloadSource,
-        provider: String? = null,
-        format: String? = null,
-        bitDepth: Int? = null,
-        sampleRateHz: Int? = null,
-        fileSizeBytes: Long,
-        soulseekUsername: String? = null,
-        originalTrackId: String? = null,
-        isrc: String? = null,
-    ) {
-        downloadRecordDao.upsert(
-            DownloadRecordEntity(
-                uri = uri,
-                title = remote.title,
-                artist = remote.artists,
-                source = source.name,
-                provider = provider,
-                format = format,
-                bitDepth = bitDepth,
-                sampleRateHz = sampleRateHz,
-                fileSizeBytes = fileSizeBytes,
-                downloadedAt = System.currentTimeMillis(),
-                soulseekUsername = soulseekUsername,
-                originalTrackId = originalTrackId,
-                isrc = isrc,
-            ),
-        )
-        scanLibrary(force = false).collect { }
-    }
+    /** The history row: Spotify's title, artists and ids, where the engine has none of its own. */
+    private fun recordAs(remote: SpotifyPlaylistTrack) = SongDownloader.RecordAs(
+        title = remote.title,
+        artist = remote.artists,
+        originalTrackId = remote.spotifyId,
+        isrc = remote.isrc,
+    )
 
     private suspend fun findPublishedSong(uri: String, remote: SpotifyPlaylistTrack): Song {
         repeat(PUBLISHED_SONG_LOOKUP_ATTEMPTS) { attempt ->
@@ -1037,13 +876,9 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
     private companion object {
         const val SPOTIFLAC_PREFLIGHT_PROVIDER = "tidal-web"
         const val MAX_SOULSEEK_SOURCES_PER_TRACK = 6
-        const val UNKNOWN_QUEUE_PLACE_RANK = Int.MAX_VALUE / 2
         const val PUBLISHED_SONG_LOOKUP_ATTEMPTS = 6
         const val PUBLISHED_SONG_LOOKUP_DELAY_MS = 500L
         const val SPOTIFLAC_UI_PREFERENCES = "harmony_spotiflac_ui"
         const val KEY_SPOTIFLAC_OUTPUT_FORMAT = "spotiflac_output_format"
     }
-
-    private class PublishedFileIndexException(message: String, cause: Throwable) :
-        Exception(message, cause)
 }

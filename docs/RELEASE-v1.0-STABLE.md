@@ -4,6 +4,23 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 195 — One way to get a song, underneath
+
+The first step of the new way to get music (`docs/redesign/11-download-rules.md`).
+Nothing on screen changes yet; the code that gets a song now lives in one place
+instead of one copy per screen, so the coming download queue can run it after you
+leave the screen.
+
+- **An MP3 from Soulseek is saved as an MP3.** Get music used to save it under a
+  `.flac` name. It is now checked as an MP3 and saved as one, as the Spotify import
+  already did.
+- **A Soulseek file is checked before it is saved.** A broken file counts as that peer
+  failing, and the next peer is asked, instead of the file reaching the library.
+- **The Spotify import asks the quickest peer second.** The peer that answered the
+  connection race fastest is tried right after the first one, as Get music does.
+- Links (YouTube, Spotify, Deezer, Tidal, .flac) are recognised by one shared reader,
+  and every download state and failure has one name, ready for the new rows.
+
 ## Build 194 — Faster albums, each song written once
 
 - **Albums download up to three songs at once, by default.** Settings can still turn it
