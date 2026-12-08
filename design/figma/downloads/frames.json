@@ -1,0 +1,246 @@
+{
+  "file": "Bj9Z7C1JD7kaXGK8h5Tw8M",
+  "page": "198:3630",
+  "pageName": "Descărcare · Redesign",
+  "size": [
+    393,
+    918
+  ],
+  "sections": {
+    "header": "230:11325",
+    "rules": "223:9560",
+    "asIs": "225:9550",
+    "toBe": "228:9550",
+    "components": "199:3630",
+    "light": "209:4004",
+    "dark": "218:6677",
+    "accessibility": "219:8788"
+  },
+  "screens": {
+    "add_empty": {
+      "name": "DL · Adaugă · Gol",
+      "light": "209:4005",
+      "dark": "218:6690"
+    },
+    "add_typing": {
+      "name": "DL · Adaugă · Scrii",
+      "light": "209:4143",
+      "dark": "218:6719"
+    },
+    "add_results": {
+      "name": "DL · Adaugă · Rezultate",
+      "light": "209:4228",
+      "dark": "218:6761"
+    },
+    "add_results_owned": {
+      "name": "DL · Adaugă · Rezultate în bibliotecă",
+      "light": "211:4280",
+      "dark": "218:6784"
+    },
+    "add_link_youtube": {
+      "name": "DL · Adaugă · Link YouTube",
+      "light": "211:4410",
+      "dark": "218:6804"
+    },
+    "add_link_spotify_playlist": {
+      "name": "DL · Adaugă · Link playlist Spotify",
+      "light": "211:4520",
+      "dark": "218:6819"
+    },
+    "add_nothing_found": {
+      "name": "DL · Adaugă · Nimic găsit",
+      "light": "211:4630",
+      "dark": "218:6835"
+    },
+    "add_offline": {
+      "name": "DL · Adaugă · Fără internet",
+      "light": "211:4684",
+      "dark": "218:6849"
+    },
+    "add_getting": {
+      "name": "DL · Adaugă · Se descarcă",
+      "light": "211:4794",
+      "dark": "218:6862"
+    },
+    "add_added": {
+      "name": "DL · Adaugă · Adăugat",
+      "light": "211:4931",
+      "dark": "218:6881"
+    },
+    "album_ready": {
+      "name": "DL · Album · Gata de descărcat",
+      "light": "213:4911",
+      "dark": "218:6900"
+    },
+    "album_choose_songs": {
+      "name": "DL · Album · Alegi piese",
+      "light": "213:4979",
+      "dark": "218:6952"
+    },
+    "album_edition": {
+      "name": "DL · Album · Ediție",
+      "light": "213:5083",
+      "dark": "218:7032"
+    },
+    "album_getting": {
+      "name": "DL · Album · Se descarcă",
+      "light": "213:5163",
+      "dark": "218:7083"
+    },
+    "album_partial": {
+      "name": "DL · Album · Parțial",
+      "light": "213:5284",
+      "dark": "218:7146"
+    },
+    "album_done": {
+      "name": "DL · Album · Gata",
+      "light": "213:5377",
+      "dark": "218:7204"
+    },
+    "downloads_running": {
+      "name": "DL · Descărcări · Rulează",
+      "light": "215:5094",
+      "dark": "218:7252"
+    },
+    "downloads_needs_you": {
+      "name": "DL · Descărcări · Are nevoie de tine",
+      "light": "215:5233",
+      "dark": "218:7271"
+    },
+    "downloads_slowed": {
+      "name": "DL · Descărcări · Încetinit",
+      "light": "215:5338",
+      "dark": "218:7288"
+    },
+    "downloads_added_lower": {
+      "name": "DL · Descărcări · Calitate mai mică",
+      "light": "215:5438",
+      "dark": "218:7304"
+    },
+    "downloads_failed": {
+      "name": "DL · Descărcări · N-a mers",
+      "light": "215:5516",
+      "dark": "218:7323"
+    },
+    "downloads_empty": {
+      "name": "DL · Descărcări · Gol",
+      "light": "215:5601",
+      "dark": "218:7339"
+    },
+    "options_song": {
+      "name": "DL · Opțiuni · Melodie",
+      "light": "216:5520",
+      "dark": "218:7359"
+    },
+    "options_album": {
+      "name": "DL · Opțiuni · Album",
+      "light": "216:5610",
+      "dark": "218:7384"
+    },
+    "activity_sheet": {
+      "name": "DL · Activity · Foaie",
+      "light": "216:5733",
+      "dark": "218:7438"
+    },
+    "notification": {
+      "name": "DL · Notificare",
+      "light": "216:5848",
+      "dark": "218:7484"
+    },
+    "identify_result": {
+      "name": "DL · Recunoaște · Rezultat",
+      "light": "217:5990",
+      "dark": "218:7491"
+    },
+    "identify_getting": {
+      "name": "DL · Recunoaște · Se descarcă",
+      "light": "217:6027",
+      "dark": "218:7514"
+    },
+    "spotify_playlist": {
+      "name": "DL · Spotify · Playlist ales",
+      "light": "217:6074",
+      "dark": "218:7535"
+    },
+    "spotify_group_queued": {
+      "name": "DL · Spotify · Grup pus la coadă",
+      "light": "217:6199",
+      "dark": "218:7562"
+    },
+    "discover_review": {
+      "name": "DL · Discover · Revizuire",
+      "light": "217:6303",
+      "dark": "218:7585"
+    },
+    "queue_keep": {
+      "name": "DL · Coadă · Păstrează",
+      "light": "218:6297",
+      "dark": "218:7607"
+    },
+    "queue_kept": {
+      "name": "DL · Coadă · Păstrat",
+      "light": "218:6381",
+      "dark": "218:7662"
+    },
+    "settings_folder_default": {
+      "name": "DL · Setări · Unde se salvează · Implicit",
+      "light": "218:6471",
+      "dark": "218:7722"
+    },
+    "settings_folder_chosen": {
+      "name": "DL · Setări · Unde se salvează · Ales",
+      "light": "218:6529",
+      "dark": "218:7766"
+    },
+    "settings_folder_lost": {
+      "name": "DL · Setări · Unde se salvează · Acces pierdut",
+      "light": "218:6595",
+      "dark": "218:7813"
+    }
+  },
+  "variants": {
+    "add_empty_ro": {
+      "of": "add_empty",
+      "kind": "Romanian",
+      "light": "219:8791"
+    },
+    "downloads_needs_you_ro": {
+      "of": "downloads_needs_you",
+      "kind": "Romanian",
+      "light": "219:8927"
+    },
+    "options_song_ro": {
+      "of": "options_song",
+      "kind": "Romanian",
+      "light": "219:9029"
+    },
+    "settings_folder_lost_ro": {
+      "of": "settings_folder_lost",
+      "kind": "Romanian",
+      "light": "219:9245"
+    },
+    "add_results_200": {
+      "of": "add_results",
+      "kind": "font scale 200%",
+      "light": "221:9195"
+    },
+    "options_song_200": {
+      "of": "options_song",
+      "kind": "font scale 200%",
+      "light": "221:9344"
+    },
+    "downloads_running_200": {
+      "of": "downloads_running",
+      "kind": "font scale 200%",
+      "light": "221:9560"
+    }
+  },
+  "art": {
+    "harbour": "200:3633",
+    "pier": "200:3637",
+    "paper": "200:3641",
+    "static": "200:3645",
+    "orchard": "200:3649",
+    "choir": "200:3653"
+  }
+}
