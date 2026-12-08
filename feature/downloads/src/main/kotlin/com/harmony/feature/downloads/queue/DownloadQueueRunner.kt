@@ -1,0 +1,290 @@
+package com.harmony.feature.downloads.queue
+
+import com.harmony.core.database.dao.DownloadJobDao
+import com.harmony.core.database.entity.DownloadGroupEntity
+import com.harmony.core.database.entity.DownloadJobEntity
+import com.harmony.core.model.Song
+import com.harmony.feature.downloads.DownloadSource
+import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** What the queue fetches songs with (RealQueueEngine: SongDownloader and the engines). */
+internal interface QueueEngine {
+    fun soulseekConnected(): Boolean
+
+    suspend fun fetch(job: DownloadJob, route: DownloadPlanner.Route, onStep: (SongDownloader.Step) -> Unit): SongDownloader.Saved
+
+    /** Stops the engine's transfer on [route]; its files are tidied as for any cancel. */
+    fun stop(route: DownloadPlanner.Route)
+}
+
+/** What the queue asks the library (RealQueueLibrary). */
+internal interface QueueLibrary {
+    /** The library's copy of [job]'s song, when downloading it again would be a duplicate (R6). */
+    suspend fun owned(job: DownloadJob): Song?
+
+    /** The library's row for a song just saved, once scanned: a group needs it. */
+    suspend fun songFor(saved: SongDownloader.Saved, job: DownloadJob): Song?
+}
+
+/** What a group does once all its songs have ended (SpotifyPlaylistGroups: makes the playlist). */
+internal interface GroupFinisher {
+    data class Result(val playlistId: Long?, val message: String?)
+
+    suspend fun finish(group: DownloadGroupEntity, jobs: List<DownloadJob>): Result
+}
+
+/**
+ * Runs the download queue, one song at a time, until nothing is left that
+ * Harmony can do by itself (11-download-rules.md R8, R9, R13). The worker
+ * calls [run]; everything a screen does goes through the table
+ * (DownloadJobRepository), so the queue carries on without the screen.
+ *
+ * For each song: the library first (R6), then the planner's route, then the
+ * next route when Harmony chose the source and the first had nothing (R3).
+ * What stops a song decides where it goes: a check waits for the listener and
+ * holds back the other songs from the same sources; a slow-down waits until
+ * its time; no network waits for the network; a damaged file is tried once
+ * more; anything else is "Couldn't get it" with the engine's words.
+ */
+internal class DownloadQueueRunner @Inject constructor(
+    private val dao: DownloadJobDao,
+    private val engine: QueueEngine,
+    private val library: QueueLibrary,
+    private val groups: GroupFinisher,
+    private val bus: DownloadProgressBus,
+    private val running: RunningJobs,
+) {
+    /** Clock for the waits; tests pass a virtual one. */
+    internal var clock: () -> Long = System::currentTimeMillis
+
+    sealed interface Idle {
+        data object Empty : Idle
+        /** The songs left need the network. */
+        data object Offline : Idle
+        /** The songs left are slowed down until [atMs], further than worth waiting here. */
+        data class Until(val atMs: Long) : Idle
+    }
+
+    private sealed interface Outcome {
+        data class Saved(val saved: SongDownloader.Saved, val route: DownloadPlanner.Route) : Outcome
+        data class Owned(val song: Song) : Outcome
+        data class Failed(val failure: Throwable, val reason: DownloadReason) : Outcome
+        /** The listener cancelled or paused it. */
+        data object Stopped : Outcome
+    }
+
+    /** [onJob]: the song that starts now (null: none), for the notification. */
+    suspend fun run(onJob: suspend (DownloadJob?) -> Unit = {}): Idle {
+        // A song that was running when the process died goes back to the queue.
+        dao.moveAll(listOf(DownloadJobState.RUNNING.name), DownloadJobState.QUEUED.name, clock())
+        val offline = mutableSetOf<Long>()
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val seen = bus.queueChanges.value
+            val queued = dao.jobsIn(listOf(DownloadJobState.QUEUED.name)).map(DownloadJob::of)
+            val checkPending = dao.jobsIn(listOf(DownloadJobState.NEEDS_YOU.name)).any { it.reason == DownloadWaits.VERIFY }
+            when (val next = QueueOrder.next(queued, clock(), checkPending, offline)) {
+                is QueueOrder.Next.Run -> {
+                    onJob(next.job)
+                    try {
+                        runJob(next.job, offline)
+                    } catch (cancelled: CancellationException) {
+                        // The worker itself was stopped: the song goes back to the queue,
+                        // unless the listener already put it somewhere (paused, cancelled).
+                        withContext(NonCancellable) { requeueIfRunning(next.job.id) }
+                        throw cancelled
+                    }
+                }
+                is QueueOrder.Next.Wait -> {
+                    val wait = next.atMs - clock()
+                    if (wait > MAX_WAIT_HERE_MS) return Idle.Until(next.atMs)
+                    onJob(null)
+                    // Waits, but a song asked for meanwhile does not wait behind it.
+                    withTimeoutOrNull(wait.coerceAtLeast(1)) { bus.queueChanges.first { it != seen } }
+                }
+                QueueOrder.Next.Offline -> return Idle.Offline
+                QueueOrder.Next.Nothing -> return Idle.Empty
+            }
+        }
+    }
+
+    private suspend fun runJob(job: DownloadJob, offline: MutableSet<Long>) {
+        update(job.id) { it.copy(state = DownloadJobState.RUNNING.name, reason = null, message = null) }
+        var route = DownloadPlanner.first(job.kind)
+        val outcome = coroutineScope {
+            val work = async { attempt(job) { route = it } }
+            running.register(job.id, work) { engine.stop(route) }
+            try {
+                work.await()
+            } catch (cancelled: CancellationException) {
+                // Only this song was stopped (from a screen); the queue goes on.
+                if (currentCoroutineContext().isActive) Outcome.Stopped else throw cancelled
+            } finally {
+                running.unregister(job.id)
+            }
+        }
+        record(job, outcome, offline)
+        job.groupId?.let { finishGroupIfDone(it) }
+    }
+
+    private suspend fun attempt(job: DownloadJob, onRoute: (DownloadPlanner.Route) -> Unit): Outcome {
+        if (!job.evenIfOwned && checksLibrary(job.kind)) {
+            library.owned(job)?.let { return Outcome.Owned(it) }
+        }
+        var route = DownloadPlanner.first(job.kind)
+        var triedSoulseek = false
+        while (true) {
+            onRoute(route)
+            try {
+                val saved = engine.fetch(job, route) { step -> bus.publish(DownloadProgressBus.Event.Step(job.id, step)) }
+                return Outcome.Saved(saved, route)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                if (route == DownloadPlanner.Route.SOULSEEK) triedSoulseek = true
+                val reason = DownloadReasons.fromFailure(failure, route.source ?: DownloadSource.SPOTIFLAC, clock(), triedSoulseek)
+                route = DownloadPlanner.next(job.kind, route, reason, engine.soulseekConnected())
+                    ?: return Outcome.Failed(failure, reason)
+            }
+        }
+    }
+
+    private suspend fun record(job: DownloadJob, outcome: Outcome, offline: MutableSet<Long>) {
+        when (outcome) {
+            is Outcome.Owned -> {
+                update(job.id) {
+                    it.copy(state = DownloadJobState.OWNED.name, resultUri = outcome.song.uri, resultSongId = outcome.song.id)
+                }
+                bus.publish(DownloadProgressBus.Event.Owned(job.id, outcome.song))
+            }
+            is Outcome.Saved -> {
+                val saved = outcome.saved
+                // A group finds its songs in the library by id (the playlist is made from them).
+                val songId = if (job.groupId != null) runCatching { library.songFor(saved, job)?.id }.getOrNull() else null
+                val lower = job.format
+                    ?.takeIf { outcome.route == DownloadPlanner.Route.LOSSLESS }
+                    ?.let { DownloadReasons.fromResult(it, saved.lossless, saved.bitDepth, saved.sampleRateHz, saved.bitrateKbps) }
+                    as? DownloadReason.AddedLower
+                update(job.id) {
+                    it.copy(
+                        state = DownloadJobState.DONE.name,
+                        resultUri = saved.uri,
+                        resultSongId = songId,
+                        provider = saved.provider ?: saved.soulseekUsername ?: it.provider,
+                        reason = lower?.let { DownloadWaits.ADDED_LOWER },
+                        message = lower?.let { l -> "${l.got.name}/${l.wanted.name}" },
+                    )
+                }
+                bus.publish(DownloadProgressBus.Event.Saved(job.id, saved))
+            }
+            is Outcome.Failed -> {
+                recordFailure(job, outcome.reason, outcome.failure, offline)
+                bus.publish(DownloadProgressBus.Event.Stopped(job.id, outcome.failure, outcome.reason))
+            }
+            Outcome.Stopped -> {
+                // The screen put it where it belongs (cancelled, paused) before stopping it.
+                requeueIfRunning(job.id, to = DownloadJobState.CANCELLED)
+                bus.publish(DownloadProgressBus.Event.Cancelled(job.id))
+            }
+        }
+    }
+
+    private suspend fun recordFailure(job: DownloadJob, reason: DownloadReason, failure: Throwable, offline: MutableSet<Long>) {
+        when (reason) {
+            is DownloadReason.NeedsCheck -> update(job.id) {
+                it.copy(
+                    state = DownloadJobState.NEEDS_YOU.name,
+                    reason = DownloadWaits.VERIFY,
+                    provider = reason.provider,
+                    message = reason.verificationUrl,
+                )
+            }
+            is DownloadReason.Slowed -> update(job.id) {
+                it.copy(
+                    state = DownloadJobState.QUEUED.name,
+                    reason = DownloadWaits.SLOWED,
+                    provider = reason.provider,
+                    notBefore = reason.resumeAtMs,
+                )
+            }
+            DownloadReason.Offline -> {
+                offline += job.id
+                update(job.id) { it.copy(state = DownloadJobState.QUEUED.name, reason = DownloadWaits.OFFLINE) }
+            }
+            is DownloadReason.Failed -> {
+                val attempts = job.attempts + 1
+                when {
+                    reason.problem == DownloadReason.Problem.SOULSEEK_NOT_CONNECTED -> update(job.id) {
+                        it.copy(state = DownloadJobState.NEEDS_YOU.name, reason = DownloadWaits.SOULSEEK_OFFLINE, message = reason.details)
+                    }
+                    // A damaged file is tried once more by itself (R13).
+                    DownloadReasons.retriesOnce(reason) && attempts < MAX_ATTEMPTS -> update(job.id) {
+                        it.copy(state = DownloadJobState.QUEUED.name, attempts = attempts)
+                    }
+                    else -> update(job.id) {
+                        it.copy(
+                            state = DownloadJobState.FAILED.name,
+                            attempts = attempts,
+                            reason = reason.problem.name,
+                            message = (reason.details ?: failure.message)?.take(MAX_MESSAGE),
+                        )
+                    }
+                }
+            }
+            else -> update(job.id) {
+                it.copy(state = DownloadJobState.FAILED.name, reason = DownloadReason.Problem.OTHER.name, message = failure.message?.take(MAX_MESSAGE))
+            }
+        }
+    }
+
+    private suspend fun finishGroupIfDone(groupId: Long) {
+        val group = dao.group(groupId) ?: return
+        if (group.state != GROUP_RUNNING) return
+        val jobs = dao.jobsInGroup(groupId).map(DownloadJob::of)
+        if (jobs.any { !it.state.finished }) return
+        val result = try {
+            groups.finish(group, jobs)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            GroupFinisher.Result(null, failure.message ?: failure.javaClass.simpleName)
+        }
+        dao.updateGroup(
+            group.copy(state = GROUP_DONE, resultPlaylistId = result.playlistId, message = result.message, updatedAt = clock()),
+        )
+        bus.poke()
+    }
+
+    private suspend fun requeueIfRunning(id: Long, to: DownloadJobState = DownloadJobState.QUEUED) {
+        val row = dao.job(id) ?: return
+        if (row.state == DownloadJobState.RUNNING.name) dao.update(row.copy(state = to.name, updatedAt = clock()))
+    }
+
+    private suspend fun update(id: Long, change: (DownloadJobEntity) -> DownloadJobEntity) {
+        val row = dao.job(id) ?: return
+        dao.update(change(row).copy(updatedAt = clock()))
+    }
+
+    private fun checksLibrary(kind: DownloadJobKind): Boolean =
+        kind == DownloadJobKind.AUTO || kind == DownloadJobKind.LOSSLESS || kind == DownloadJobKind.SOULSEEK
+
+    companion object {
+        /** A slow-down shorter than this is waited out with the notification up; a longer one ends the run. */
+        const val MAX_WAIT_HERE_MS = 10 * 60_000L
+        const val MAX_ATTEMPTS = 2
+        private const val MAX_MESSAGE = 2_000
+        const val GROUP_RUNNING = "RUNNING"
+        const val GROUP_DONE = "DONE"
+        const val GROUP_CANCELLED = "CANCELLED"
+    }
+}

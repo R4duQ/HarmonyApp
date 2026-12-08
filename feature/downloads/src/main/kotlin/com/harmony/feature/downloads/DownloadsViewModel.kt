@@ -9,21 +9,53 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.harmony.core.datastore.SettingsRepository
+import com.harmony.feature.downloads.queue.DownloadJob
+import com.harmony.feature.downloads.queue.DownloadJobKind
+import com.harmony.feature.downloads.queue.DownloadJobRepository
+import com.harmony.feature.downloads.queue.DownloadJobState
+import com.harmony.feature.downloads.queue.DownloadProgressBus
+import com.harmony.feature.downloads.queue.DownloadReason
+import com.harmony.feature.downloads.queue.DownloadReasons
+import com.harmony.feature.downloads.queue.DownloadRequest
+import com.harmony.feature.downloads.queue.DownloadWaits
+import com.harmony.feature.downloads.queue.FollowedJobs
+import com.harmony.feature.downloads.queue.GetMusicRequests
 import com.harmony.feature.downloads.queue.SongDownloader
 import com.harmony.feature.downloads.queue.SoulseekPick
 import javax.inject.Inject
 
+/** Why a song Get music queued is waiting: Harmony carries on by itself. */
+sealed interface QueueWait {
+    /** A source asked Harmony to slow down until [untilMs]. */
+    data class Slowed(val provider: String?, val untilMs: Long) : QueueWait
+
+    /** No network: it carries on when the network is back. */
+    data object Offline : QueueWait
+
+    /** The file arrived damaged: Harmony gets it once more. */
+    data object Retrying : QueueWait
+}
+
+/**
+ * Get music. Every download it starts goes into the download queue
+ * (DownloadJobRepository) and is followed here through the queue's events, so
+ * leaving the page, or closing the app, no longer stops it (problem 1): the
+ * queue's worker does the downloading.
+ */
 @HiltViewModel
 class DownloadsViewModel @Inject constructor(
     private val repository: MusicDownloadRepository,
-    private val songs: SongDownloader,
+    private val queue: DownloadJobRepository,
     private val soulseekClient: SoulseekClient,
     private val spotiFlacEngine: SpotiFlacDownloadEngine,
     private val dolby: DolbyCompanionDownloads,
@@ -99,6 +131,10 @@ class DownloadsViewModel @Inject constructor(
          */
         val failureNeedsCheck: Boolean = false,
         val downloadHistory: List<DownloadHistoryItem> = emptyList(),
+        /** A song not downloaded because the library has it (R6); Get anyway is one tap. */
+        val ownedSong: String? = null,
+        /** Why the queued song waits; it carries on by itself. */
+        val queueWait: QueueWait? = null,
     )
 
     private val spotiFlacUiPrefs = context.getSharedPreferences("harmony_spotiflac_ui", Context.MODE_PRIVATE)
@@ -119,8 +155,21 @@ class DownloadsViewModel @Inject constructor(
     )
     val state: StateFlow<State> = _state.asStateFlow()
 
-    private var soulseekDownloadJob: Job? = null
-    private var spotiFlacDownloadJob: Job? = null
+    /** A song this page queued: how it is fetched, so its events update the right part of the page. */
+    private data class Followed(val kind: DownloadJobKind, val format: SpotiFlacOutputFormat?, val title: String) {
+        val slot get() = GetMusicRequests.slot(kind)
+    }
+
+    private val followed = FollowedJobs<Followed>()
+
+    /** The song each part of the page shows: one lossless, one Soulseek, one YouTube, one link. */
+    private val slots = mutableMapOf<GetMusicRequests.Slot, Long>()
+
+    /** Followed songs waiting for the listener: a check, or Soulseek to connect. */
+    private val needsYou = mutableSetOf<Long>()
+
+    /** The song the library already had, for Get anyway. */
+    private var owned: Pair<Long, Followed>? = null
     private var lastSoulseekCandidate: SoulseekSearchCandidate? = null
     private var lastSpotiFlacTrack: IdentifiedTrack? = null
     private var pendingDownload: PendingDownload? = null
@@ -132,6 +181,13 @@ class DownloadsViewModel @Inject constructor(
     }
 
     init {
+        // What the queue's worker does with the songs this page asked for. Collected
+        // before anything is queued, so no song can end unseen.
+        viewModelScope.launch {
+            queue.events.collect { event -> followed.route(event)?.let { handle(event, it) } }
+        }
+        // A song asked for on an earlier visit and still under way: show it again.
+        viewModelScope.launch { reattach() }
         // A song recognised on the Recognize screen arrives here as a search:
         // switch to SpotiFLAC and look it up, so its Download button is one
         // tap away.
@@ -376,6 +432,7 @@ class DownloadsViewModel @Inject constructor(
     fun retryFailedEngineDownload() {
         when (_state.value.failedDownloadSource) {
             DownloadSource.SOULSEEK -> lastSoulseekCandidate?.let(::startSoulseekDownload)
+                ?: slots[GetMusicRequests.Slot.SOULSEEK]?.let(::retryJob)
             DownloadSource.SPOTIFLAC -> {
                 // Only a download that stopped for a check waits for it; any other is asked again
                 // (a source passed over for its check does not hold the others back).
@@ -555,20 +612,15 @@ class DownloadsViewModel @Inject constructor(
             )
         }
 
-        // Only the workflow that initiated this provider challenge may resume
-        // its track. Playlist Transfer has its own ordered queue and attaching
-        // one of its files here would lose the playlist position.
-        val track = spotiFlacEngine.pendingVerificationTrack(SpotiFlacRequestOwner.DOWNLOADS)
-        if (track != null && !_state.value.isSpotiFlacDownloading) {
-            lastSpotiFlacTrack = track
+        // Every queued song that waited for this check carries on (R13), this page's
+        // and any other's; a playlist's songs keep their places in their group.
+        val waiting = waitingForCheck()
+        resumeAfterCheck(waiting)
+        if (waiting.isNotEmpty()) {
             _state.update { current ->
-                current.copy(
-                    identifiedTrack = current.identifiedTrack ?: track,
-                    message = "Provider verification completed. Resuming the pending SpotiFLAC track…",
-                )
+                current.copy(message = "Provider verification completed. Resuming the pending SpotiFLAC track…")
             }
-            startSpotiFlacDownload(track)
-        } else if (track == null) {
+        } else {
             _state.update { current ->
                 current.copy(
                     spotiFlacPreflightReady = true,
@@ -626,21 +678,18 @@ class DownloadsViewModel @Inject constructor(
                 _state.update { current -> current.copy(isCheckingSpotiFlacVerification = false) }
                 if (challenge.authenticated || !challenge.pending) {
                     val preflightProvider = provider.equals(SPOTIFLAC_PREFLIGHT_PROVIDER, ignoreCase = true)
-                    val track = spotiFlacEngine.pendingVerificationTrack(SpotiFlacRequestOwner.DOWNLOADS)
+                    val waiting = waitingForCheck()
                     _state.update { current ->
                         current.copy(
                             spotiFlacPreflightReady = if (preflightProvider) true else current.spotiFlacPreflightReady,
-                            message = if (track != null) {
+                            message = if (waiting.isNotEmpty()) {
                                 "Provider verification is ready. Retrying SpotiFLAC…"
                             } else {
                                 "Provider verification is ready. Downloads are unlocked."
                             },
                         )
                     }
-                    track?.let {
-                        lastSpotiFlacTrack = it
-                        startSpotiFlacDownload(it)
-                    }
+                    resumeAfterCheck(waiting)
                 } else {
                     _state.update {
                         it.copy(
@@ -970,24 +1019,11 @@ class DownloadsViewModel @Inject constructor(
                 },
             )
         }
-        soulseekDownloadJob = viewModelScope.launch {
-            try {
-                val identified = _state.value.identifiedTrack
-                val saved = songs.soulseek(
-                    results = current.soulseekResults,
-                    chosen = candidate,
-                    record = SongDownloader.RecordAs(title = identified?.title, artist = identified?.artist.orEmpty()),
-                    inspect = true,
-                    onStep = ::showSoulseekStep,
-                )
-                applyInspection(saved, DownloadSource.SOULSEEK)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (t: Throwable) {
-                _state.update { it.copy(soulseekDownloadingId = null, failedDownloadSource = DownloadSource.SOULSEEK) }
-                fail(t, failedSource = DownloadSource.SOULSEEK)
-            }
-        }
+        // The page's results go with it, so the worker does not search again.
+        enqueueAndFollow(
+            GetMusicRequests.soulseek(candidate, _state.value.identifiedTrack, current.soulseekQuery, current.soulseekFormatPreference),
+            soulseekResults = current.soulseekResults,
+        )
     }
 
     /** Each Soulseek step, in the words Get music has always used. */
@@ -1110,26 +1146,7 @@ class DownloadsViewModel @Inject constructor(
                 },
             )
         }
-        spotiFlacDownloadJob = viewModelScope.launch {
-            try {
-                val saved = songs.spotiFlac(track, requestedFormat, inspect = true) { step ->
-                    showSpotiFlacStep(step, requestedFormat)
-                }
-                applyInspection(saved, DownloadSource.SPOTIFLAC)
-            } catch (cancelled: CancellationException) {
-                _state.update {
-                    it.copy(
-                        isSpotiFlacDownloading = false,
-                        isSpotiFlacQualityChecking = false,
-                        spotiFlacTransfer = null,
-                        message = "SpotiFLAC download cancelled.",
-                    )
-                }
-            } catch (t: Throwable) {
-                _state.update { it.copy(isSpotiFlacDownloading = false, isSpotiFlacQualityChecking = false, spotiFlacTransfer = null) }
-                fail(t, failedSource = DownloadSource.SPOTIFLAC)
-            }
-        }
+        enqueueAndFollow(GetMusicRequests.lossless(track, requestedFormat))
     }
 
     /** Each SpotiFLAC step, in the words Get music has always used. */
@@ -1203,55 +1220,39 @@ class DownloadsViewModel @Inject constructor(
                 message = "Looking for the Dolby Atmos version…",
             )
         }
-        spotiFlacDownloadJob = viewModelScope.launch {
-            try {
-                val song = songs.atmos(track) { step ->
-                    if (step is SongDownloader.Step.Engine) {
-                        _state.update { it.copy(spotiFlacTransfer = step.progress, message = step.progress.detail ?: step.progress.stage.label) }
-                    }
-                }
-                val from = when (song.provider) {
-                    "tidal-web", "tidal" -> "Tidal"
-                    "amazon" -> "Amazon"
-                    null, "" -> "the source"
-                    else -> song.provider
-                }
-                val channels = song.atmosChannels?.let { " · $it channels" }.orEmpty()
-                // The download started by clearing the last check; one still waiting comes back.
-                spotiFlacEngine.setAsideVerification.value?.let(::applyVerificationChallenge)
-                _state.update {
-                    it.copy(
-                        isSpotiFlacDownloading = false,
-                        dolbyNote = "Dolby Atmos saved, from $from$channels. Only the Atmos file was kept.",
-                        dolbyKept = true,
-                        spotiFlacTransfer = (it.spotiFlacTransfer ?: SpotiFlacTransferProgress(SpotiFlacStage.COMPLETED)).copy(
-                            stage = SpotiFlacStage.COMPLETED,
-                            fraction = 1f,
-                            provider = song.provider,
-                            detail = "Complete · Dolby Atmos saved",
-                        ),
-                        message = "Dolby Atmos saved to ${it.downloadFolderLabel}. It is ready for the library scanner.",
-                    )
-                }
-            } catch (cancelled: CancellationException) {
-                _state.update {
-                    it.copy(
-                        isSpotiFlacDownloading = false,
-                        isSpotiFlacQualityChecking = false,
-                        spotiFlacTransfer = null,
-                        message = "Dolby Atmos download cancelled.",
-                    )
-                }
-            } catch (t: Throwable) {
-                _state.update { it.copy(isSpotiFlacDownloading = false, isSpotiFlacQualityChecking = false, spotiFlacTransfer = null) }
-                fail(t, failedSource = DownloadSource.SPOTIFLAC)
-            }
+        enqueueAndFollow(GetMusicRequests.atmos(track))
+    }
+
+    /** The Dolby Atmos file is saved: where from, and that it is the only file kept. */
+    private fun atmosSaved(song: SongDownloader.Saved) {
+        val from = when (song.provider) {
+            "tidal-web", "tidal" -> "Tidal"
+            "amazon" -> "Amazon"
+            null, "" -> "the source"
+            else -> song.provider
+        }
+        val channels = song.atmosChannels?.let { " · $it channels" }.orEmpty()
+        // The download started by clearing the last check; one still waiting comes back.
+        spotiFlacEngine.setAsideVerification.value?.let(::applyVerificationChallenge)
+        _state.update {
+            it.copy(
+                isSpotiFlacDownloading = false,
+                isSpotiFlacQualityChecking = false,
+                dolbyNote = "Dolby Atmos saved, from $from$channels. Only the Atmos file was kept.",
+                dolbyKept = true,
+                spotiFlacTransfer = (it.spotiFlacTransfer ?: SpotiFlacTransferProgress(SpotiFlacStage.COMPLETED)).copy(
+                    stage = SpotiFlacStage.COMPLETED,
+                    fraction = 1f,
+                    provider = song.provider,
+                    detail = "Complete · Dolby Atmos saved",
+                ),
+                message = "Dolby Atmos saved to ${it.downloadFolderLabel}. It is ready for the library scanner.",
+            )
         }
     }
 
     fun cancelSpotiFlacDownload() {
-        spotiFlacEngine.cancelCurrentDownload()
-        spotiFlacDownloadJob?.cancel()
+        cancelSlot(GetMusicRequests.Slot.LOSSLESS)
         _state.update {
             it.copy(
                 isSpotiFlacDownloading = false,
@@ -1263,8 +1264,7 @@ class DownloadsViewModel @Inject constructor(
     }
 
     fun cancelSoulseekDownload() {
-        soulseekClient.cancelActiveDownload()
-        soulseekDownloadJob?.cancel()
+        cancelSlot(GetMusicRequests.Slot.SOULSEEK)
         _state.update {
             it.copy(
                 soulseekDownloadingId = null,
@@ -1429,6 +1429,7 @@ class DownloadsViewModel @Inject constructor(
                 canRetryYouTube = false,
                 failedDownloadSource = null,
                 message = null,
+                ownedSong = null,
                 spotiFlacSearchResults = if (value != it.query) emptyList() else it.spotiFlacSearchResults,
                 selectedSpotiFlacMetadataId = if (value != it.query) null else it.selectedSpotiFlacMetadataId,
                 identifiedTrack = if (value != it.query) null else it.identifiedTrack,
@@ -1496,49 +1497,43 @@ class DownloadsViewModel @Inject constructor(
             )
         }
 
-        viewModelScope.launch {
-            try {
-                val identified = _state.value.identifiedTrack
-                val saved = songs.youTube(
-                    url = _state.value.query,
-                    baseName = identified?.displayName ?: "Harmony download",
-                    // The oEmbed title when the link was identified; else the saved file's name.
-                    record = SongDownloader.RecordAs(title = identified?.title, artist = identified?.artist.orEmpty()),
-                ) { step ->
-                    when (step) {
-                        is SongDownloader.Step.Converting -> _state.update {
-                            it.copy(conversionProgress = step.percent, conversionStatus = step.line.take(120))
-                        }
-                        is SongDownloader.Step.Inspecting -> _state.update {
-                            it.copy(
-                                isConverting = false,
-                                conversionProgress = 100f,
-                                conversionStatus = "Saved ${step.displayName}",
-                                message = "Running Harmony's spectral check…",
-                            )
-                        }
-                        else -> Unit
-                    }
-                }
-                applyInspection(saved, DownloadSource.YTCONVERTER, convertedFromYouTube = true)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (t: Throwable) {
-                val known = t as? HarmonyDownloadException
-                _state.update {
-                    it.copy(
-                        isConverting = false,
-                        conversionStatus = "Download failed",
-                        error = known?.userMessage
-                            ?: "The YouTube conversion stopped unexpectedly (${t.javaClass.simpleName}). Tap Details for the log.",
-                        errorDetails = known?.technicalDetails
-                            ?: t.stackTraceToString().take(8_000),
-                        showErrorDetails = false,
-                        canRetryYouTube = true,
-                        message = null,
-                    )
-                }
+        // The oEmbed title when the link was identified; else the saved file's name.
+        enqueueAndFollow(GetMusicRequests.youTube(state.query, _state.value.identifiedTrack))
+    }
+
+    /** Each step of a YouTube conversion, as the page has always shown it. */
+    private fun showYouTubeStep(step: SongDownloader.Step) {
+        when (step) {
+            is SongDownloader.Step.Converting -> _state.update {
+                it.copy(isConverting = true, conversionProgress = step.percent, conversionStatus = step.line.take(120))
             }
+            is SongDownloader.Step.Inspecting -> _state.update {
+                it.copy(
+                    isConverting = false,
+                    conversionProgress = 100f,
+                    conversionStatus = "Saved ${step.displayName}",
+                    message = "Running Harmony's spectral check…",
+                )
+            }
+            else -> Unit
+        }
+    }
+
+    private fun youTubeFailed(t: Throwable) {
+        val known = t as? HarmonyDownloadException
+        _state.update {
+            it.copy(
+                isConverting = false,
+                conversionStatus = "Download failed",
+                error = known?.userMessage
+                    ?: "The YouTube conversion stopped unexpectedly (${t.javaClass.simpleName}). Tap Details for the log.",
+                errorDetails = known?.technicalDetails
+                    ?: t.stackTraceToString().take(8_000),
+                showErrorDetails = false,
+                canRetryYouTube = true,
+                failedDownloadSource = null,
+                message = null,
+            )
         }
     }
 
@@ -1571,43 +1566,33 @@ class DownloadsViewModel @Inject constructor(
             )
         }
 
-        viewModelScope.launch {
-            try {
-                val saved = songs.directFlac(
-                    url = _state.value.directFlacUrl,
-                    fallbackName = _state.value.identifiedTrack?.displayName ?: "Harmony download",
-                    inspect = true,
-                ) { step ->
-                    when (step) {
-                        SongDownloader.Step.LinkChecked -> _state.update {
-                            it.copy(
-                                isValidating = false,
-                                isConverting = true,
-                                conversionProgress = 0f,
-                                conversionStatus = "Downloading FLAC…",
-                                message = "Downloading direct FLAC to ${it.downloadFolderLabel}…",
-                            )
-                        }
-                        is SongDownloader.Step.Converting -> _state.update {
-                            it.copy(conversionProgress = step.percent, conversionStatus = step.line.take(120))
-                        }
-                        is SongDownloader.Step.Inspecting -> _state.update {
-                            it.copy(
-                                isConverting = false,
-                                conversionProgress = 100f,
-                                conversionStatus = "Saved ${step.displayName}",
-                                message = "Running Harmony's spectral check…",
-                            )
-                        }
-                        else -> Unit
-                    }
-                }
-                applyInspection(saved, source = null)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (t: Throwable) {
-                fail(t, validating = true)
+        enqueueAndFollow(GetMusicRequests.directFlac(state.directFlacUrl, state.identifiedTrack))
+    }
+
+    /** Each step of a direct FLAC download, as the page has always shown it. */
+    private fun showDirectFlacStep(step: SongDownloader.Step) {
+        when (step) {
+            SongDownloader.Step.LinkChecked -> _state.update {
+                it.copy(
+                    isValidating = false,
+                    isConverting = true,
+                    conversionProgress = 0f,
+                    conversionStatus = "Downloading FLAC…",
+                    message = "Downloading direct FLAC to ${it.downloadFolderLabel}…",
+                )
             }
+            is SongDownloader.Step.Converting -> _state.update {
+                it.copy(conversionProgress = step.percent, conversionStatus = step.line.take(120))
+            }
+            is SongDownloader.Step.Inspecting -> _state.update {
+                it.copy(
+                    isConverting = false,
+                    conversionProgress = 100f,
+                    conversionStatus = "Saved ${step.displayName}",
+                    message = "Running Harmony's spectral check…",
+                )
+            }
+            else -> Unit
         }
     }
 
@@ -1749,10 +1734,275 @@ class DownloadsViewModel @Inject constructor(
         }
     }
 
+    /** Get anyway: the song the library had is downloaded all the same (R6). */
+    fun getAnyway() {
+        val (id, f) = owned ?: return
+        owned = null
+        followed.follow(id, f)
+        slots[f.slot] = id
+        showStarting(f)
+        viewModelScope.launch { withContext(NonCancellable) { queue.retry(id, evenIfOwned = true) } }
+    }
+
+    // ── The download queue ──
+
+    /**
+     * Puts [request] in the queue and follows it. Queued even if the page closes
+     * this instant: the listener asked for it, and the worker does the rest.
+     */
+    private fun enqueueAndFollow(request: DownloadRequest, soulseekResults: List<SoulseekSearchCandidate> = emptyList()) {
+        val f = Followed(request.kind, request.format, request.track.title.ifBlank { request.track.sourceTitle })
+        viewModelScope.launch {
+            val mark = followed.mark()
+            val id = try {
+                withContext(NonCancellable) { queue.enqueue(request, soulseekResults) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                clearProgress(f)
+                fail(t, failedSource = sourceOf(f.kind))
+                return@launch
+            }
+            slots[f.slot] = id
+            needsYou.remove(id)
+            // The worker may have ended it already (a song the library has ends at once).
+            followed.follow(id, f, since = mark)?.let { handle(it, f) }
+        }
+    }
+
+    private suspend fun handle(event: DownloadProgressBus.Event, f: Followed) {
+        when (event) {
+            is DownloadProgressBus.Event.Step -> onStep(event.jobId, f, event.step)
+            is DownloadProgressBus.Event.Saved -> onSaved(event.jobId, f, event.saved)
+            is DownloadProgressBus.Event.Owned -> onOwned(event.jobId, f)
+            is DownloadProgressBus.Event.Stopped -> onStopped(event.jobId, f, event.failure, event.reason)
+            is DownloadProgressBus.Event.Cancelled -> onCancelled(event.jobId, f)
+        }
+    }
+
+    private fun onStep(id: Long, f: Followed, step: SongDownloader.Step) {
+        // A song that waited for the listener (a check, Soulseek) is under way again.
+        if (needsYou.remove(id)) showStarting(f)
+        if (_state.value.queueWait != null) _state.update { it.copy(queueWait = null) }
+        when (f.kind) {
+            DownloadJobKind.AUTO, DownloadJobKind.LOSSLESS -> {
+                if (step is SongDownloader.Step.Engine && !_state.value.isSpotiFlacDownloading) {
+                    _state.update { it.copy(isSpotiFlacDownloading = true) }
+                }
+                showSpotiFlacStep(step, f.format ?: _state.value.spotiFlacOutputFormat)
+            }
+            DownloadJobKind.ATMOS -> if (step is SongDownloader.Step.Engine) {
+                _state.update { it.copy(isSpotiFlacDownloading = true, spotiFlacTransfer = step.progress, message = step.progress.detail ?: step.progress.stage.label) }
+            }
+            DownloadJobKind.SOULSEEK -> showSoulseekStep(step)
+            DownloadJobKind.YOUTUBE -> showYouTubeStep(step)
+            DownloadJobKind.DIRECT_FLAC -> showDirectFlacStep(step)
+        }
+    }
+
+    private fun onSaved(id: Long, f: Followed, saved: SongDownloader.Saved) {
+        followed.forget(id)
+        needsYou.remove(id)
+        _state.update { it.copy(queueWait = null) }
+        when (f.kind) {
+            DownloadJobKind.AUTO, DownloadJobKind.LOSSLESS -> {
+                _state.update { it.copy(isSpotiFlacDownloading = false) }
+                applyInspection(saved, DownloadSource.SPOTIFLAC)
+            }
+            DownloadJobKind.ATMOS -> atmosSaved(saved)
+            DownloadJobKind.SOULSEEK -> {
+                _state.update { it.copy(soulseekDownloadingId = null, soulseekSourceAttempt = 0, soulseekSourceTotal = 0) }
+                applyInspection(saved, DownloadSource.SOULSEEK)
+            }
+            DownloadJobKind.YOUTUBE -> {
+                _state.update { it.copy(isConverting = false) }
+                applyInspection(saved, DownloadSource.YTCONVERTER, convertedFromYouTube = true)
+            }
+            DownloadJobKind.DIRECT_FLAC -> {
+                _state.update { it.copy(isValidating = false, isConverting = false) }
+                applyInspection(saved, source = null)
+            }
+        }
+    }
+
+    /** Not downloaded: the library has it (R6). Get anyway is one tap. */
+    private fun onOwned(id: Long, f: Followed) {
+        followed.forget(id)
+        needsYou.remove(id)
+        clearProgress(f)
+        owned = id to f
+        _state.update { it.copy(ownedSong = f.title, error = null, errorDetails = null, message = null) }
+    }
+
+    /**
+     * The song stopped. A slow-down, a lost network or a damaged file is waited
+     * out by the queue itself: the page says so and keeps the song shown. A
+     * check or Soulseek waits for the listener; anything else failed.
+     */
+    private suspend fun onStopped(id: Long, f: Followed, failure: Throwable, reason: DownloadReason) {
+        val wait = when (reason) {
+            is DownloadReason.Slowed -> QueueWait.Slowed(reason.provider, reason.resumeAtMs)
+            DownloadReason.Offline -> QueueWait.Offline
+            // Tried once more by the queue, unless it already was.
+            is DownloadReason.Failed -> QueueWait.Retrying.takeIf {
+                DownloadReasons.retriesOnce(reason) &&
+                    runCatching { queue.job(id)?.state }.getOrNull().let { it != null && it != DownloadJobState.FAILED }
+            }
+            else -> null
+        }
+        if (wait != null) {
+            _state.update { it.copy(queueWait = wait) }
+            return
+        }
+        val waitsForYou = reason is DownloadReason.NeedsCheck ||
+            (reason is DownloadReason.Failed && reason.problem == DownloadReason.Problem.SOULSEEK_NOT_CONNECTED)
+        if (waitsForYou) needsYou += id else followed.forget(id)
+        clearProgress(f)
+        when (f.kind) {
+            DownloadJobKind.YOUTUBE -> youTubeFailed(failure)
+            DownloadJobKind.DIRECT_FLAC -> fail(failure, validating = true)
+            else -> fail(failure, failedSource = sourceOf(f.kind))
+        }
+    }
+
+    private fun onCancelled(id: Long, f: Followed) {
+        followed.forget(id)
+        needsYou.remove(id)
+        clearProgress(f)
+        _state.update {
+            it.copy(
+                message = when (f.kind) {
+                    DownloadJobKind.SOULSEEK -> "Soulseek download cancelled."
+                    DownloadJobKind.ATMOS -> "Dolby Atmos download cancelled."
+                    DownloadJobKind.YOUTUBE, DownloadJobKind.DIRECT_FLAC -> "Download cancelled."
+                    DownloadJobKind.AUTO, DownloadJobKind.LOSSLESS -> "SpotiFLAC download cancelled."
+                },
+            )
+        }
+    }
+
+    /** The page's songs still in the queue from an earlier visit: shown again where they were. */
+    private suspend fun reattach() {
+        val jobs = runCatching { queue.jobs.first() }.getOrNull() ?: return
+        for (job in GetMusicRequests.reattach(jobs)) {
+            val f = Followed(job.kind, job.format, job.title)
+            // Something asked for since this page opened has the place.
+            if (slots.containsKey(f.slot)) continue
+            followed.follow(job.id, f)
+            slots[f.slot] = job.id
+            if (f.slot == GetMusicRequests.Slot.LOSSLESS && job.track.title.isNotBlank()) {
+                lastSpotiFlacTrack = job.track
+                _state.update { it.copy(identifiedTrack = it.identifiedTrack ?: job.track) }
+            }
+            if (job.state == DownloadJobState.NEEDS_YOU) {
+                needsYou += job.id
+                showWaitingForYou(job, f)
+            } else {
+                showStarting(f)
+                queue.live.value[job.id]?.let { onStep(job.id, f, it) }
+            }
+        }
+    }
+
+    /** A song that waits for a check or for Soulseek, as the page shows it after a failure of that kind. */
+    private fun showWaitingForYou(job: DownloadJob, f: Followed) {
+        if (job.reason == DownloadWaits.VERIFY) {
+            _state.update {
+                it.copy(
+                    error = "${providerDisplayName(job.provider.orEmpty()).ifBlank { "The source" }} needs a quick check before ${job.title} can download.",
+                    failedDownloadSource = DownloadSource.SPOTIFLAC,
+                    failureNeedsCheck = true,
+                    spotiFlacVerificationProvider = job.provider,
+                    spotiFlacVerificationUrl = job.message,
+                )
+            }
+        } else {
+            _state.update {
+                it.copy(
+                    error = job.message ?: "Connect to Soulseek; Harmony carries on with ${job.title} once it is connected.",
+                    failedDownloadSource = sourceOf(f.kind),
+                    failureNeedsCheck = false,
+                )
+            }
+        }
+    }
+
+    /** The followed songs that wait for a lossless source's check. */
+    private fun waitingForCheck(): List<Long> =
+        needsYou.filter { followed.tag(it)?.slot == GetMusicRequests.Slot.LOSSLESS }
+
+    /** After a check: [ids] show as under way again, and every song that waited for a check is queued again. */
+    private fun resumeAfterCheck(ids: List<Long>) {
+        ids.forEach { id ->
+            needsYou.remove(id)
+            followed.tag(id)?.let(::showStarting)
+        }
+        spotiFlacEngine.clearPendingVerificationTrackFor(SpotiFlacRequestOwner.DOWNLOADS)
+        viewModelScope.launch { withContext(NonCancellable) { queue.resume(DownloadWaits.VERIFY) } }
+    }
+
+    private fun retryJob(id: Long) {
+        val f = followed.tag(id) ?: return
+        needsYou.remove(id)
+        showStarting(f)
+        viewModelScope.launch { withContext(NonCancellable) { queue.retry(id) } }
+    }
+
+    /** Stops the song shown in [slot]: the queue stops its transfer and tidies its files. */
+    private fun cancelSlot(slot: GetMusicRequests.Slot) {
+        val id = slots[slot] ?: return
+        followed.forget(id)
+        needsYou.remove(id)
+        viewModelScope.launch { withContext(NonCancellable) { queue.cancel(id) } }
+    }
+
+    /** [f]'s part of the page as a download under way. */
+    private fun showStarting(f: Followed) {
+        _state.update {
+            val base = it.copy(
+                error = null,
+                errorDetails = null,
+                failedDownloadSource = null,
+                failureNeedsCheck = false,
+                queueWait = null,
+                ownedSong = null,
+            )
+            when (f.slot) {
+                GetMusicRequests.Slot.LOSSLESS -> base.copy(
+                    isSpotiFlacDownloading = true,
+                    isSpotiFlacQualityChecking = false,
+                    spotiFlacTransfer = it.spotiFlacTransfer?.takeIf { t -> t.stage != SpotiFlacStage.COMPLETED }
+                        ?: SpotiFlacTransferProgress(SpotiFlacStage.PREPARING),
+                )
+                GetMusicRequests.Slot.SOULSEEK -> base.copy(soulseekDownloadingId = it.soulseekDownloadingId ?: QUEUED_PEER)
+                GetMusicRequests.Slot.YOUTUBE -> base.copy(isConverting = true, conversionStatus = "Starting yt-dlp + FFmpeg…")
+                GetMusicRequests.Slot.DIRECT_FLAC -> base.copy(isValidating = true)
+            }
+        }
+    }
+
+    /** [f]'s part of the page with nothing under way. */
+    private fun clearProgress(f: Followed) {
+        _state.update {
+            when (f.slot) {
+                GetMusicRequests.Slot.LOSSLESS -> it.copy(isSpotiFlacDownloading = false, isSpotiFlacQualityChecking = false, spotiFlacTransfer = null)
+                GetMusicRequests.Slot.SOULSEEK -> it.copy(soulseekDownloadingId = null, soulseekSourceAttempt = 0, soulseekSourceTotal = 0)
+                GetMusicRequests.Slot.YOUTUBE, GetMusicRequests.Slot.DIRECT_FLAC -> it.copy(isConverting = false, isValidating = false)
+            }.copy(queueWait = null)
+        }
+    }
+
+    private fun sourceOf(kind: DownloadJobKind): DownloadSource? = when (kind) {
+        DownloadJobKind.AUTO, DownloadJobKind.LOSSLESS, DownloadJobKind.ATMOS -> DownloadSource.SPOTIFLAC
+        DownloadJobKind.SOULSEEK -> DownloadSource.SOULSEEK
+        DownloadJobKind.YOUTUBE -> DownloadSource.YTCONVERTER
+        DownloadJobKind.DIRECT_FLAC -> null
+    }
+
     override fun onCleared() {
-        // viewModelScope is cancelled here, which kills any transfer in
-        // flight. Leaving an "active download" banner up afterwards would be
-        // advertising a download that no longer exists.
+        // The queue's worker carries on with what this page asked for (problem 1),
+        // with its own notification. Only this page's banner, made from its own
+        // state, goes with it.
         statusCenter.clear()
         super.onCleared()
     }
@@ -1764,6 +2014,8 @@ class DownloadsViewModel @Inject constructor(
         private const val SPOTIFLAC_PREFLIGHT_PROVIDER = "tidal-web"
         /** Grace period before a gap in activity counts as a finished download. */
         private const val COMPLETION_SETTLE_MS = 900L
+        /** A Soulseek song in the queue whose peer is not chosen yet. */
+        private const val QUEUED_PEER = "queued"
     }
 }
 

@@ -4,6 +4,31 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 197 — Downloads keep going
+
+Songs now download in a queue that belongs to Harmony, not to the page that asked
+for them (rules R6, R8 and R9 in `docs/redesign/11-download-rules.md`).
+
+- **Leaving the page no longer stops a download.** A song from Get music (SpotiFLAC,
+  Atmos, Soulseek, YouTube or a .flac link) carries on after you leave the page or
+  close the app, and the page shows it again when you come back. The page says so:
+  *It keeps downloading if you leave this page.*
+- **The Spotify import carries on too.** The missing songs go to the queue together,
+  and the Harmony playlist is made, in Spotify's order, when the last one ends,
+  whether or not the page is open. Opening the page again shows how far it got, with
+  *Stop* and *See the songs*, and *Open playlist* once it is made. Another playlist can
+  be chosen meanwhile.
+- **A song started while an album downloads waits its turn** instead of failing with
+  "busy". It goes right after the album's current track.
+- **A song you already have is not downloaded again.** Harmony looks in the library
+  first and says *Already in your library*, with *Get anyway*.
+- **Waits are said plainly and end on their own.** A source that asks Harmony to slow
+  down: it carries on at the time shown. No network: it carries on when the network is
+  back. A damaged file: Harmony gets it once more. A source that wants a check in the
+  browser: once it is done, every song that waited for it carries on, from any page.
+- Still to come: one place for all downloads (Activity), the new Add search, and the
+  album page. Until then the download banner shows a song only while its page is open.
+
 ## Build 196 — Folders, in Settings
 
 Both folders are now chosen in one place: **Settings › Adding music › Where music is

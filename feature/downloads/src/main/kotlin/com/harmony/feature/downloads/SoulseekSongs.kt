@@ -135,7 +135,9 @@ internal fun SoulseekSongs(
         if (state.soulseekSourceTotal > 1 && state.soulseekDownloadingId != null) {
             Text(stringResource(R.string.slsk_trying_source, state.soulseekSourceAttempt, state.soulseekSourceTotal), style = RoomType.bodySmall, color = r.muted)
         }
+        if (state.soulseekDownloadingId != null) KeepsGoing()
         DownloadProblem(state, actions)
+        QueueNotes(state, actions)
         state.report?.let { QualityVerdict(it) }
 
         when {

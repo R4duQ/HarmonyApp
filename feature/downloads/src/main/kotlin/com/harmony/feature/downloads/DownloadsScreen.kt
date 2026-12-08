@@ -146,6 +146,7 @@ fun DownloadsScreen(
         onConvertYouTube = viewModel::downloadYouTubeAsFlac,
         onRecognize = onOpenRecognize,
         onOpenSourceSheet = { pickedSource = lastSongSource; sourceSheet = true },
+        onGetAnyway = viewModel::getAnyway,
     )
     val palette = com.harmony.core.ui.component.catalogPalette()
 

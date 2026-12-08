@@ -173,6 +173,9 @@
     <string name="sp_done_of">%1$d of %2$d done</string>
     <string name="sp_ready">%1$s is ready.</string>
     <string name="sp_open_playlist">Open playlist</string>
+    <string name="sp_can_close">You can close this page. The playlist appears in your library when the songs are in.</string>
+    <string name="sp_see_songs">See the songs</string>
+    <string name="sp_background_check">The rest of %1$s waits for it.</string>
     <string name="sp_get_with">Get the missing songs with</string>
     <string name="sp_transferring">Getting the songs…</string>
     <string name="sp_create_only">Create the playlist</string>
@@ -225,4 +228,20 @@
     <string name="storage_music_refused">That folder didn\'t give Harmony lasting access. Choose another one.</string>
     <string name="storage_upload_refused">Harmony couldn\'t keep access to that folder. Choose another one.</string>
     <string name="storage_in_settings">Folders are in Settings</string>
+
+    <!-- The download queue (11-download-rules.md R8, R13, R14) -->
+    <string name="queue_channel">Downloads</string>
+    <plurals name="queue_notification_title">
+        <item quantity="one">Harmony · %1$d download</item>
+        <item quantity="other">Harmony · %1$d downloads</item>
+    </plurals>
+    <string name="queue_notification_preparing">Preparing…</string>
+    <string name="queue_notification_waiting">Slowed by the source · carries on by itself</string>
+    <string name="queue_pause_all">Pause all</string>
+    <string name="queue_owned">Already in your library: %1$s. Nothing was downloaded.</string>
+    <string name="queue_get_anyway">Get anyway</string>
+    <string name="queue_slowed">%1$s asked Harmony to slow down. It carries on by itself at %2$s.</string>
+    <string name="queue_offline">No connection. Harmony carries on when the network is back.</string>
+    <string name="queue_keeps_going">It keeps downloading if you leave this page.</string>
+    <string name="queue_retrying">The file arrived damaged. Harmony is getting it once more.</string>
 </resources>

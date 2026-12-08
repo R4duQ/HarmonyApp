@@ -176,6 +176,9 @@
     <string name="sp_done_of">%1$d din %2$d gata</string>
     <string name="sp_ready">%1$s e gata.</string>
     <string name="sp_open_playlist">Deschide playlistul</string>
+    <string name="sp_can_close">Poți închide pagina. Playlistul apare în bibliotecă după ce sosesc piesele.</string>
+    <string name="sp_see_songs">Vezi piesele</string>
+    <string name="sp_background_check">Restul din %1$s așteaptă verificarea.</string>
     <string name="sp_get_with">Descarcă melodiile lipsă cu</string>
     <string name="sp_transferring">Descarc melodiile…</string>
     <string name="sp_create_only">Creează playlistul</string>
@@ -231,4 +234,21 @@
     <string name="storage_music_refused">Dosarul ăsta nu i-a dat lui Harmony acces de durată. Alege altul.</string>
     <string name="storage_upload_refused">Harmony n-a putut păstra accesul la dosar. Alege altul.</string>
     <string name="storage_in_settings">Dosarele sunt în Setări</string>
+
+    <!-- Coada de descărcări (11-download-rules.md R8, R13, R14) -->
+    <string name="queue_channel">Descărcări</string>
+    <plurals name="queue_notification_title">
+        <item quantity="one">Harmony · %1$d descărcare</item>
+        <item quantity="few">Harmony · %1$d descărcări</item>
+        <item quantity="other">Harmony · %1$d de descărcări</item>
+    </plurals>
+    <string name="queue_notification_preparing">Se pregătește…</string>
+    <string name="queue_notification_waiting">Încetinit de sursă · continuă singur</string>
+    <string name="queue_pause_all">Pauză la tot</string>
+    <string name="queue_owned">E deja în biblioteca ta: %1$s. Nu s-a descărcat nimic.</string>
+    <string name="queue_get_anyway">Descarcă oricum</string>
+    <string name="queue_slowed">%1$s i-a cerut lui Harmony să încetinească. Continuă singur la %2$s.</string>
+    <string name="queue_offline">Fără conexiune. Harmony continuă când revine netul.</string>
+    <string name="queue_keeps_going">Descărcarea continuă și dacă ieși din pagină.</string>
+    <string name="queue_retrying">Fișierul a venit stricat. Harmony îl mai ia o dată.</string>
 </resources>

@@ -153,6 +153,7 @@ fun SpotifyPlaylistTransferScreen(
             onCheckVerification = viewModel::resumeAfterProviderVerification,
             onCancel = viewModel::cancelTransfer,
             onOpenPlaylist = onOpenPlaylist,
+            onOpenBackground = viewModel::openBackgroundImport,
             onAll = { viewModel.selectAllMissing(true) },
             onNone = { viewModel.selectAllMissing(false) },
             onRetry = viewModel::retryFailedTracks,
@@ -182,6 +183,8 @@ internal class SpotifyTransferActions(
     val onCheckVerification: () -> Unit = {},
     val onCancel: () -> Unit = {},
     val onOpenPlaylist: (Long) -> Unit = {},
+    /** Opens the playlist the queue is still downloading. */
+    val onOpenBackground: () -> Unit = {},
     val onAll: () -> Unit = {},
     val onNone: () -> Unit = {},
     val onRetry: () -> Unit = {},
@@ -214,6 +217,7 @@ internal fun SpotifyTransferContent(state: SpotifyPlaylistTransferState, actions
                         RoomButton(stringResource(R.string.sp_disconnect), actions.onDisconnect, kind = RoomButtonKind.Text)
                     }
                 }
+                state.backgroundImport?.let { background -> item { BackgroundImportRow(background, actions) } }
                 item {
                     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         GetSearchField(state.playlistLink, actions.onLink, actions.onImportLink, stringResource(R.string.sp_link_label),
@@ -266,8 +270,9 @@ internal fun SpotifyTransferContent(state: SpotifyPlaylistTransferState, actions
                         Column(Modifier.weight(1f)) {
                             Text(playlist.name, style = RoomType.nameL, color = r.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(playlist.ownerName, style = RoomType.bodySmall, color = r.muted)
+                            // The songs carry on in the queue, so another playlist can be chosen meanwhile.
                             RoomButton(stringResource(R.string.sp_choose_another), actions.onChooseAnother, kind = RoomButtonKind.Text,
-                                enabled = !state.isTransferring)
+                                enabled = !state.isCheckingVerification)
                         }
                     }
                 }
@@ -291,6 +296,7 @@ internal fun SpotifyTransferContent(state: SpotifyPlaylistTransferState, actions
                             }
                             RoomButton(stringResource(R.string.get_check_again), actions.onCheckVerification, kind = RoomButtonKind.Text,
                                 loading = state.isCheckingVerification)
+                            RoomButton(stringResource(R.string.activity_stop), actions.onCancel, kind = RoomButtonKind.Text)
                         }
                     }
                 }
@@ -305,6 +311,11 @@ internal fun SpotifyTransferContent(state: SpotifyPlaylistTransferState, actions
                             onStop = actions.onCancel,
                         )
                     }
+                }
+                if (state.isTransferring || state.pausedForVerification) item {
+                    // The songs are in the download queue (spotify_group_queued in Figma).
+                    Text(stringResource(R.string.sp_can_close), style = RoomType.bodySmall, color = r.muted,
+                        modifier = Modifier.padding(horizontal = 16.dp))
                 }
                 state.resultPlaylistId?.let { id ->
                     item {
@@ -362,6 +373,41 @@ internal fun SpotifyTransferContent(state: SpotifyPlaylistTransferState, actions
                 }
                 items(state.tracks, key = { it.remote.stableKey }) { row ->
                     TrackRow(row, enabled = !state.isTransferring && !state.isCheckingVerification, onToggle = { actions.onToggle(row.remote.stableKey) })
+                }
+            }
+        }
+    }
+}
+
+/**
+ * A playlist the queue is still downloading while the list is on the page: how
+ * far it got, with Stop; the check it waits for; or the playlist, once made.
+ */
+@Composable
+private fun BackgroundImportRow(background: BackgroundImport, actions: SpotifyTransferActions) {
+    val r = Room
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        when {
+            background.finished -> StatusLine(
+                StatusTone.Success, stringResource(R.string.sp_ready, background.name),
+                action = background.playlistId?.let { stringResource(R.string.sp_open_playlist) },
+                onAction = { background.playlistId?.let(actions.onOpenPlaylist) },
+            )
+            background.checkProvider != null -> StatusLine(
+                StatusTone.Waiting, stringResource(R.string.get_check_needed, providerName(background.checkProvider)),
+                body = stringResource(R.string.sp_background_check, background.name),
+                action = stringResource(R.string.sp_see_songs), onAction = actions.onOpenBackground,
+            )
+            else -> {
+                TransferRow(
+                    title = background.name,
+                    detail = stringResource(R.string.sp_done_of, background.done, background.total),
+                    fraction = if (background.total > 0) background.done.toFloat() / background.total else null,
+                    onStop = actions.onCancel,
+                )
+                Text(stringResource(R.string.sp_can_close), style = RoomType.bodySmall, color = r.muted)
+                if (background.spotifyPlaylistId != null) {
+                    RoomButton(stringResource(R.string.sp_see_songs), actions.onOpenBackground, kind = RoomButtonKind.Text)
                 }
             }
         }

@@ -56,15 +56,18 @@ class AlbumDownloadSafetyTest {
         assertNotEquals(AlbumTrackMatcher.albumKey("Album (Live) (Deluxe Edition)"), AlbumTrackMatcher.albumKey("Album"))
         assertEquals(AlbumTrackMatcher.albumKey("Album"), AlbumTrackMatcher.albumKey("Album - 2015 Remaster"))
     }
-    @Test fun nativeGateRejectsSecondTransferAndReleasesAfterCancellation() = runBlocking {
+    /** Problem 3: a second native transfer waits its turn instead of failing as busy. */
+    @Test fun nativeGateMakesSecondTransferWaitAndLetsItInAfterCancellation() = runBlocking {
         val entered = CompletableDeferred<Unit>()
         val first = launch { DownloadEngineGate.run(albumTransfer = true) { entered.complete(Unit); awaitCancellation() } }
         entered.await()
         assertTrue(DownloadEngineGate.albumOwnsTransfer)
-        try { DownloadEngineGate.run { fail("A second native transfer started") }; fail("Expected busy") }
-        catch (_: DownloadEngineBusyException) { }
+        val second = async { DownloadEngineGate.run { 7 } }
+        withTimeout(5_000) { while (DownloadEngineGate.waitingCount == 0) yield() }
+        assertFalse("it does not start beside the album track", second.isCompleted)
         first.cancelAndJoin()
+        assertEquals(7, withTimeout(5_000) { second.await() })
         assertFalse(DownloadEngineGate.albumOwnsTransfer)
-        assertEquals(7, DownloadEngineGate.run { 7 })
+        assertEquals(8, DownloadEngineGate.run { 8 })
     }
 }

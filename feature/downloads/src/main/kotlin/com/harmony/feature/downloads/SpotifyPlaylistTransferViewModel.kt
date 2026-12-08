@@ -4,25 +4,33 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.harmony.core.model.Song
+import com.harmony.core.database.entity.DownloadGroupEntity
 import com.harmony.core.datastore.SettingsRepository
 import com.harmony.domain.library.repository.LibraryRepository
 import com.harmony.domain.library.repository.PlaylistRepository
-import com.harmony.feature.downloads.queue.DownloadRecorder
+import com.harmony.feature.downloads.queue.DownloadJob
+import com.harmony.feature.downloads.queue.DownloadJobKind
+import com.harmony.feature.downloads.queue.DownloadJobRepository
+import com.harmony.feature.downloads.queue.DownloadJobState
+import com.harmony.feature.downloads.queue.DownloadQueueRunner
+import com.harmony.feature.downloads.queue.DownloadWaits
 import com.harmony.feature.downloads.queue.SongDownloader
-import com.harmony.feature.downloads.queue.SoulseekPick
+import com.harmony.feature.downloads.queue.SpotifyGroupPayload
+import com.harmony.feature.downloads.queue.SpotifyImportGroups
+import com.harmony.feature.downloads.queue.toIdentifiedTrack
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class SpotifyPlaylistTransferState(
@@ -51,6 +59,8 @@ data class SpotifyPlaylistTransferState(
     val resultPlaylistId: Long? = null,
     val message: String? = null,
     val error: String? = null,
+    /** A playlist still downloading in the queue while another (or none) is on the page. */
+    val backgroundImport: BackgroundImport? = null,
 ) {
     val localMatchCount: Int get() = tracks.count { it.localSongId != null }
     val missingCount: Int get() = tracks.count { it.localSongId == null }
@@ -58,6 +68,25 @@ data class SpotifyPlaylistTransferState(
     val failedCount: Int get() = tracks.count { it.status == PlaylistTransferTrackStatus.FAILED }
 }
 
+/** A Spotify import the queue carries on with, seen from the playlist list. */
+data class BackgroundImport(
+    val name: String,
+    val spotifyPlaylistId: String?,
+    val done: Int,
+    val total: Int,
+    /** The playlist is made. */
+    val finished: Boolean,
+    val playlistId: Long?,
+    /** The source that wants a check before the rest of the songs come; null: none. */
+    val checkProvider: String?,
+)
+
+/**
+ * The Spotify import. The missing songs go to the download queue as one group
+ * (problem 1): they carry on after this page is gone, and the queue makes the
+ * playlist when the last one ends (SpotifyPlaylistGroups). The page follows the
+ * group, and finds it again when it is opened again.
+ */
 @HiltViewModel
 class SpotifyPlaylistTransferViewModel @Inject constructor(
     @ApplicationContext context: Context,
@@ -67,7 +96,7 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
     private val downloadRepository: MusicDownloadRepository,
     private val spotiFlacEngine: SpotiFlacDownloadEngine,
     private val soulseekClient: SoulseekClient,
-    private val songs: SongDownloader,
+    private val queue: DownloadJobRepository,
     private val settings: SettingsRepository,
     downloadStatusCenter: DownloadStatusCenter,
 ) : ViewModel() {
@@ -88,6 +117,19 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
     val state: StateFlow<SpotifyPlaylistTransferState> = _state.asStateFlow()
 
     private var transferJob: Job? = null
+
+    /** The queue group this page follows: the selected playlist's, or one carrying on in the background. */
+    private var followed: Long? = null
+    private var followedKind: DownloadJobKind? = null
+    private var watch: Job? = null
+    private var latest: GroupSnapshot? = null
+
+    private data class GroupSnapshot(
+        val id: Long,
+        val group: DownloadGroupEntity?,
+        val jobs: List<DownloadJob>,
+        val live: Map<Long, SongDownloader.Step>,
+    )
 
     init {
         viewModelScope.launch {
@@ -123,7 +165,7 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
         viewModelScope.launch {
             soulseekClient.transferProgress.collect { progress ->
                 val current = _state.value
-                if (progress == null || !current.isTransferring || current.source != DownloadSource.SOULSEEK) {
+                if (progress == null || !current.isTransferring || followedKind != DownloadJobKind.SOULSEEK) {
                     return@collect
                 }
                 val remote = current.tracks
@@ -131,7 +173,7 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
                     ?.remote ?: return@collect
                 val detail = progress.queuePlace?.let { "Queue position $it" } ?: progress.status
                 _state.update { it.copy(activeDetail = detail, activeProgress = progress.fraction) }
-                publishActive(remote, detail, progress.fraction)
+                publishActive(remote.displayName, DownloadSource.SOULSEEK, detail, progress.fraction)
             }
         }
         viewModelScope.launch {
@@ -143,6 +185,13 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
                     )
                 }
             }
+        }
+        // An import started earlier carries on in the queue: show it again.
+        viewModelScope.launch {
+            val running = queue.groups.first()
+                .filter { it.kind == SpotifyGroupPayload.KIND && it.state == DownloadQueueRunner.GROUP_RUNNING }
+                .maxByOrNull { it.createdAt } ?: return@launch
+            if (followed == null) watchGroup(running.id)
         }
         if (spotify.hasSession()) refreshPlaylists()
     }
@@ -307,6 +356,8 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
                             "${tracks.count { row -> row.localSongId == null }} available to locate.",
                     )
                 }
+                // The playlist downloading in the queue: its rows show where its songs are.
+                latest?.let(::applyGroup)
             }.onFailure { failure ->
                 _state.update {
                     it.copy(
@@ -319,20 +370,27 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
         }
     }
 
+    /** Back to the list; a playlist downloading carries on in the queue and shows there. */
     fun clearSelectedPlaylist() {
-        if (_state.value.isTransferring || _state.value.isCheckingVerification) return
+        if (_state.value.isCheckingVerification) return
+        if (transferJob?.isActive == true && followed == null) return
         spotiFlacEngine.clearPendingVerificationTrackFor(SpotiFlacRequestOwner.PLAYLIST_TRANSFER)
         _state.update {
             it.copy(
                 selectedPlaylist = null,
                 tracks = emptyList(),
                 resultPlaylistId = null,
+                isTransferring = false,
+                currentTrackKey = null,
+                activeDetail = null,
+                activeProgress = null,
                 verificationChallenge = null,
                 pausedForVerification = false,
                 message = "Choose another Spotify playlist.",
                 error = null,
             )
         }
+        latest?.let(::applyGroup)
     }
 
     fun selectSource(source: DownloadSource) {
@@ -409,6 +467,17 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
             _state.update { it.copy(error = "Import a Spotify playlist first.") }
             return
         }
+        if (followingSelected()) {
+            // This playlist is in the queue already: carry it on, never a second time.
+            when {
+                current.pausedForVerification -> resumeAfterProviderVerification()
+                followedKind == DownloadJobKind.SOULSEEK &&
+                    current.soulseekConnection.status != SoulseekConnectionStatus.CONNECTED ->
+                    _state.update { it.copy(error = "Connect Soulseek in Downloads before starting this batch.") }
+                else -> viewModelScope.launch { queue.resume(DownloadWaits.SOULSEEK_OFFLINE) }
+            }
+            return
+        }
         if (current.source == DownloadSource.SOULSEEK &&
             current.selectedMissingCount > 0 &&
             current.soulseekConnection.status != SoulseekConnectionStatus.CONNECTED
@@ -432,162 +501,183 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
         startTransfer(checkSpotiFlacPreflight = true)
     }
 
+    /**
+     * Puts the missing ticked songs in the download queue as one group, after the
+     * source's check if it wants one first. The queue makes the playlist when the
+     * last one ends; with nothing to download it is made here and now.
+     */
     private fun startTransfer(checkSpotiFlacPreflight: Boolean) {
         if (transferJob?.isActive == true || _state.value.isTransferring) return
         transferJob = viewModelScope.launch {
-            try {
-                val starting = _state.value
-                if (starting.source == DownloadSource.SPOTIFLAC &&
-                    starting.selectedMissingCount > 0 &&
-                    checkSpotiFlacPreflight && pauseForSpotiFlacVerificationIfNeeded()
-                ) {
-                    return@launch
-                }
-
-                val workKeys = _state.value.tracks
-                    .filter { it.localSongId == null && it.selected }
-                    .map { it.remote.stableKey }
-                _state.update { current ->
-                    current.copy(
-                        isTransferring = true,
-                        pausedForVerification = false,
-                        verificationChallenge = null,
-                        attemptedDownloads = workKeys.size,
-                        completedDownloads = 0,
-                        tracks = current.tracks.map { row ->
-                            if (row.remote.stableKey in workKeys &&
-                                row.status != PlaylistTransferTrackStatus.DOWNLOADED
-                            ) {
-                                row.copy(status = PlaylistTransferTrackStatus.READY, detail = null)
-                            } else {
-                                row
-                            }
-                        },
-                        message = if (workKeys.isEmpty()) {
-                            "Creating the Harmony playlist from local matches…"
-                        } else {
-                            "Starting ${workKeys.size} selected track${if (workKeys.size == 1) "" else "s"} with ${current.source.displayName}…"
-                        },
-                        error = null,
-                    )
-                }
-
-                val completedSpotifyIds = _state.value.tracks
-                    .mapNotNull { row ->
-                        val spotifyId = row.remote.spotifyId
-                        val localSongId = row.localSongId
-                        if (spotifyId != null && localSongId != null) spotifyId to localSongId else null
-                    }
-                    .toMap()
-                    .toMutableMap()
-                for ((index, key) in workKeys.withIndex()) {
-                    val row = _state.value.tracks.firstOrNull { it.remote.stableKey == key } ?: continue
-                    if (row.localSongId != null) continue
-                    val duplicateSongId = row.remote.spotifyId?.let(completedSpotifyIds::get)
-                    if (duplicateSongId != null) {
-                        updateTrack(
-                            key = key,
-                            status = PlaylistTransferTrackStatus.IN_LIBRARY,
-                            localSongId = duplicateSongId,
-                            detail = "Same track already resolved earlier in this playlist",
-                            selected = false,
-                        )
-                        continue
-                    }
-                    updateTrack(
-                        key = key,
-                        status = PlaylistTransferTrackStatus.SEARCHING,
-                        detail = "${index + 1}/${workKeys.size} · Preparing ${_state.value.source.displayName}",
-                    )
-                    _state.update {
-                        it.copy(
-                            currentTrackKey = key,
-                            completedDownloads = index,
-                            activeDetail = "Preparing ${row.remote.displayName}",
-                            activeProgress = null,
-                        )
-                    }
-                    publishActive(row.remote, "Preparing…", null)
-
-                    try {
-                        val song = when (_state.value.source) {
-                            DownloadSource.SPOTIFLAC -> downloadWithSpotiFlac(row.remote)
-                            DownloadSource.SOULSEEK -> downloadWithSoulseek(row.remote)
-                            // Unreachable via the UI — the transfer screen's
-                            // source picker is restricted to the two engines
-                            // that can resolve a track from metadata alone.
-                            // The converter needs a YouTube URL per track and
-                            // Harmony has no YouTube *search*, only oEmbed
-                            // identification of a link you already have, so a
-                            // playlist of names is not something it can act
-                            // on. Throwing rather than returning null keeps
-                            // this honest if the picker is ever widened.
-                            DownloadSource.YTCONVERTER -> throw IllegalStateException(
-                                "YT Converter needs a link per track and can't transfer a playlist.",
+            val starting = _state.value
+            if (starting.source == DownloadSource.SPOTIFLAC &&
+                starting.selectedMissingCount > 0 &&
+                checkSpotiFlacPreflight && pauseForSpotiFlacVerificationIfNeeded()
+            ) {
+                return@launch
+            }
+            val current = _state.value
+            val playlist = current.selectedPlaylist ?: return@launch
+            val plan = SpotifyImportGroups.plan(
+                rows = current.tracks,
+                source = current.source,
+                format = current.spotiFlacOutputFormat,
+                preference = current.soulseekFormatPreference,
+                playlistName = playlist.name,
+                spotifyPlaylistId = playlist.id,
+                existingPlaylistId = current.resultPlaylistId,
+            )
+            val asked = plan.requests.mapNotNull { it.itemKey }.toSet()
+            _state.update { state ->
+                state.copy(
+                    isTransferring = true,
+                    pausedForVerification = false,
+                    verificationChallenge = null,
+                    attemptedDownloads = plan.requests.size,
+                    completedDownloads = 0,
+                    currentTrackKey = null,
+                    activeDetail = null,
+                    activeProgress = null,
+                    tracks = state.tracks.map { row ->
+                        val key = row.remote.stableKey
+                        val songId = plan.resolved[key]
+                        when {
+                            songId != null -> row.copy(
+                                status = PlaylistTransferTrackStatus.IN_LIBRARY,
+                                localSongId = songId,
+                                selected = false,
+                                detail = SpotifyImportGroups.SAME_TRACK,
                             )
+                            key in asked -> row.copy(status = PlaylistTransferTrackStatus.READY, detail = "Waiting in the queue")
+                            else -> row
                         }
-                        updateTrack(
-                            key = key,
-                            status = PlaylistTransferTrackStatus.DOWNLOADED,
-                            localSongId = song.id,
-                            detail = "Downloaded with ${_state.value.source.displayName}",
-                            selected = false,
-                        )
-                        row.remote.spotifyId?.let { completedSpotifyIds[it] = song.id }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (failure: SpotiFlacException) {
-                        if (failure.errorType.equals("verification_required", ignoreCase = true)) {
-                            updateTrack(
-                                key = key,
-                                status = PlaylistTransferTrackStatus.WAITING_FOR_VERIFICATION,
-                                detail = "Provider verification required",
-                            )
-                            _state.update {
-                                it.copy(
-                                    isTransferring = false,
-                                    pausedForVerification = true,
-                                    verificationChallenge = failure.verificationChallenge
-                                        ?: SpotiFlacVerificationChallenge(
-                                            providerId = failure.provider ?: SPOTIFLAC_PREFLIGHT_PROVIDER,
-                                            pending = true,
-                                            verificationUrl = failure.verificationUrl,
-                                        ),
-                                    activeDetail = null,
-                                    activeProgress = null,
-                                    message = "Complete provider verification, then Harmony will resume this playlist.",
-                                    error = null,
-                                )
-                            }
-                            statusCenter.clear()
-                            return@launch
-                        }
-                        markTrackFailed(key, failure)
-                    } catch (failure: Throwable) {
-                        markTrackFailed(key, failure)
-                    }
-                }
-
+                    },
+                    message = if (plan.requests.isEmpty()) {
+                        "Creating the Harmony playlist from local matches…"
+                    } else {
+                        "Starting ${plan.requests.size} selected track${if (plan.requests.size == 1) "" else "s"} with ${state.source.displayName}…"
+                    },
+                    error = null,
+                )
+            }
+            if (plan.requests.isEmpty()) {
                 saveHarmonyPlaylist()
-            } catch (cancelled: CancellationException) {
-                _state.update { current ->
-                    current.copy(
-                        isTransferring = false,
-                        currentTrackKey = null,
-                        activeDetail = null,
-                        activeProgress = null,
-                        tracks = current.tracks.map { row ->
-                            if (row.status == PlaylistTransferTrackStatus.SEARCHING ||
-                                row.status == PlaylistTransferTrackStatus.DOWNLOADING
-                            ) row.copy(status = PlaylistTransferTrackStatus.READY, detail = "Cancelled") else row
-                        },
-                        message = "Playlist transfer paused. Completed tracks are kept for this session.",
-                    )
+                return@launch
+            }
+            // Queued even if the page goes while it is being written.
+            val id = withContext(NonCancellable) {
+                queue.enqueueGroup(SpotifyGroupPayload.KIND, playlist.name, plan.payload.encode(), plan.requests)
+            }
+            watchGroup(id)
+        }
+    }
+
+    /** Follows the queue group [id]: its songs' states and the running song's steps. */
+    private fun watchGroup(id: Long) {
+        if (followed == id && watch?.isActive == true) return
+        watch?.cancel()
+        followed = id
+        latest = null
+        watch = viewModelScope.launch {
+            combine(queue.observeGroup(id), queue.live) { (group, jobs), live -> GroupSnapshot(id, group, jobs, live) }
+                .collect { snapshot ->
+                    latest = snapshot
+                    applyGroup(snapshot)
                 }
-                statusCenter.clear()
-                throw cancelled
+        }
+    }
+
+    private fun followingSelected(): Boolean {
+        val payload = latest?.takeIf { it.id == followed }?.group?.payload?.let(SpotifyGroupPayload::decode) ?: return false
+        return payload.spotifyPlaylistId != null && payload.spotifyPlaylistId == _state.value.selectedPlaylist?.id
+    }
+
+    private fun applyGroup(snapshot: GroupSnapshot) {
+        if (snapshot.id != followed) return
+        val group = snapshot.group
+        val payload = SpotifyGroupPayload.decode(group?.payload)
+        val progress = SpotifyImportGroups.progress(group, snapshot.jobs)
+        val ended = group == null || progress.finished || progress.cancelled
+        val running = snapshot.jobs.firstOrNull { it.id == progress.currentJobId }
+        val live = running?.let { snapshot.live[it.id] }?.let(SpotifyImportGroups::liveDetail)
+        val waiting = progress.waitingForCheck.takeIf { !ended }
+        val moving = !ended && (running != null || (waiting == null && snapshot.jobs.any { it.state == DownloadJobState.QUEUED }))
+        followedKind = snapshot.jobs.firstOrNull()?.kind
+        val selected = _state.value.selectedPlaylist
+        val mine = payload?.spotifyPlaylistId != null && payload.spotifyPlaylistId == selected?.id
+        if (mine && payload != null) {
+            // The check, when it is done in the browser, comes back to this page.
+            if (waiting != null && spotiFlacEngine.pendingVerificationOwner() == null) {
+                spotiFlacEngine.rememberPendingVerificationTrackFor(waiting.track, SpotiFlacRequestOwner.PLAYLIST_TRANSFER)
+            }
+            _state.update { state ->
+                val sameAs = SpotifyImportGroups.sameAs(payload, state.tracks)
+                val tracks = SpotifyImportGroups.applyJobs(state.tracks, snapshot.jobs, sameAs).map { row ->
+                    if (live != null && row.remote.stableKey == progress.currentKey) row.copy(detail = live.first) else row
+                }
+                state.copy(
+                    tracks = tracks,
+                    isTransferring = moving,
+                    pausedForVerification = waiting != null,
+                    verificationChallenge = waiting?.let {
+                        state.verificationChallenge ?: SpotiFlacVerificationChallenge(
+                            providerId = it.provider ?: SPOTIFLAC_PREFLIGHT_PROVIDER,
+                            pending = true,
+                            verificationUrl = it.message,
+                        )
+                    },
+                    currentTrackKey = progress.currentKey,
+                    activeDetail = live?.first ?: state.activeDetail.takeIf { running != null },
+                    activeProgress = live?.second ?: state.activeProgress.takeIf { running != null },
+                    attemptedDownloads = progress.total,
+                    completedDownloads = progress.done,
+                    resultPlaylistId = group?.resultPlaylistId ?: state.resultPlaylistId,
+                    backgroundImport = null,
+                    message = when {
+                        progress.finished -> group?.message ?: state.message
+                        progress.cancelled -> "Playlist transfer stopped. Songs already downloaded stay in your library."
+                        waiting != null -> "Complete provider verification, then Harmony will resume this playlist."
+                        else -> state.message
+                    },
+                )
+            }
+        } else {
+            _state.update { state ->
+                state.copy(
+                    backgroundImport = if (group == null || progress.cancelled) null else BackgroundImport(
+                        name = group.title,
+                        spotifyPlaylistId = payload?.spotifyPlaylistId,
+                        done = progress.done,
+                        total = progress.total,
+                        finished = progress.finished,
+                        playlistId = group.resultPlaylistId,
+                        checkProvider = waiting?.let { it.provider ?: SPOTIFLAC_PREFLIGHT_PROVIDER },
+                    ),
+                )
             }
         }
+        if (running != null && !ended) {
+            publishActive(
+                running.track.sourceTitle.ifBlank { running.title },
+                if (running.kind == DownloadJobKind.SOULSEEK) DownloadSource.SOULSEEK else DownloadSource.SPOTIFLAC,
+                live?.first ?: "Preparing…",
+                live?.second,
+            )
+        } else {
+            statusCenter.clear()
+        }
+        if (ended) {
+            // The queue made the playlist (or the import was stopped): nothing more to follow.
+            followed = null
+            followedKind = null
+            watch?.cancel()
+        }
+    }
+
+    /** Opens the playlist downloading in the background, to see its songs. */
+    fun openBackgroundImport() {
+        val id = _state.value.backgroundImport?.spotifyPlaylistId ?: return
+        importPlaylist(id)
     }
 
     private suspend fun pauseForSpotiFlacVerificationIfNeeded(): Boolean {
@@ -652,7 +742,14 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
                             message = "Provider verified. Resuming Playlist Transfer…",
                         )
                     }
-                    startTransfer(checkSpotiFlacPreflight = false)
+                    if (followed != null) {
+                        // The songs that waited for the check go back to the queue: this
+                        // playlist's and any other's (R13).
+                        spotiFlacEngine.clearPendingVerificationTrackFor(SpotiFlacRequestOwner.PLAYLIST_TRANSFER)
+                        queue.resume(DownloadWaits.VERIFY)
+                    } else {
+                        startTransfer(checkSpotiFlacPreflight = false)
+                    }
                 } else {
                     _state.update {
                         it.copy(
@@ -673,92 +770,23 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
         }
     }
 
+    /** Stops the import: the songs not downloaded yet leave the queue; those saved stay in the library. */
     fun cancelTransfer() {
-        when (_state.value.source) {
-            DownloadSource.SPOTIFLAC -> spotiFlacEngine.cancelCurrentDownload()
-            DownloadSource.SOULSEEK -> soulseekClient.cancelActiveDownload()
-            // Never selectable for a transfer, so there is no converter
-            // process to cancel here.
-            DownloadSource.YTCONVERTER -> Unit
-        }
         spotiFlacEngine.clearPendingVerificationTrackFor(SpotiFlacRequestOwner.PLAYLIST_TRANSFER)
         transferJob?.cancel()
-    }
-
-    private suspend fun downloadWithSpotiFlac(remote: SpotifyPlaylistTrack): Song {
-        updateTrack(remote.stableKey, PlaylistTransferTrackStatus.DOWNLOADING, "Resolving lossless provider…")
-        val saved = songs.spotiFlac(
-            track = remote.toIdentifiedTrack(),
-            format = _state.value.spotiFlacOutputFormat,
-            owner = SpotiFlacRequestOwner.PLAYLIST_TRANSFER,
-            record = recordAs(remote),
-            // The playlist matches by its own rules once the song is in the library.
-            checkIdentity = false,
-            // The song is looked up in the library next, so the scan must be done.
-            scan = DownloadRecorder.Scan.NOW,
-        ) { step ->
-            if (step is SongDownloader.Step.Engine) {
-                val detail = step.progress.detail ?: step.progress.stage.label
-                _state.update { it.copy(activeDetail = detail, activeProgress = step.progress.fraction) }
-                publishActive(remote, detail, step.progress.fraction)
+        val id = followed
+        if (id != null) {
+            viewModelScope.launch { withContext(NonCancellable) { queue.cancelGroup(id) } }
+        } else {
+            _state.update {
+                it.copy(
+                    isTransferring = false,
+                    pausedForVerification = false,
+                    verificationChallenge = null,
+                    message = "Playlist transfer stopped.",
+                )
             }
         }
-        return findPublishedSong(saved.uri, remote)
-    }
-
-    private suspend fun downloadWithSoulseek(remote: SpotifyPlaylistTrack): Song {
-        val preference = _state.value.soulseekFormatPreference
-        updateTrack(remote.stableKey, PlaylistTransferTrackStatus.SEARCHING, "Searching Soulseek peers…")
-        val results = songs.findOnSoulseek(remote.displayName, preference)
-        if (SoulseekPick.attemptOrder(results, max = MAX_SOULSEEK_SOURCES_PER_TRACK).isEmpty()) {
-            throw SoulseekException("No matching ${preference.label} source was found.")
-        }
-        val saved = songs.soulseek(
-            results = results,
-            maxSources = MAX_SOULSEEK_SOURCES_PER_TRACK,
-            record = recordAs(remote),
-            scan = DownloadRecorder.Scan.NOW,
-        ) { step ->
-            when (step) {
-                is SongDownloader.Step.TryingPeer -> updateTrack(
-                    remote.stableKey,
-                    PlaylistTransferTrackStatus.DOWNLOADING,
-                    "Source ${step.attempt}/${step.of} · ${step.peer.username}",
-                )
-                is SongDownloader.Step.WaitingForPeer -> updateTrack(
-                    remote.stableKey,
-                    PlaylistTransferTrackStatus.DOWNLOADING,
-                    when {
-                        step.again -> "Queue wait ended · asking ${step.peer.username} once more…"
-                        step.place > 0 -> "Waiting in ${step.peer.username}'s queue (#${step.place})…"
-                        else -> "Waiting in ${step.peer.username}'s queue…"
-                    },
-                )
-                else -> Unit
-            }
-        }
-        return findPublishedSong(saved.uri, remote)
-    }
-
-    /** The history row: Spotify's title, artists and ids, where the engine has none of its own. */
-    private fun recordAs(remote: SpotifyPlaylistTrack) = SongDownloader.RecordAs(
-        title = remote.title,
-        artist = remote.artists,
-        originalTrackId = remote.spotifyId,
-        isrc = remote.isrc,
-    )
-
-    private suspend fun findPublishedSong(uri: String, remote: SpotifyPlaylistTrack): Song {
-        repeat(PUBLISHED_SONG_LOOKUP_ATTEMPTS) { attempt ->
-            val library = libraryRepository.observeSongs().first()
-            val saved = library.firstOrNull { it.uri == uri }
-                ?: SpotifyPlaylistMatcher.match(remote, library)?.song
-            if (saved != null) return saved
-            if (attempt < PUBLISHED_SONG_LOOKUP_ATTEMPTS - 1) delay(PUBLISHED_SONG_LOOKUP_DELAY_MS)
-        }
-        throw IllegalStateException(
-            "The file was saved, but the library scanner has not indexed it yet. Run the transfer again after the next scan.",
-        )
     }
 
     private suspend fun saveHarmonyPlaylist() {
@@ -805,69 +833,21 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
         )
     }
 
-    private fun markTrackFailed(key: String, failure: Throwable) {
-        updateTrack(
-            key = key,
-            status = PlaylistTransferTrackStatus.FAILED,
-            detail = failure.message?.take(180) ?: "Download failed",
-        )
-        _state.update { it.copy(error = null) }
-    }
-
-    private fun updateTrack(
-        key: String,
-        status: PlaylistTransferTrackStatus,
-        detail: String?,
-        localSongId: Long? = null,
-        selected: Boolean? = null,
-    ) {
-        _state.update { current ->
-            current.copy(
-                tracks = current.tracks.map { row ->
-                    if (row.remote.stableKey == key) {
-                        row.copy(
-                            localSongId = localSongId ?: row.localSongId,
-                            status = status,
-                            detail = detail,
-                            selected = selected ?: row.selected,
-                        )
-                    } else row
-                },
-            )
-        }
-    }
-
-    private fun publishActive(remote: SpotifyPlaylistTrack, detail: String, fraction: Float?) {
+    private fun publishActive(title: String, source: DownloadSource, detail: String, fraction: Float?) {
         statusCenter.publishActive(
             ActiveDownload(
-                title = remote.displayName,
-                source = _state.value.source.displayName,
+                title = title,
+                source = source.displayName,
                 detail = detail,
                 fraction = fraction,
             ),
         )
     }
 
-    private fun SpotifyPlaylistTrack.toIdentifiedTrack(): IdentifiedTrack = IdentifiedTrack(
-        artist = artists,
-        title = title,
-        sourceTitle = displayName,
-        thumbnailUrl = artworkUrl,
-        album = album,
-        durationMs = durationMs,
-        isrc = isrc,
-        spotifyId = spotifyId,
-    )
-
     override fun onCleared() {
-        transferJob?.cancel()
-        if (_state.value.isTransferring) {
-            when (_state.value.source) {
-                DownloadSource.SPOTIFLAC -> spotiFlacEngine.cancelCurrentDownload()
-                DownloadSource.SOULSEEK -> soulseekClient.cancelActiveDownload()
-                DownloadSource.YTCONVERTER -> Unit
-            }
-        }
+        // Nothing stops: the songs carry on in the queue and the playlist is made
+        // when the last one ends (problem 1). A check done from another page now
+        // resumes them too (R13); this page claims it again when it is opened.
         spotiFlacEngine.clearPendingVerificationTrackFor(SpotiFlacRequestOwner.PLAYLIST_TRANSFER)
         statusCenter.clear()
         super.onCleared()
@@ -875,9 +855,6 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
 
     private companion object {
         const val SPOTIFLAC_PREFLIGHT_PROVIDER = "tidal-web"
-        const val MAX_SOULSEEK_SOURCES_PER_TRACK = 6
-        const val PUBLISHED_SONG_LOOKUP_ATTEMPTS = 6
-        const val PUBLISHED_SONG_LOOKUP_DELAY_MS = 500L
         const val SPOTIFLAC_UI_PREFERENCES = "harmony_spotiflac_ui"
         const val KEY_SPOTIFLAC_OUTPUT_FORMAT = "spotiflac_output_format"
     }
