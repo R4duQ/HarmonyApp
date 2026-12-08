@@ -1,8 +1,6 @@
 package com.harmony.feature.downloads
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.harmony.core.database.dao.DownloadRecordDao
@@ -54,12 +52,9 @@ class DownloadsViewModel @Inject constructor(
         val canRetryYouTube: Boolean = false,
         val message: String? = null,
         val downloadFolderLabel: String = "Music/Harmony/Downloads",
-        val usingCustomDownloadFolder: Boolean = false,
         val soulseekUsername: String = "",
         val soulseekPassword: String = "",
         val soulseekConnection: SoulseekConnectionState = SoulseekConnectionState(),
-        val soulseekSharedFolder: SoulseekSharedFolder? = null,
-        val isIndexingShare: Boolean = false,
         val soulseekQuery: String = "",
         val soulseekSearchMode: SoulseekSearchMode = SoulseekSearchMode.BALANCED,
         val soulseekFormatPreference: SoulseekFormatPreference = SoulseekFormatPreference.FLAC_ONLY,
@@ -111,10 +106,8 @@ class DownloadsViewModel @Inject constructor(
     private val _state = MutableStateFlow(
         State(
             downloadFolderLabel = repository.downloadFolderLabel(),
-            usingCustomDownloadFolder = repository.hasCustomDownloadFolder(),
             soulseekUsername = soulseekClient.savedUsername(),
             soulseekConnection = soulseekClient.connectionState.value,
-            soulseekSharedFolder = soulseekClient.sharedFolder.value,
             preferredDownloadSource = repository.lastDownloadSource(),
             selectedDownloadSource = repository.lastDownloadSource(),
             spotiFlacOutputFormat = SpotiFlacOutputFormat.fromName(
@@ -209,16 +202,6 @@ class DownloadsViewModel @Inject constructor(
         viewModelScope.launch {
             soulseekClient.connectionState.collect { connection ->
                 _state.update { it.copy(soulseekConnection = connection) }
-            }
-        }
-        viewModelScope.launch {
-            soulseekClient.sharedFolder.collect { folder ->
-                _state.update { it.copy(soulseekSharedFolder = folder) }
-            }
-        }
-        viewModelScope.launch {
-            soulseekClient.indexingShare.collect { indexing ->
-                _state.update { it.copy(isIndexingShare = indexing) }
             }
         }
         viewModelScope.launch {
@@ -514,6 +497,8 @@ class DownloadsViewModel @Inject constructor(
      * the real signed callback still remains the authoritative completion path.
      */
     fun downloadsHostResumed() {
+        // The folder is chosen in Settings now; this page may have been behind it.
+        _state.update { it.copy(downloadFolderLabel = repository.downloadFolderLabel()) }
         if (!verificationBrowserWasOpened) return
         verificationBrowserWasOpened = false
         viewModelScope.launch {
@@ -720,35 +705,6 @@ class DownloadsViewModel @Inject constructor(
         }
     }
 
-    fun selectDownloadFolder(uri: Uri) {
-        runCatching { repository.selectDownloadFolder(uri) }
-            .onSuccess {
-                _state.update {
-                    it.copy(
-                        downloadFolderLabel = repository.downloadFolderLabel(),
-                        usingCustomDownloadFolder = true,
-                        message = "Download folder changed to ${repository.downloadFolderLabel()}.",
-                        error = null,
-                        errorDetails = null,
-                    )
-                }
-            }
-            .onFailure { fail(it) }
-    }
-
-    fun useDefaultDownloadFolder() {
-        repository.useDefaultDownloadFolder()
-        _state.update {
-            it.copy(
-                downloadFolderLabel = repository.downloadFolderLabel(),
-                usingCustomDownloadFolder = false,
-                message = "Downloads will use Music/Harmony/Downloads.",
-                error = null,
-                errorDetails = null,
-            )
-        }
-    }
-
     fun setSoulseekUsername(value: String) {
         _state.update { it.copy(soulseekUsername = value, error = null, errorDetails = null) }
     }
@@ -863,38 +819,6 @@ class DownloadsViewModel @Inject constructor(
                 )
             }
         }
-    }
-
-    /**
-     * Called once the system folder picker returns a tree.
-     *
-     * The persistable grant must be taken here, before anything else touches
-     * the URI: it is only valid to take from the exact Intent the picker
-     * returned, and without it the grant dies with the Activity — the share
-     * would stop working on the next app start with no visible cause.
-     */
-    fun setSharedFolder(treeUri: Uri) {
-        viewModelScope.launch {
-            val taken = runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    treeUri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
-            }
-            if (taken.isFailure) {
-                _state.update { it.copy(error = "Couldn't keep access to that folder. Try another one.") }
-                return@launch
-            }
-            soulseekClient.setSharedFolder(treeUri, SoulseekShareIndexer.treeDisplayName(treeUri))
-        }
-    }
-
-    fun refreshSharedFolder() {
-        soulseekClient.refreshSharedFolder()
-    }
-
-    fun clearSharedFolder() {
-        soulseekClient.clearSharedFolder()
     }
 
     fun searchSoulseek() {

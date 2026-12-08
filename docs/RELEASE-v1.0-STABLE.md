@@ -4,6 +4,26 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 196 — Folders, in Settings
+
+Both folders are now chosen in one place: **Settings › Adding music › Where music is
+saved** (rule R17 in `docs/redesign/11-download-rules.md`).
+
+- **New music goes to.** The folder for everything Harmony gets: songs, albums,
+  Spotify, Discover, songs kept from a mix and files from your computer. *Choose
+  folder* picks another one; *Back to default* returns to Music/Harmony/Downloads.
+- **When Android stops letting Harmony write to the folder** (an SD card taken out,
+  access withdrawn), the card turns red and says so, with *Choose it again*. Harmony
+  looks again each time you come back to Settings. Until the download queue arrives
+  in the next builds, a download started meanwhile stops and says why.
+- **Shared on Soulseek (upload).** The folder people on Soulseek can download from:
+  how many songs it shares, *Reading the folder…* while it is read, and *Soulseek isn't
+  connected* (the folder stays chosen) with *Connect Soulseek*.
+- The pickers on the Get music page are gone; it links to Settings instead. A transfer
+  from the computer to a folder that is no longer available now points to Settings.
+- The section was built against its Figma frames, in English and Romanian, light and
+  dark, and checked at double text size.
+
 ## Build 195 — One way to get a song, underneath
 
 The first step of the new way to get music (`docs/redesign/11-download-rules.md`).

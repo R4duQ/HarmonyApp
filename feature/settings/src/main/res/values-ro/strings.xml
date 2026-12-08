@@ -60,7 +60,7 @@
     <string name="settings_adding">Adăugarea muzicii</string>
     <string name="settings_parallel">Până la trei melodii de album deodată</string>
     <string name="settings_parallel_body">Albume mai rapide cu versiunea Mornye. Câte una cât timp se aude muzică sau când o sursă cere să încetinească.</string>
-    <string name="settings_sources_note">Sursele, contul Soulseek și dosarul de descărcare sunt în pagina Descarcă muzică, la Din:.</string>
+    <string name="settings_sources_note">Sursele și contul Soulseek sunt în pagina Descarcă muzică, la Din:.</string>
     <string name="settings_tools">Unelte</string>
     <string name="settings_edit_tags">Editează etichetele</string>
     <string name="settings_edit_tags_body">Corectează titlul, artistul, albumul sau coperta. Se salvează în Harmony; fișierul nu se schimbă.</string>

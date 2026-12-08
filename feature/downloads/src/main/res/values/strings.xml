@@ -94,11 +94,6 @@
     <string name="slsk_get_best">Get the best one</string>
     <string name="slsk_free_now">can send now</string>
     <string name="slsk_in_queue">%1$d in queue</string>
-    <string name="slsk_settings">Soulseek settings</string>
-    <string name="slsk_hide_settings">Hide Soulseek settings</string>
-    <string name="slsk_saved_to">Where new songs are saved</string>
-    <string name="slsk_choose_folder">Choose folder</string>
-    <string name="slsk_use_default">Use the default</string>
     <string name="slsk_sign_in_title">Sign in to Soulseek</string>
     <string name="slsk_sign_in_body">Soulseek needs a free account. If the name is new, Soulseek creates it the first time you sign in.</string>
     <string name="slsk_username">Username</string>
@@ -205,15 +200,29 @@
         <item quantity="one">Try the failed song again</item>
         <item quantity="other">Try the %d failed songs again</item>
     </plurals>
-    <string name="share_title">Share music back</string>
-    <string name="share_indexing">Reading the folder…</string>
-    <string name="share_nothing">Soulseek runs on give-and-take. Right now you share nothing, and some people won\'t send to you because of that.</string>
-    <string name="share_access_note">Harmony reads only the audio files in the folder you pick, but the folder and everything in it becomes visible to Harmony, so pick your music folder, not all of your storage.</string>
-    <string name="share_sharing">Sharing “%1$s”</string>
-    <string name="share_counts">%1$d songs in %2$d folders · %3$s</string>
     <string name="share_truncated">The folder is large; Harmony shares the first part of it.</string>
-    <string name="share_choose">Choose a folder</string>
-    <string name="share_change">Change folder</string>
-    <string name="share_rescan">Read it again</string>
-    <string name="share_stop">Stop sharing</string>
+    <!-- Settings › Adding music › Where music is saved (docs/redesign/11-download-rules.md, R17) -->
+    <string name="storage_title">Where music is saved</string>
+    <string name="storage_music_label">New music goes to</string>
+    <string name="storage_music_body">Songs, albums, Spotify, Discover, kept songs and files from your computer.</string>
+    <string name="storage_music_lost">Android no longer lets Harmony write here.</string>
+    <string name="storage_music_lost_body">Nothing was lost. New downloads wait until you choose a folder.</string>
+    <string name="storage_choose">Choose folder</string>
+    <string name="storage_choose_again">Choose it again</string>
+    <string name="storage_default">Back to default</string>
+    <string name="storage_upload_label">Shared on Soulseek (upload)</string>
+    <string name="storage_upload_off">Off</string>
+    <string name="storage_upload_body">People on Soulseek can download what\'s in this folder.</string>
+    <plurals name="storage_upload_sharing">
+        <item quantity="one">Sharing %1$s song</item>
+        <item quantity="other">Sharing %1$s songs</item>
+    </plurals>
+    <string name="storage_upload_reading">Reading the folder…</string>
+    <string name="storage_upload_waiting">Soulseek isn\'t connected</string>
+    <string name="storage_upload_waiting_body">The folder is kept and shared once Soulseek connects.</string>
+    <string name="storage_connect">Connect Soulseek</string>
+    <string name="storage_stop">Stop sharing</string>
+    <string name="storage_music_refused">That folder didn\'t give Harmony lasting access. Choose another one.</string>
+    <string name="storage_upload_refused">Harmony couldn\'t keep access to that folder. Choose another one.</string>
+    <string name="storage_in_settings">Folders are in Settings</string>
 </resources>

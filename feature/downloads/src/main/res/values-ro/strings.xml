@@ -94,11 +94,6 @@
     <string name="slsk_get_best">Descarcă-l pe cel mai bun</string>
     <string name="slsk_free_now">poate trimite acum</string>
     <string name="slsk_in_queue">%1$d la coadă</string>
-    <string name="slsk_settings">Setări Soulseek</string>
-    <string name="slsk_hide_settings">Ascunde setările Soulseek</string>
-    <string name="slsk_saved_to">Unde se salvează melodiile noi</string>
-    <string name="slsk_choose_folder">Alege dosarul</string>
-    <string name="slsk_use_default">Folosește dosarul implicit</string>
     <string name="slsk_sign_in_title">Conectează-te la Soulseek</string>
     <string name="slsk_sign_in_body">Soulseek cere un cont gratuit. Dacă numele e nou, Soulseek îl creează la prima conectare.</string>
     <string name="slsk_username">Nume de utilizator</string>
@@ -210,15 +205,30 @@
         <item quantity="few">Încearcă din nou cele %d melodii eșuate</item>
         <item quantity="other">Încearcă din nou cele %d de melodii eșuate</item>
     </plurals>
-    <string name="share_title">Partajează muzică înapoi</string>
-    <string name="share_indexing">Citesc dosarul…</string>
-    <string name="share_nothing">Soulseek funcționează pe principiul dai-primești. Acum nu partajezi nimic, iar unii oameni nu-ți trimit fișiere din cauza asta.</string>
-    <string name="share_access_note">Harmony citește doar fișierele audio din dosarul ales, dar dosarul și tot ce e în el devin vizibile pentru Harmony, așa că alege dosarul de muzică, nu toată memoria.</string>
-    <string name="share_sharing">Partajezi „%1$s”</string>
-    <string name="share_counts">%1$d melodii în %2$d dosare · %3$s</string>
     <string name="share_truncated">Dosarul e mare; Harmony partajează doar prima parte din el.</string>
-    <string name="share_choose">Alege un dosar</string>
-    <string name="share_change">Schimbă dosarul</string>
-    <string name="share_rescan">Citește-l din nou</string>
-    <string name="share_stop">Oprește partajarea</string>
+    <!-- Setări › Adăugarea muzicii › Unde se salvează muzica (docs/redesign/11-download-rules.md, R17) -->
+    <string name="storage_title">Unde se salvează muzica</string>
+    <string name="storage_music_label">Muzica nouă merge în</string>
+    <string name="storage_music_body">Melodii, albume, Spotify, Discover, piese păstrate și fișiere de pe calculator.</string>
+    <string name="storage_music_lost">Android nu mai lasă Harmony să scrie aici.</string>
+    <string name="storage_music_lost_body">Nu s-a pierdut nimic. Descărcările noi așteaptă până alegi un dosar.</string>
+    <string name="storage_choose">Alege dosarul</string>
+    <string name="storage_choose_again">Alege-l din nou</string>
+    <string name="storage_default">Înapoi la implicit</string>
+    <string name="storage_upload_label">Partajat pe Soulseek (upload)</string>
+    <string name="storage_upload_off">Oprit</string>
+    <string name="storage_upload_body">Oamenii de pe Soulseek pot descărca ce e în acest dosar.</string>
+    <plurals name="storage_upload_sharing">
+        <item quantity="one">Se partajează %1$s melodie</item>
+        <item quantity="few">Se partajează %1$s melodii</item>
+        <item quantity="other">Se partajează %1$s de melodii</item>
+    </plurals>
+    <string name="storage_upload_reading">Se citește dosarul…</string>
+    <string name="storage_upload_waiting">Soulseek nu e conectat</string>
+    <string name="storage_upload_waiting_body">Dosarul rămâne ales și se partajează când Soulseek se conectează.</string>
+    <string name="storage_connect">Conectează Soulseek</string>
+    <string name="storage_stop">Oprește partajarea</string>
+    <string name="storage_music_refused">Dosarul ăsta nu i-a dat lui Harmony acces de durată. Alege altul.</string>
+    <string name="storage_upload_refused">Harmony n-a putut păstra accesul la dosar. Alege altul.</string>
+    <string name="storage_in_settings">Dosarele sunt în Setări</string>
 </resources>
