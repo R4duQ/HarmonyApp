@@ -108,9 +108,18 @@ internal class SpotiFlacTrackSearch(
         // (an ISRC, then a Deezer id), then the better score.
         fun rank(c: SpotiFlacSearchCandidate) = (if (c.isrc != null) 2 else 0) + (if (c.metadataId.all(Char::isDigit)) 1 else 0)
         val atmos = candidate.dolbyAtmos || existing?.dolbyAtmos == true
+        // Preserve Tidal's exact track id across source merges, preferring the Atmos-bearing track's id.
+        val mergedTidalId = when {
+            candidate.dolbyAtmos && candidate.tidalId != null -> candidate.tidalId
+            existing?.dolbyAtmos == true && existing.tidalId != null -> existing.tidalId
+            else -> candidate.tidalId ?: existing?.tidalId
+        }
         if (existing == null || rank(candidate) > rank(existing) ||
-            (rank(candidate) == rank(existing) && candidate.matchScore > existing.matchScore)) found[key] = candidate.copy(dolbyAtmos = atmos)
-        else if (atmos != existing.dolbyAtmos) found[key] = existing.copy(dolbyAtmos = atmos)
+            (rank(candidate) == rank(existing) && candidate.matchScore > existing.matchScore)) {
+            found[key] = candidate.copy(dolbyAtmos = atmos, tidalId = mergedTidalId)
+        } else if (atmos != existing.dolbyAtmos || mergedTidalId != existing.tidalId) {
+            found[key] = existing.copy(dolbyAtmos = atmos, tidalId = mergedTidalId)
+        }
     }
 
     /** The engine's track array (see SpotiFLAC's ExtTrackMetadata). */
@@ -128,6 +137,8 @@ internal class SpotiFlacTrackSearch(
             if (score < expected.minimumScore) return@mapNotNull null
             val deezerId = t.optString("deezer_id").trim().takeIf { it.isNotBlank() && it.all(Char::isDigit) }
                 ?: id.takeIf { provider == "deezer" && it.all(Char::isDigit) }
+            val tidalId = t.optString("tidal_id").trim().takeIf { it.isNotBlank() }
+                ?: id.takeIf { provider.equals("tidal-web", ignoreCase = true) || provider.equals("tidal", ignoreCase = true) }
             SpotiFlacSearchCandidate(
                 metadataId = deezerId ?: "$PROVIDER_PREFIX$provider:$id",
                 artist = artist,
@@ -140,6 +151,7 @@ internal class SpotiFlacTrackSearch(
                 source = providerName(provider),
                 isrc = t.optString("isrc").trim().uppercase(Locale.ROOT).takeIf { it.length >= 10 },
                 dolbyAtmos = hasDolbyAtmos(t.opt("audio_modes")),
+                tidalId = tidalId,
             )
         }
     }

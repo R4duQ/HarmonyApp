@@ -16,6 +16,8 @@ data class IdentifiedTrack(
     val metadataId: String? = null,
     /** Album-level tags, for a track downloaded as part of an album. */
     val albumTags: AlbumTags? = null,
+    /** Exact Tidal track id when known (preserves Tidal's separate Dolby Atmos track id). */
+    val tidalId: String? = null,
 ) {
     val displayName: String
         get() = listOf(artist, title)
@@ -60,6 +62,8 @@ data class SpotiFlacSearchCandidate(
      * Deezer and Apple Music do not say.
      */
     val dolbyAtmos: Boolean = false,
+    /** Exact Tidal track id when the result came from Tidal search. */
+    val tidalId: String? = null,
 ) {
     val displayName: String
         get() = listOf(artist, title).filter { it.isNotBlank() }.joinToString(" - ")

@@ -200,6 +200,7 @@ class MusicDownloadRepository @Inject constructor(
                 durationMs = durationMs,
                 isrc = isrc,
                 metadataId = candidate.metadataId,
+                tidalId = candidate.tidalId,
             )
         } finally {
             connection.disconnect()
@@ -215,6 +216,7 @@ class MusicDownloadRepository @Inject constructor(
         durationMs = durationMs,
         isrc = isrc,
         metadataId = metadataId,
+        tidalId = tidalId,
     )
 
     /** Same similarity as the search, so a file is judged by the rule that found it. */

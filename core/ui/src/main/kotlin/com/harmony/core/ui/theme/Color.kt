@@ -24,7 +24,7 @@ import androidx.compose.ui.graphics.Color
  * its label ([amberText], semibold) or shows a check.
  */
 @Immutable
-class RoomColors(
+data class RoomColors(
     val isDark: Boolean,
     /** The page, on every screen. */
     val ground: Color,
@@ -62,20 +62,7 @@ class RoomColors(
     val onRecordMuted: Color,
     /** What is live on the record block: the play button, the progress line. */
     val recordLive: Color,
-) {
-    fun copy(
-        isDark: Boolean = this.isDark, ground: Color = this.ground, surface: Color = this.surface,
-        raised: Color = this.raised, ink: Color = this.ink, muted: Color = this.muted, faint: Color = this.faint,
-        line: Color = this.line, outline: Color = this.outline, amber: Color = this.amber,
-        onAmber: Color = this.onAmber, amberText: Color = this.amberText, amberSoft: Color = this.amberSoft,
-        onAmberSoft: Color = this.onAmberSoft, moss: Color = this.moss, slate: Color = this.slate,
-        wine: Color = this.wine, onWine: Color = this.onWine, record: Color = this.record,
-        onRecord: Color = this.onRecord, onRecordMuted: Color = this.onRecordMuted, recordLive: Color = this.recordLive,
-    ) = RoomColors(
-        isDark, ground, surface, raised, ink, muted, faint, line, outline, amber, onAmber, amberText, amberSoft,
-        onAmberSoft, moss, slate, wine, onWine, record, onRecord, onRecordMuted, recordLive,
-    )
-}
+)
 
 val LightRoom = RoomColors(
     isDark = false,

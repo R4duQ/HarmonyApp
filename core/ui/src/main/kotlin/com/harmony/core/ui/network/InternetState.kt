@@ -1,24 +1,49 @@
 package com.harmony.core.ui.network
 
+import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.transformLatest
 
-data class InternetState(val ready: Boolean = false, val secondsUntilReady: Int = 0) {
-    val message: String get() = if (secondsUntilReady > 0)
-        "Internet is back. Refreshing in $secondsUntilReady s…"
-    else "Connect to the internet to use Discover and download music."
+@Immutable
+data class InternetState(
+    val ready: Boolean = false,
+    val secondsUntilReady: Int = 0,
+) {
+    val message: String
+        get() = if (secondsUntilReady > 0) {
+            "Internet is back. Refreshing in $secondsUntilReady s…"
+        } else {
+            "Connect to the internet to use Discover and download music."
+        }
 }
 
-/** A second loss cancels recovery immediately; duplicate capability events never restart the clock. */
-@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-fun Flow<Boolean>.withInternetRecovery(): Flow<InternetState> = distinctUntilChanged().transformLatest { validated ->
-    if (!validated) emit(InternetState()) else {
-        for (seconds in 5 downTo 1) {
-            emit(InternetState(secondsUntilReady = seconds))
-            delay(1_000)
-        }
-        emit(InternetState(ready = true))
-    }
+/**
+ * First validated emission becomes ready immediately (no fake 5s delay on app launch).
+ * A subsequent loss resets to offline and triggers the 5-second recovery countdown once back.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+fun Flow<Boolean>.withInternetRecovery(recoverySeconds: Int = 5): Flow<InternetState> = flow {
+    var hadOfflineState = false
+    emitAll(
+        distinctUntilChanged().transformLatest { validated ->
+            if (!validated) {
+                hadOfflineState = true
+                emit(InternetState(ready = false, secondsUntilReady = 0))
+            } else if (!hadOfflineState) {
+                emit(InternetState(ready = true, secondsUntilReady = 0))
+            } else {
+                for (seconds in recoverySeconds downTo 1) {
+                    emit(InternetState(ready = false, secondsUntilReady = seconds))
+                    delay(1_000)
+                }
+                hadOfflineState = false
+                emit(InternetState(ready = true, secondsUntilReady = 0))
+            }
+        },
+    )
 }

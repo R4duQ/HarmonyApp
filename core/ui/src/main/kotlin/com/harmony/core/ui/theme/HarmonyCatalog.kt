@@ -9,13 +9,12 @@ import androidx.compose.ui.graphics.Color
 /**
  * Compatibility: the previous "catalogue" colour names.
  *
- *
  * Screens that have not moved to [Room] yet read these names; they resolve
  * from the Listening Room through [toCatalog], so every screen wears one
  * palette. Delete this file when the last screen reads [Room].
  */
 @Immutable
-class HarmonyColors(
+data class HarmonyColors(
     val isDark: Boolean,
     /** The page, on every screen. */
     val ground: Color,

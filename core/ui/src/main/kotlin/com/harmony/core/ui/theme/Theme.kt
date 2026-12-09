@@ -8,6 +8,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 
 /**
@@ -32,25 +33,34 @@ fun HarmonyTheme(
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
-    var room = if (darkTheme) DarkRoom else LightRoom
-    if (darkTheme && amoled) room = room.amoled()
-    if (dynamicColors && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val wallpaper = if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        room = room.withWallpaper(
-            primary = wallpaper.primary,
-            onPrimary = wallpaper.onPrimary,
-            container = wallpaper.primaryContainer,
-            onContainer = wallpaper.onPrimaryContainer,
-        )
+    val configuration = LocalConfiguration.current
+
+    val room = remember(context, configuration, darkTheme, amoled, dynamicColors) {
+        var base = if (darkTheme) DarkRoom else LightRoom
+        if (darkTheme && amoled) {
+            base = base.amoled()
+        }
+        if (dynamicColors && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val wallpaper = if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            base = base.withWallpaper(
+                primary = wallpaper.primary,
+                onPrimary = wallpaper.onPrimary,
+                container = wallpaper.primaryContainer,
+                onContainer = wallpaper.onPrimaryContainer,
+            )
+        }
+        base
     }
+    val colorScheme = remember(room) { room.toColorScheme() }
     val catalog = remember(room) { room.toCatalog() }
     val glass = remember(catalog) { cyberGlassFrom(catalog) }
+
     CompositionLocalProvider(
         LocalRoom provides room,
         LocalHarmonyColors provides catalog,
         LocalCyberGlass provides glass,
         LocalReducedMotion provides reducedMotion,
     ) {
-        MaterialTheme(colorScheme = room.toColorScheme(), typography = HarmonyTypography, content = content)
+        MaterialTheme(colorScheme = colorScheme, typography = HarmonyTypography, content = content)
     }
 }

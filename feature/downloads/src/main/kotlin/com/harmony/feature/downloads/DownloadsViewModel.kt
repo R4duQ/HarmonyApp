@@ -1246,7 +1246,7 @@ class DownloadsViewModel @Inject constructor(
                     provider = song.provider,
                     detail = "Complete · Dolby Atmos saved",
                 ),
-                message = "Dolby Atmos saved to ${it.downloadFolderLabel}. It is ready for the library scanner.",
+                message = "Dolby Atmos saved to ${it.downloadFolderLabel}. Updating your library…",
             )
         }
     }

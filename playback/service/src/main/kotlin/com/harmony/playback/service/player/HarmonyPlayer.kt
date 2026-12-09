@@ -30,6 +30,7 @@ import com.harmony.core.media.artwork.ArtworkProvider
 import com.harmony.core.model.EqSettings
 import com.harmony.core.model.ReplayGainMode
 import com.harmony.core.model.Song
+import com.harmony.domain.library.dolby.DolbyKeys
 import com.harmony.domain.library.dolby.DolbyVersion
 import com.harmony.domain.library.dolby.DolbyVersionRepository
 import com.harmony.domain.playback.AudioLevels
@@ -43,6 +44,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 /**
@@ -117,7 +119,8 @@ class HarmonyPlayer(
      * so play from their own file. Main thread only, like the players.
      */
     private val dolbyInUse = mutableMapOf<String, DolbyVersion>()
-    private val dolbyRefused = mutableSetOf<String>()
+    /** Maps ownUri -> the specific Dolby URI that failed this session, so unrelated DB updates never retry it. */
+    private val dolbyRefused = mutableMapOf<String, String>()
 
     init {
         engines = listOf(buildEngine(handleAudioFocus = true), buildEngine(handleAudioFocus = false))
@@ -146,6 +149,7 @@ class HarmonyPlayer(
         startAnalyser()
         startEqStatus()
         startStallWatchdog()
+        observeDolbyChanges()
 
         player.addListener(object : Player.Listener {
             override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
@@ -233,8 +237,14 @@ class HarmonyPlayer(
         // A Dolby version that will not play: the same song from its own file, at the same spot.
         val failedItem = player.currentMediaItem
         val ownUri = failedItem?.localConfiguration?.uri?.toString()
-        if (ownUri != null && dolbyInUse.remove(ownUri) != null) {
-            dolbyRefused += ownUri
+        val failedDolby = ownUri?.let { dolbyInUse.remove(it) }
+        if (ownUri != null && failedDolby != null) {
+            dolbyRefused[ownUri] = failedDolby.uri
+            if (isMissingDolbyFile(error)) {
+                dolby?.let { repo ->
+                    scope.launch(Dispatchers.IO) { runCatching { repo.forget(failedDolby.uri) } }
+                }
+            }
             Log.w(TAG, "The Dolby version of item $index did not play; playing its own file.")
             // A different cache key makes the players build the source again (see dolbyAware).
             player.replaceMediaItem(index, failedItem.buildUpon().setCustomCacheKey(OWN_FILE_KEY).build())
@@ -339,7 +349,8 @@ class HarmonyPlayer(
 
     private fun replayGainDbFor(item: MediaItem?): Float {
         // The song's ReplayGain was measured on its own file; a Dolby mix is levelled differently.
-        if (item?.localConfiguration?.uri?.toString() in dolbyInUse) return 0f
+        val ownUri = item?.localConfiguration?.uri?.toString()
+        if (ownUri != null && (ownUri in dolbyInUse || dolby?.playableFor(ownUri)?.uri == ownUri)) return 0f
         val song = item?.mediaId?.let(songsById::get)
         val extras = item?.mediaMetadata?.extras
         val track = ReplayGainMetadata.gain(extras, ReplayGainMetadata.TRACK) ?: song?.replayGainTrackDb
@@ -470,29 +481,69 @@ class HarmonyPlayer(
             base.createMediaSource(dolbyItemFor(mediaItem) ?: mediaItem)
     }
 
+    private fun observeDolbyChanges() {
+        val repository = dolby ?: return
+        scope.launch {
+            repository.playable.drop(1).collect { playableMap ->
+                // Switching Dolby playback off clears the session refusal list so re-enabling can retry.
+                if (playableMap.isEmpty()) dolbyRefused.clear()
+                val index = player.currentMediaItemIndex
+                val current = player.currentMediaItem ?: return@collect
+                val ownUri = current.localConfiguration?.uri?.toString() ?: return@collect
+                if (index < 0 || index >= player.mediaItemCount) return@collect
+                val wanted = playableMap[DolbyKeys.song(ownUri)]?.takeIf { it.uri != ownUri }
+                // Never interrupt playback to retry the exact Dolby file that already failed this session.
+                if (wanted != null && dolbyRefused[ownUri] == wanted.uri) return@collect
+                val active = dolbyInUse[ownUri]
+                if (wanted?.uri == active?.uri) return@collect
+
+                val position = player.currentPosition.coerceAtLeast(0L)
+                val wasPlaying = player.playWhenReady
+                if (wanted != null) {
+                    dolbyRefused.remove(ownUri)
+                } else {
+                    dolbyInUse.remove(ownUri)
+                }
+                val cacheKey = if (wanted != null) "harmony:dolby:${wanted.uri}" else OWN_FILE_KEY
+                player.replaceMediaItem(index, current.buildUpon().setCustomCacheKey(cacheKey).build())
+                player.seekTo(index, position)
+                player.playWhenReady = wasPlaying
+                player.prepare()
+            }
+        }
+    }
+
+    private fun isMissingDolbyFile(error: PlaybackException): Boolean {
+        if (error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND) return true
+        var cause: Throwable? = error.cause
+        while (cause != null) {
+            if (cause is java.io.FileNotFoundException || cause is SecurityException) return true
+            cause = cause.cause
+        }
+        return false
+    }
+
     private fun dolbyItemFor(item: MediaItem): MediaItem? {
         val repository = dolby ?: return null
         val local = item.localConfiguration ?: return null
         val ownUri = local.uri.toString()
-        if (local.customCacheKey == OWN_FILE_KEY || ownUri in dolbyRefused) return null
-        val version = repository.playableFor(ownUri) ?: return null.also { dolbyInUse.remove(ownUri) }
-        // A Dolby file deleted since it was downloaded: the song plays from its own file,
-        // and the version is forgotten. Anything passing (a busy provider) tries the version;
-        // if that fails, recoverFrom falls back.
-        val readable = try {
-            context.contentResolver.openAssetFileDescriptor(android.net.Uri.parse(version.uri), "r")
-                ?.also { it.close() } != null
-        } catch (_: java.io.FileNotFoundException) {
-            false
-        } catch (_: SecurityException) {
-            false
-        } catch (_: Exception) {
-            true
-        }
-        if (!readable) {
-            scope.launch(Dispatchers.IO) { runCatching { repository.forget(version.uri) } }
+        if (local.customCacheKey == OWN_FILE_KEY) {
+            dolbyInUse.remove(ownUri)
             return null
         }
+        val version = repository.playableFor(ownUri) ?: return null.also { dolbyInUse.remove(ownUri) }
+        if (dolbyRefused[ownUri] == version.uri) {
+            dolbyInUse.remove(ownUri)
+            return null
+        }
+        // Standalone Dolby Atmos song: ownUri is already the Dolby file, with no separate FLAC fallback.
+        if (version.uri == ownUri) {
+            dolbyInUse.remove(ownUri)
+            return null
+        }
+        // Do not block the main thread with ContentResolver I/O here; if the companion file
+        // was deleted, ExoPlayer reports FileNotFound on its loader thread and recoverFrom()
+        // switches cleanly to ownUri and forgets the missing version asynchronously.
         dolbyInUse[ownUri] = version
         return item.buildUpon().setUri(version.uri).setMimeType(null).build()
     }

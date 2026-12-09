@@ -153,10 +153,17 @@ object DolbyMp4Probe {
      * the first `mdat`, where the first frames are.
      */
     private fun framesCarryAtmos(source: Source): Boolean {
-        val mdat = children(source, 0, source.size).firstOrNull { it.type == "mdat" } ?: return false
-        val length = (mdat.end - mdat.bodyStart).coerceAtMost(FRAME_SCAN_BYTES.toLong()).toInt()
-        if (length < 8) return false
-        return eac3FramesCarryAtmos(source.read(mdat.bodyStart, length))
+        var scanned = 0
+        for (mdat in children(source, 0, source.size)) {
+            if (mdat.type != "mdat") continue
+            val remaining = FRAME_SCAN_BYTES - scanned
+            if (remaining < 8) break
+            val length = (mdat.end - mdat.bodyStart).coerceAtMost(remaining.toLong()).toInt()
+            if (length < 8) continue
+            scanned += length
+            if (eac3FramesCarryAtmos(source.read(mdat.bodyStart, length))) return true
+        }
+        return false
     }
 
     /** [data] starts at (or within a few bytes before) an E-AC-3 frame; reads its first independent frames. */

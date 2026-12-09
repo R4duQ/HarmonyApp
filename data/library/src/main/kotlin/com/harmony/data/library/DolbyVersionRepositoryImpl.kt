@@ -48,8 +48,12 @@ class DolbyVersionRepositoryImpl @Inject constructor(
         settings.settings.first().dolbyDownloads && DolbyCodec.entries.any(decoders::canDecode)
 
     override suspend fun record(version: DolbyVersion) {
-        dao.upsert(
-            DolbyVersionEntity(
+        val normalizedKey = DolbyKeys.song(version.songUri)
+        val obsolete = dao.getAll()
+            .filter { DolbyKeys.song(it.songUri) == normalizedKey && it.uri != version.uri }
+            .map { it.uri }
+        dao.replaceVersion(
+            version = DolbyVersionEntity(
                 uri = version.uri,
                 songUri = version.songUri,
                 codec = version.codec.name,
@@ -59,8 +63,8 @@ class DolbyVersionRepositoryImpl @Inject constructor(
                 provider = version.provider,
                 addedAt = version.addedAt.takeIf { it > 0 } ?: System.currentTimeMillis(),
             ),
+            obsoleteUris = obsolete,
         )
-        dao.deleteOthersFor(version.songUri, keep = version.uri)
     }
 
     override suspend fun forget(uri: String) = dao.delete(uri)
