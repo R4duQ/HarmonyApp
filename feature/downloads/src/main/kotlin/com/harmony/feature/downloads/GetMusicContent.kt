@@ -109,6 +109,7 @@ internal class GetMusicActions(
     val onConvertYouTube: () -> Unit = {},
     val onRecognize: () -> Unit = {},
     val onOpenSourceSheet: () -> Unit = {},
+    val onGetAnyway: () -> Unit = {},
 )
 
 /** A provider id ("tidal-hifi") as the listener knows it ("Tidal"). */
@@ -233,9 +234,11 @@ internal fun SpotiFlacSongs(state: DownloadsViewModel.State, actions: GetMusicAc
                 fraction = transfer.fraction,
                 onStop = actions.onCancelSpotiFlac,
             )
+            if (state.isSpotiFlacDownloading) KeepsGoing()
         }
 
         DownloadProblem(state, actions)
+        QueueNotes(state, actions)
         state.dolbyNote?.let { note ->
             StatusLine(if (state.dolbyKept) StatusTone.Success else StatusTone.Info, title = note)
         }
@@ -322,6 +325,39 @@ private fun ProviderReadiness(state: DownloadsViewModel.State, actions: GetMusic
             onAction = actions.onRefreshVerification,
         )
         else -> Unit
+    }
+}
+
+/** The download is in the queue: it carries on after the listener leaves the page (problem 1). */
+@Composable
+internal fun KeepsGoing() {
+    Text(stringResource(R.string.queue_keeps_going), style = RoomType.bodySmall, color = Room.muted)
+}
+
+/**
+ * What the queue says about the page's song when it is neither under way nor
+ * failed: the library already had it (R6, with Get anyway), or it waits for
+ * something Harmony waits out by itself (R13).
+ */
+@Composable
+internal fun QueueNotes(state: DownloadsViewModel.State, actions: GetMusicActions) {
+    state.ownedSong?.let { song ->
+        StatusLine(
+            StatusTone.Success,
+            title = stringResource(R.string.queue_owned, song),
+            action = stringResource(R.string.queue_get_anyway),
+            onAction = actions.onGetAnyway,
+        )
+    }
+    when (val wait = state.queueWait) {
+        is QueueWait.Slowed -> {
+            val time = android.text.format.DateFormat.getTimeFormat(androidx.compose.ui.platform.LocalContext.current)
+                .format(java.util.Date(wait.untilMs))
+            StatusLine(StatusTone.Waiting, title = stringResource(R.string.queue_slowed, providerName(wait.provider), time))
+        }
+        QueueWait.Offline -> StatusLine(StatusTone.Waiting, title = stringResource(R.string.queue_offline))
+        QueueWait.Retrying -> StatusLine(StatusTone.Waiting, title = stringResource(R.string.queue_retrying))
+        null -> Unit
     }
 }
 
@@ -545,8 +581,10 @@ internal fun YouTubeLink(state: DownloadsViewModel.State, actions: GetMusicActio
                 fraction = state.conversionProgress.takeIf { it > 0f },
                 onStop = null,
             )
+            KeepsGoing()
         }
         DownloadProblem(state, actions)
+        QueueNotes(state, actions)
         state.report?.let { QualityVerdict(it) }
         state.message?.takeIf { state.error == null }?.let { Text(it, style = RoomType.bodySmall, color = r.muted) }
     }

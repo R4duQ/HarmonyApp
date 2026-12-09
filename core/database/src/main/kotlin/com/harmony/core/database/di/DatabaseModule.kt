@@ -22,7 +22,7 @@ object DatabaseModule {
     fun provideDatabase(@ApplicationContext context: Context): HarmonyDatabase =
         Room.databaseBuilder(context, HarmonyDatabase::class.java, "harmony.db")
             // WAL (the default) lets the UI read while the scanner writes.
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
             .build()
 
     /**
@@ -133,6 +133,67 @@ object DatabaseModule {
     }
 
     /**
+     * Adds the download queue (DownloadJobEntity, DownloadGroupEntity): songs
+     * asked for on a screen and downloaded by a worker, so they carry on after
+     * the screen is gone. Two new tables; nothing else changes.
+     */
+    val MIGRATION_5_6 = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `download_jobs` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `origin` TEXT NOT NULL,
+                    `kind` TEXT NOT NULL,
+                    `state` TEXT NOT NULL,
+                    `groupId` INTEGER,
+                    `position` INTEGER NOT NULL,
+                    `itemKey` TEXT,
+                    `title` TEXT NOT NULL,
+                    `artist` TEXT NOT NULL,
+                    `album` TEXT NOT NULL,
+                    `sourceTitle` TEXT NOT NULL,
+                    `artworkUrl` TEXT,
+                    `durationMs` INTEGER NOT NULL,
+                    `isrc` TEXT,
+                    `spotifyId` TEXT,
+                    `metadataId` TEXT,
+                    `format` TEXT,
+                    `payload` TEXT,
+                    `evenIfOwned` INTEGER NOT NULL,
+                    `reason` TEXT,
+                    `message` TEXT,
+                    `provider` TEXT,
+                    `resultUri` TEXT,
+                    `resultSongId` INTEGER,
+                    `attempts` INTEGER NOT NULL,
+                    `notBefore` INTEGER NOT NULL,
+                    `createdAt` INTEGER NOT NULL,
+                    `updatedAt` INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_download_jobs_state` ON `download_jobs` (`state`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_download_jobs_groupId` ON `download_jobs` (`groupId`)")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `download_groups` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `kind` TEXT NOT NULL,
+                    `title` TEXT NOT NULL,
+                    `payload` TEXT,
+                    `state` TEXT NOT NULL,
+                    `resultPlaylistId` INTEGER,
+                    `message` TEXT,
+                    `createdAt` INTEGER NOT NULL,
+                    `updatedAt` INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+        }
+    }
+
+    /**
      * º ª þ Þ ã Ã: Windows-1250 Romanian read as Latin-1. È Ä Ã: the first
      * byte of a UTF-8 ș ț ă î â read as Latin-1.
      */
@@ -146,4 +207,5 @@ object DatabaseModule {
     @Provides fun songEditDao(db: HarmonyDatabase) = db.songEditDao()
     @Provides fun downloadRecordDao(db: HarmonyDatabase) = db.downloadRecordDao()
     @Provides fun dolbyVersionDao(db: HarmonyDatabase) = db.dolbyVersionDao()
+    @Provides fun downloadJobDao(db: HarmonyDatabase) = db.downloadJobDao()
 }

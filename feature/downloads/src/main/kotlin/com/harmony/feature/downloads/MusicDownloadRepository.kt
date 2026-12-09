@@ -265,6 +265,15 @@ class MusicDownloadRepository @Inject constructor(
 
     fun hasCustomDownloadFolder(): Boolean = selectedDownloadFolderUri() != null
 
+    /**
+     * True when a folder was chosen but Android no longer lets Harmony write
+     * to it (an SD card taken out, a grant revoked). Never true for the default.
+     */
+    fun downloadFolderAccessLost(): Boolean {
+        val tree = selectedDownloadFolderUri() ?: return false
+        return context.contentResolver.persistedUriPermissions.none { it.uri == tree && it.isWritePermission }
+    }
+
     fun selectDownloadFolder(uri: Uri) {
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         context.contentResolver.takePersistableUriPermission(uri, flags)
@@ -1124,7 +1133,7 @@ class MusicDownloadRepository @Inject constructor(
                 if (resolver.persistedUriPermissions.none { it.uri == tree && it.isWritePermission }) {
                     throw com.harmony.core.remote.transfer.TransferFailure(
                         com.harmony.core.remote.transfer.FailReason.PERMISSION,
-                        "The download folder chosen on the phone is no longer available. Choose it again in Downloads.",
+                        "The download folder chosen on the phone is no longer available. Choose it again in Settings › Adding music › Where music is saved.",
                     )
                 }
                 val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))

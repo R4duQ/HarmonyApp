@@ -400,6 +400,7 @@ fun HarmonyApp(
                         onOpenRecognize = { open(Routes.RECOGNIZE) },
                         initialQuery = entry.arguments?.getString("q"),
                         onBack = { navController.popIfCurrent(entry) },
+                        onOpenSettings = { open(Routes.SETTINGS) },
                     )
                 }
                 page(Routes.ALBUM_DOWNLOAD, arguments = listOf(navArgument("discoverId") { type = NavType.StringType })) { entry ->
@@ -416,6 +417,10 @@ fun HarmonyApp(
                         onOpenTagEditor = { open(Routes.TAG_EDITOR) },
                         onOpenEqualizer = { open(Routes.EQUALIZER) },
                         onBack = { navController.popBackStack() },
+                        storageSection = {
+                            // The Soulseek account still lives on Get music until it moves here (C3).
+                            com.harmony.feature.downloads.settings.StorageSettingsSection(onConnectSoulseek = { open(Routes.DOWNLOADS) })
+                        },
                     )
                 }
                 page(Routes.RECOGNIZE) {
