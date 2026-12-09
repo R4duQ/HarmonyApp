@@ -4,6 +4,28 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 198 — Smoother screens, steadier internet notice, better Dolby Atmos
+
+Everything from build 197, plus:
+
+- **Smoother screens.** The turning record, the buttons, chips and tabs now change colour
+  and focus without moving the layout, and the theme is no longer rebuilt on every frame.
+  Turning off animations in Android's settings takes effect at once.
+- **No wait at launch when you are online.** The five seconds before Discover and downloads
+  work now only follow a real loss of connection, and switching between Wi-Fi and mobile
+  data no longer restarts them. The notice slides in and out instead of jumping.
+- **Dolby Atmos from Tidal gets the right track.** Tidal's own Atmos track id is kept from
+  search to download, so the Atmos edition is the one asked for.
+- **Amazon Dolby: AC-4 first, then Dolby Digital Plus.** If one quality fails, the next is
+  tried before moving to another source; a source asked to slow down or busy is retried
+  per quality. AC-4 no longer needs FFmpeg to finish.
+- **Atmos is found in more files.** Files with several media blocks are checked in each one,
+  and a song keeps exactly one Dolby version.
+- **A deleted Dolby file falls back to the song's own file** without a pause when it starts,
+  and is then forgotten. A Dolby version downloaded while a song plays is picked up at once,
+  and a Dolby file that failed is not tried again in the same session.
+- **The iOS and website parts are no longer in the project.**
+
 ## Build 197 — Downloads keep going
 
 The iPhone app and the website are no longer part of Harmony: the release carries the
