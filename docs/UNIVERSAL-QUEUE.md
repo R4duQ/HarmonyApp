@@ -25,7 +25,6 @@ Pentru fiecare afirmație de mai jos am notat ce fel de bază are:
 | Motor PC | `desktop/engine/AudioEngine.kt` | ffmpeg → EQ → placa de sunet; pregătește următoarea piesă (gapless) | **Reutilizăm**. Nu are crossfade, care e o etapă separată |
 | Crossfade telefon | `playback/service/player/TwinPlayer.kt` | două ExoPlayer-e; anulează fade-ul dacă „următoarea” s-a schimbat | **Reutilizăm**: are deja regula „pregătit sau deloc” |
 | Coada telefonului | `SmartQueueManager`, `QueueMoves` | Smart Shuffle reordonează fizic; secțiunea „Next up” e o lungime după piesa curentă | **Se schimbă** în etapa 5: proveniența devine o proprietate a fiecărei intrări |
-| iOS | `ios/` | n-are deloc Harmony Connect | În afara primei versiuni |
 
 ---
 
@@ -180,7 +179,6 @@ Diferențe față de `RemoteCache` actual:
   - `WIFI_MODE_FULL_LOW_LATENCY` funcționează doar cu ecranul aprins și aplicația vizibilă;
   - Doze restrânge rețeaua aplicațiilor fără serviciu foreground [Dovadă: documentație Android].
   - Deci pre-încărcările mari se fac cât timp serviciul e în foreground (redare/sesiune) și sunt limitate la „următoarea” când bateria e scăzută.
-- **iOS:** nu are Connect; e în afara primei versiuni.
 
 ---
 

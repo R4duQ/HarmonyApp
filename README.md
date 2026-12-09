@@ -125,7 +125,7 @@ Shuffle and the equalizer. New suggestions in Discover and their 30-second previ
 <details>
 <summary><b>Is there an iPhone version?</b></summary>
 
-Not yet. Harmony is for Android phones with a 64-bit ARM processor (almost every phone from
+No. Harmony is for Android phones with a 64-bit ARM processor (almost every phone from
 the last several years) and for Windows PCs.
 </details>
 

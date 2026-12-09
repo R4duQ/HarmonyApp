@@ -16,7 +16,6 @@ Funcție separată de Cast/Harmony Connect (redare temporară) și de Universal 
 | Import în bibliotecă | `core/media/watcher/MediaChangeWatcher.kt` → `LibraryScanner` → `ScanLibraryUseCase` | `ContentObserver` pe MediaStore, cu debounce de 2 s; scanare incrementală (citește doar fișierele noi); `LibraryAutoUpdater` programează apoi analiza 24D prin WorkManager |
 | Identitate fișier | `core/media/scanner/FileHasher.kt`, coloana `songs.fileHash` | SHA-256 peste primii 64 KiB + mărimea; `ScanIdentity` nu identifică după nume |
 | Fundal | `AlbumDownloadWorker` | `CoroutineWorker` + `setForeground` de tip `dataSync`, notificare cu Pauză |
-| iOS | `ios/` | nu are Harmony Connect deloc: transferul e doar pentru Android |
 
 **Presupuneri, nu verificate:** că MediaStore redenumește singur un nume care se repetă în același folder („nume (1).flac”). Codul nu se bazează pe asta: verifică întâi dacă o copie identică există deja.
 
@@ -105,7 +104,6 @@ PC (Harmony pentru Windows)                         Telefon (Android)
 - **Ofertele noi** sunt văzute doar cât Harmony e deschis pe telefon (sau cât redă pe PC). Telefonul nu poate fi „trezit” de PC: un serviciu care ascultă permanent ar consuma baterie și Android îl oprește.
 - **Telefon blocat:** transferul deja pornit continuă în worker; Doze poate încetini rețeaua. Nu promitem viteză cu ecranul stins.
 - **MediaStore:** `IS_PENDING` dă acces exclusiv cât se scrie; un rând nepublicat expiră automat ([media]).
-- **iOS:** fără Harmony Connect, deci în afara acestei versiuni.
 
 [timeouts]: https://developer.android.com/develop/background-work/services/fgs/timeout
 [A15]: https://developer.android.com/about/versions/15/behavior-changes-15
