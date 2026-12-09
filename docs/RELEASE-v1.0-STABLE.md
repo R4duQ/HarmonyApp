@@ -4,6 +4,24 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 199 — Dolby Atmos in your library, search as you type
+
+Everything from build 198, plus:
+
+- **A Dolby Atmos section in the library.** A chip under the tabs shows how many songs have
+  a Dolby version on this phone and lists them, newest first, each marked ATMOS or DOLBY
+  with its channels.
+- **Get music searches as you type.** A short pause after four letters is enough; one
+  search runs at a time, so typing never piles up requests on the sources.
+- **ATMOS is marked in more search results.** The track's audio quality is read as well as
+  its audio modes, and only an explicit Dolby Atmos mark counts.
+- **Harmony remembers which songs have Atmos.** A song saved in Atmos, or shown with Atmos
+  in search, keeps its ATMOS mark for 14 days; a song whose source had no Atmos shows a grey
+  NO ATMOS mark, which is only a hint: it can still be downloaded. Songs are told apart by
+  their ISRC or Tidal id, so a remix or live version keeps its own mark.
+- **In Atmos mode, songs confirmed in Atmos come first,** with a line saying how many.
+- **The diagnostics log shows what each search source sends,** to check Atmos marks.
+
 ## Build 198 — Smoother screens, steadier internet notice, better Dolby Atmos
 
 Everything from build 197, plus:
