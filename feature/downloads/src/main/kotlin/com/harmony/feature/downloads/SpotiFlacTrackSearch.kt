@@ -1,5 +1,6 @@
 package com.harmony.feature.downloads
 
+import com.harmony.core.common.crash.DiagnosticsLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
@@ -122,9 +123,21 @@ internal class SpotiFlacTrackSearch(
         }
     }
 
-    /** The engine's track array (see SpotiFLAC's ExtTrackMetadata). */
+    /** The engine's track array (see SpotiFLAC's / Mornye 5.5's ExtTrackMetadata). */
     private fun fromProviders(json: String, expected: SearchScoring.Expected): List<SpotiFlacSearchCandidate> {
         val tracks = JSONArray(json.ifBlank { "[]" })
+        if (tracks.length() > 0) {
+            tracks.optJSONObject(0)?.let { sample ->
+                val keys = sample.keys().asSequence().sorted().joinToString(",")
+                val provider = sample.optString("provider_id").ifBlank { "?" }
+                val modes = sample.optString("audio_modes").take(40)
+                val quality = sample.optString("audio_quality").take(40)
+                DiagnosticsLog.line(
+                    "SEARCH",
+                    "provider=$provider count=${tracks.length()} atmos=${trackHasDolbyAtmos(sample)} modes=$modes quality=$quality keys=$keys",
+                )
+            }
+        }
         return (0 until tracks.length()).mapNotNull { index ->
             val t = tracks.optJSONObject(index) ?: return@mapNotNull null
             val artist = t.optString("artists").ifBlank { t.optString("album_artist") }.trim()
@@ -150,16 +163,26 @@ internal class SpotiFlacTrackSearch(
                 matchScore = score,
                 source = providerName(provider),
                 isrc = t.optString("isrc").trim().uppercase(Locale.ROOT).takeIf { it.length >= 10 },
-                dolbyAtmos = hasDolbyAtmos(t.opt("audio_modes")),
+                dolbyAtmos = trackHasDolbyAtmos(t),
                 tidalId = tidalId,
             )
         }
     }
 
+    /**
+     * Mornye 5.5 forwards track-level text fields `audio_modes` and `audio_quality`.
+     * Match strictly on explicit Dolby Atmos tokens so non-Atmos codecs or Sony 360
+     * spatial audio are never falsely marked as ATMOS.
+     */
+    private fun trackHasDolbyAtmos(track: JSONObject): Boolean =
+        hasDolbyAtmos(track.opt("audio_modes")) || hasDolbyAtmos(track.opt("audio_quality"))
+
     /** Tidal and Amazon name a track's audio modes as "DOLBY_ATMOS", a list of modes, or nothing. */
     private fun hasDolbyAtmos(modes: Any?): Boolean = when (modes) {
         is JSONArray -> (0 until modes.length()).any { hasDolbyAtmos(modes.opt(it)) }
-        is String -> modes.split(',', ' ', ';').any { it.trim().uppercase(Locale.ROOT).replace('-', '_') in ATMOS_MODES }
+        is String -> modes.split(',', ' ', ';', '|').any {
+            it.trim().uppercase(Locale.ROOT).replace('-', '_') in ATMOS_MODES
+        }
         else -> false
     }
 

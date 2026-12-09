@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SurroundSound
 import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -261,6 +262,8 @@ fun LibraryScreen(
     val pagedSongs = viewModel.songsPaged.collectAsLazyPagingItems()
     val albums by viewModel.albums.collectAsStateWithLifecycle()
     val artists by viewModel.artists.collectAsStateWithLifecycle()
+    val dolbySongs by viewModel.dolbySongs.collectAsStateWithLifecycle()
+    var showDolbyLibrary by rememberSaveable { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -290,7 +293,7 @@ fun LibraryScreen(
                     viewModel.onSearchQueryChange("")
                 }
             },
-            showViewToggle = !searchActive && selectedTab == 0,
+            showViewToggle = !searchActive && selectedTab == 0 && !showDolbyLibrary,
             arcMode = arcMode,
             onToggleArcMode = { arcMode = !arcMode },
         )
@@ -313,14 +316,33 @@ fun LibraryScreen(
                             if (playlists != null) androidx.compose.ui.res.stringResource(R.string.library_playlists) else null,
                         ),
                         selected = selectedTab,
-                        onSelect = { selectedTab = it },
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
+                        onSelect = {
+                            selectedTab = it
+                            showDolbyLibrary = false
+                        },
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp),
                     )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val atmosLabel = androidx.compose.ui.res.stringResource(R.string.library_dolby_atmos)
+                        val chipText = if (dolbySongs.isNotEmpty()) "$atmosLabel (${dolbySongs.size})" else atmosLabel
+                        com.harmony.core.ui.room.RoomChip(
+                            text = chipText,
+                            selected = showDolbyLibrary,
+                            onClick = { showDolbyLibrary = !showDolbyLibrary },
+                            icon = Icons.Rounded.SurroundSound,
+                        )
+                    }
                     // Tab content slides in the direction of travel, so
                     // switching tabs reads as horizontal movement between
                     // panes rather than a repaint.
                     AnimatedContent(
-                        targetState = selectedTab,
+                        targetState = if (showDolbyLibrary) -1 else selectedTab,
                         transitionSpec = {
                             val forward = targetState > initialState
                             val enter = androidx.compose.animation.slideInHorizontally(
@@ -336,6 +358,7 @@ fun LibraryScreen(
                         label = "library-tabs",
                     ) { tab ->
                         when (tab) {
+                            -1 -> DolbyAtmosTab(viewModel, dolbySongs, palette)
                             0 -> SongsTab(viewModel, pagedSongs, palette, arcMode)
                             1 -> AlbumsTab(albums, palette, onAlbumClick)
                             2 -> ArtistsTab(artists, palette, onArtistClick)
@@ -452,6 +475,64 @@ private fun PermissionPane(
 // ---------------------------------------------------------------------------
 // Tabs
 // ---------------------------------------------------------------------------
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun DolbyAtmosTab(
+    viewModel: LibraryViewModel,
+    dolbySongs: List<DolbyLibrarySong>,
+    palette: EditorialPalette,
+) {
+    var addToPlaylistSongId by remember { mutableStateOf<Long?>(null) }
+    if (dolbySongs.isEmpty()) {
+        EmptyState(
+            title = androidx.compose.ui.res.stringResource(R.string.library_dolby_empty_title),
+            subtitle = androidx.compose.ui.res.stringResource(R.string.library_dolby_empty_body),
+        )
+        return
+    }
+    val deleteLabel = androidx.compose.ui.res.stringResource(R.string.library_delete_from_phone)
+    val songsList = remember(dolbySongs) { dolbySongs.map { it.song } }
+    val badgesByKey = remember(dolbySongs) {
+        dolbySongs.associate { entry ->
+            com.harmony.domain.library.dolby.DolbyKeys.song(entry.song.uri) to buildString {
+                append(if (entry.version.codec.isAtmos) "ATMOS" else "DOLBY")
+                entry.version.channels?.takeIf { it > 0 }?.let { append(" · ${it}CH") }
+            }
+        }
+    }
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.harmony.core.ui.component.LocalSongBadge provides { song ->
+            badgesByKey[com.harmony.domain.library.dolby.DolbyKeys.song(song.uri)]
+        },
+    ) {
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 6.dp, bottom = LocalFloatingChromeHeight.current),
+        ) {
+            itemsIndexed(
+                items = dolbySongs,
+                key = { _, item -> item.song.id },
+            ) { index, item ->
+                GlassSongCard(
+                    song = item.song,
+                    palette = palette,
+                    onClick = { viewModel.onSongClick(songsList, index) },
+                    onPlayNext = { viewModel.addToQueue(item.song) },
+                    onAddToPlaylist = { addToPlaylistSongId = item.song.id },
+                    onRemove = { viewModel.deleteSong(item.song) },
+                    removeLabel = deleteLabel,
+                    onSwipeToQueue = { viewModel.addToQueue(item.song) },
+                )
+            }
+        }
+    }
+    addToPlaylistSongId?.let { id ->
+        androidx.compose.material3.ModalBottomSheet(onDismissRequest = { addToPlaylistSongId = null }) {
+            AddToPlaylistSheet(songId = id, onDismiss = { addToPlaylistSongId = null })
+        }
+    }
+}
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable

@@ -64,6 +64,8 @@ data class SpotiFlacSearchCandidate(
     val dolbyAtmos: Boolean = false,
     /** Exact Tidal track id when the result came from Tidal search. */
     val tidalId: String? = null,
+    /** True when a previous Atmos check confirmed no Atmos version exists for this recording. */
+    val dolbyUnavailable: Boolean = false,
 ) {
     val displayName: String
         get() = listOf(artist, title).filter { it.isNotBlank() }.joinToString(" - ")

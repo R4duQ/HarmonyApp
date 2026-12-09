@@ -46,6 +46,9 @@
     <string name="get_pick">Alege-o pe asta</string>
     <string name="get_get">Descarcă</string>
     <string name="get_atmos_badge">ATMOS</string>
+    <string name="get_no_atmos_badge">FĂRĂ ATMOS</string>
+    <string name="get_atmos_results_found">%1$d rezultat(e) confirmate în Dolby Atmos — afișate primele.</string>
+    <string name="get_atmos_results_none">Niciun rezultat nu e marcat încă Atmos; Tidal sau Amazon confirmă la descărcare.</string>
     <string name="get_checking_sources">Verific sursele fără pierderi…</string>
     <string name="get_check_needed">%1$s cere o verificare rapidă în browser.</string>
     <string name="get_check_needed_body">Până atunci, piesele vin din celelalte surse.</string>

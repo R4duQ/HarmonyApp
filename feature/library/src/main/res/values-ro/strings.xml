@@ -5,4 +5,8 @@
     <string name="library_albums">Albume</string>
     <string name="library_artists">Artiști</string>
     <string name="library_playlists">Playlisturi</string>
+    <string name="library_dolby_atmos">Dolby Atmos</string>
+    <string name="library_dolby_empty_title">Nicio melodie Dolby Atmos încă</string>
+    <string name="library_dolby_empty_body">Melodiile salvate în Dolby Atmos sau cu versiune Dolby apar aici automat.</string>
+    <string name="library_delete_from_phone">Șterge de pe telefon</string>
 </resources>

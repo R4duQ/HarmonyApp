@@ -6,6 +6,8 @@ import com.harmony.domain.library.dolby.DolbyCodec
 import com.harmony.domain.library.dolby.DolbyVersion
 import com.harmony.domain.library.dolby.DolbyVersionRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -23,6 +25,7 @@ class DolbyCompanionDownloads @Inject constructor(
     private val engine: SpotiFlacDownloadEngine,
     private val downloads: MusicDownloadRepository,
     private val versions: DolbyVersionRepository,
+    private val availability: DolbyAvailabilityCache,
 ) {
     /** What came of asking: the version kept, or none, with a line that says why. */
     class Outcome(val version: DolbyVersion?, val note: String)
@@ -60,6 +63,11 @@ class DolbyCompanionDownloads @Inject constructor(
         } catch (e: Exception) {
             val type = (e as? SpotiFlacException)?.errorType ?: e.javaClass.simpleName
             Log.i(TAG, "No Dolby version kept: $type")
+            if (type == "no_atmos_version" || type == "no_dolby_version") {
+                withContext(Dispatchers.IO) {
+                    availability.markUnavailable(track.isrc, track.tidalId, track.artist, track.title.ifBlank { track.sourceTitle })
+                }
+            }
             // A source wants a check: Downloads shows it, with its button, until it is done.
             (e as? SpotiFlacException)?.let(engine::setAside)
             return Outcome(null, noteFor(e as? SpotiFlacException, type))
@@ -81,6 +89,11 @@ class DolbyCompanionDownloads @Inject constructor(
                 addedAt = System.currentTimeMillis(),
             )
             versions.record(version)
+            if (codec.isAtmos) {
+                withContext(Dispatchers.IO) {
+                    availability.markAvailable(downloaded.isrc ?: track.isrc, track.tidalId, track.artist, track.title.ifBlank { track.sourceTitle })
+                }
+            }
             engine.reportImported(downloaded, android.os.SystemClock.elapsedRealtime() - importStartedAt)
             Outcome(version, "${codec.label} kept, from ${providerName(downloaded.provider)}.")
         } catch (cancelled: CancellationException) {
@@ -119,6 +132,11 @@ class DolbyCompanionDownloads @Inject constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: SpotiFlacException) {
+            if (e.errorType == "no_atmos_version" || e.errorType == "no_dolby_version") {
+                withContext(Dispatchers.IO) {
+                    availability.markUnavailable(track.isrc, track.tidalId, track.artist, track.title.ifBlank { track.sourceTitle })
+                }
+            }
             // A source wants a check: Downloads shows it, with its button, and the error says so.
             engine.setAside(e)
             throw if (e.errorType in ATMOS_EXPLAINED) {
@@ -142,6 +160,9 @@ class DolbyCompanionDownloads @Inject constructor(
                 addedAt = System.currentTimeMillis(),
             )
             versions.record(version)
+            withContext(Dispatchers.IO) {
+                availability.markAvailable(downloaded.isrc ?: track.isrc, track.tidalId, track.artist, track.title.ifBlank { track.sourceTitle })
+            }
             engine.reportImported(downloaded, android.os.SystemClock.elapsedRealtime() - importStartedAt)
             return AtmosSong(saved, version, downloaded.provider)
         } finally {

@@ -46,6 +46,9 @@
     <string name="get_pick">Pick this one</string>
     <string name="get_get">Get</string>
     <string name="get_atmos_badge">ATMOS</string>
+    <string name="get_no_atmos_badge">NO ATMOS</string>
+    <string name="get_atmos_results_found">%1$d result(s) confirmed in Dolby Atmos — shown first.</string>
+    <string name="get_atmos_results_none">No result is marked Atmos yet; Tidal or Amazon will confirm on download.</string>
     <string name="get_checking_sources">Checking the lossless sources…</string>
     <string name="get_check_needed">%1$s wants a quick check in your browser.</string>
     <string name="get_check_needed_body">Until then, songs come from the other sources.</string>

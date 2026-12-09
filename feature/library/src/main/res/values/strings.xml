@@ -5,4 +5,8 @@
     <string name="library_albums">Albums</string>
     <string name="library_artists">Artists</string>
     <string name="library_playlists">Playlists</string>
+    <string name="library_dolby_atmos">Dolby Atmos</string>
+    <string name="library_dolby_empty_title">No Dolby Atmos songs yet</string>
+    <string name="library_dolby_empty_body">Songs saved in Dolby Atmos or with a Dolby version appear here automatically.</string>
+    <string name="library_delete_from_phone">Delete from phone</string>
 </resources>

@@ -8,6 +8,7 @@ import com.harmony.domain.analysis.model.SpectralReport
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -59,6 +60,7 @@ class DownloadsViewModel @Inject constructor(
     private val soulseekClient: SoulseekClient,
     private val spotiFlacEngine: SpotiFlacDownloadEngine,
     private val dolby: DolbyCompanionDownloads,
+    private val dolbyAvailability: DolbyAvailabilityCache,
     private val downloadRecordDao: DownloadRecordDao,
     private val settings: SettingsRepository,
     downloadStatusCenter: DownloadStatusCenter,
@@ -170,6 +172,9 @@ class DownloadsViewModel @Inject constructor(
 
     /** The song the library already had, for Get anyway. */
     private var owned: Pair<Long, Followed>? = null
+    private var spotiFlacSearchJob: Job? = null
+    /** Tracks the single in-flight network search so typing pauses never pile up calls on Mornye. */
+    private var activeProviderSearch: Job? = null
     private var lastSoulseekCandidate: SoulseekSearchCandidate? = null
     private var lastSpotiFlacTrack: IdentifiedTrack? = null
     private var pendingDownload: PendingDownload? = null
@@ -801,6 +806,7 @@ class DownloadsViewModel @Inject constructor(
         _state.update {
             it.copy(
                 dolbyAtmosMode = true,
+                spotiFlacSearchResults = orderResultsForMode(it.spotiFlacSearchResults, dolbyAtmosMode = true),
                 report = null,
                 error = null,
                 errorDetails = null,
@@ -1225,6 +1231,23 @@ class DownloadsViewModel @Inject constructor(
 
     /** The Dolby Atmos file is saved: where from, and that it is the only file kept. */
     private fun atmosSaved(song: SongDownloader.Saved) {
+        lastSpotiFlacTrack?.let { track ->
+            viewModelScope.launch(Dispatchers.IO) {
+                dolbyAvailability.markAvailable(track.isrc, track.tidalId, track.artist, track.title.ifBlank { track.sourceTitle })
+            }
+            _state.update { current ->
+                current.copy(
+                    spotiFlacSearchResults = orderResultsForMode(
+                        current.spotiFlacSearchResults.map { item ->
+                            if (item.metadataId == current.selectedSpotiFlacMetadataId) {
+                                item.copy(dolbyAtmos = true, dolbyUnavailable = false)
+                            } else item
+                        },
+                        current.dolbyAtmosMode,
+                    ),
+                )
+            }
+        }
         val from = when (song.provider) {
             "tidal-web", "tidal" -> "Tidal"
             "amazon" -> "Amazon"
@@ -1276,49 +1299,107 @@ class DownloadsViewModel @Inject constructor(
         }
     }
 
-    private fun searchSpotiFlac() {
-        val current = _state.value
-        if (current.isIdentifying) return
-        _state.update {
-            it.copy(
-                isIdentifying = true,
-                identifiedTrack = null,
-                spotiFlacSearchResults = emptyList(),
-                selectedSpotiFlacMetadataId = null,
-                spotiFlacTransfer = null,
-                isSpotiFlacQualityChecking = false,
-                report = null,
-                error = null,
-                errorDetails = null,
-                showErrorDetails = false,
-                canRetryYouTube = false,
-                failedDownloadSource = null,
-                message = "Searching real track metadata…",
-            )
-        }
-        viewModelScope.launch {
-            try {
-                val results = repository.searchSpotiFlacTracks(current.query)
-                _state.update {
-                    it.copy(
-                        isIdentifying = false,
-                        spotiFlacSearchResults = results,
-                        identifiedTrack = null,
-                        message = if (results.isEmpty()) {
-                            "No close match on Tidal (SpotiFLAC), Deezer or Apple Music. Check the spelling, or try \"artist - song\" or just the song title."
-                        } else {
-                            "Found ${results.size} verified metadata match${if (results.size == 1) "" else "es"}. Select the correct track before downloading."
-                        },
-                    )
+    private fun searchSpotiFlac(live: Boolean = false) {
+        val query = _state.value.query.trim()
+        if (query.isBlank()) return
+        if (!live && _state.value.isIdentifying && activeProviderSearch?.isActive == true) return
+        spotiFlacSearchJob?.cancel()
+        spotiFlacSearchJob = viewModelScope.launch {
+            if (live) {
+                delay(LIVE_SEARCH_DEBOUNCE_MS)
+                // Wait for any in-flight native search to finish before starting a new one,
+                // so pauses while typing never pile up calls on Mornye or trigger rate limits.
+                activeProviderSearch?.join()
+                if (_state.value.query.trim() != query ||
+                    _state.value.preferredDownloadSource != DownloadSource.SPOTIFLAC ||
+                    _state.value.isSpotiFlacDownloading
+                ) {
+                    return@launch
                 }
-            } catch (cancelled: CancellationException) {
-                _state.update { it.copy(isIdentifying = false) }
-                throw cancelled
-            } catch (t: Throwable) {
-                _state.update { it.copy(isIdentifying = false, spotiFlacSearchResults = emptyList()) }
-                fail(t, identifying = true)
             }
+            _state.update {
+                it.copy(
+                    isIdentifying = true,
+                    identifiedTrack = null,
+                    spotiFlacSearchResults = if (live) it.spotiFlacSearchResults else emptyList(),
+                    selectedSpotiFlacMetadataId = null,
+                    spotiFlacTransfer = if (live) it.spotiFlacTransfer else null,
+                    isSpotiFlacQualityChecking = false,
+                    report = null,
+                    error = if (live) it.error else null,
+                    errorDetails = if (live) it.errorDetails else null,
+                    showErrorDetails = false,
+                    canRetryYouTube = false,
+                    failedDownloadSource = if (live) it.failedDownloadSource else null,
+                    message = if (it.dolbyAtmosMode) "Checking songs and Dolby Atmos availability…" else "Searching real track metadata…",
+                )
+            }
+            val fetchJob = viewModelScope.launch {
+                try {
+                    val rawResults = repository.searchSpotiFlacTracks(query)
+                    val enriched = withContext(Dispatchers.IO) {
+                        rawResults.map { candidate ->
+                            if (candidate.dolbyAtmos) {
+                                dolbyAvailability.markAvailable(candidate.isrc, candidate.tidalId, candidate.artist, candidate.title)
+                                candidate.copy(dolbyUnavailable = false)
+                            } else {
+                                when (dolbyAvailability.statusFor(candidate.isrc, candidate.tidalId, candidate.artist, candidate.title)) {
+                                    DolbyAvailabilityCache.Status.AVAILABLE -> candidate.copy(dolbyAtmos = true, dolbyUnavailable = false)
+                                    DolbyAvailabilityCache.Status.UNAVAILABLE -> candidate.copy(dolbyUnavailable = true)
+                                    null -> candidate
+                                }
+                            }
+                        }
+                    }
+                    if (_state.value.query.trim() != query) return@launch
+                    val ordered = orderResultsForMode(enriched, _state.value.dolbyAtmosMode)
+                    val atmosCount = ordered.count { it.dolbyAtmos }
+                    _state.update {
+                        it.copy(
+                            isIdentifying = false,
+                            spotiFlacSearchResults = ordered,
+                            identifiedTrack = null,
+                            error = if (live) null else it.error,
+                            message = when {
+                                ordered.isEmpty() && live -> null
+                                ordered.isEmpty() ->
+                                    "No close match on Tidal (SpotiFLAC), Deezer or Apple Music. Check the spelling, or try \"artist - song\" or just the song title."
+                                it.dolbyAtmosMode && atmosCount > 0 ->
+                                    "Found ${ordered.size} match${if (ordered.size == 1) "" else "es"} · $atmosCount confirmed in Dolby Atmos."
+                                else ->
+                                    "Found ${ordered.size} verified metadata match${if (ordered.size == 1) "" else "es"}. Select the correct track before downloading."
+                            },
+                        )
+                    }
+                } catch (cancelled: CancellationException) {
+                    if (_state.value.query.trim() == query) _state.update { it.copy(isIdentifying = false) }
+                    throw cancelled
+                } catch (t: Throwable) {
+                    if (_state.value.query.trim() != query) return@launch
+                    if (live) {
+                        _state.update { it.copy(isIdentifying = false) }
+                    } else {
+                        _state.update { it.copy(isIdentifying = false, spotiFlacSearchResults = emptyList()) }
+                        fail(t, identifying = true)
+                    }
+                }
+            }
+            activeProviderSearch = fetchJob
+            fetchJob.join()
         }
+    }
+
+    private fun orderResultsForMode(
+        results: List<SpotiFlacSearchCandidate>,
+        dolbyAtmosMode: Boolean,
+    ): List<SpotiFlacSearchCandidate> {
+        if (!dolbyAtmosMode || results.size <= 1) return results
+        return results.sortedWith(
+            compareByDescending<SpotiFlacSearchCandidate> { it.dolbyAtmos }
+                .thenBy { it.dolbyUnavailable }
+                .thenByDescending { it.matchScore }
+                .thenByDescending { it.rank },
+        )
     }
 
     fun selectSpotiFlacSearchResult(candidate: SpotiFlacSearchCandidate) = resolveSpotiFlacResult(candidate, thenDownload = false)
@@ -1419,10 +1500,13 @@ class DownloadsViewModel @Inject constructor(
     }
 
     fun setQuery(value: String) {
+        val changed = value != _state.value.query
+        if (changed) spotiFlacSearchJob?.cancel()
         _state.update {
             it.copy(
                 query = value,
                 soulseekQuery = if (it.preferredDownloadSource == DownloadSource.SOULSEEK) value else it.soulseekQuery,
+                isIdentifying = if (changed) false else it.isIdentifying,
                 error = null,
                 errorDetails = null,
                 showErrorDetails = false,
@@ -1430,11 +1514,21 @@ class DownloadsViewModel @Inject constructor(
                 failedDownloadSource = null,
                 message = null,
                 ownedSong = null,
-                spotiFlacSearchResults = if (value != it.query) emptyList() else it.spotiFlacSearchResults,
-                selectedSpotiFlacMetadataId = if (value != it.query) null else it.selectedSpotiFlacMetadataId,
-                identifiedTrack = if (value != it.query) null else it.identifiedTrack,
-                report = if (value != it.query) null else it.report,
+                spotiFlacSearchResults = if (changed) emptyList() else it.spotiFlacSearchResults,
+                selectedSpotiFlacMetadataId = if (changed) null else it.selectedSpotiFlacMetadataId,
+                identifiedTrack = if (changed) null else it.identifiedTrack,
+                report = if (changed) null else it.report,
             )
+        }
+        val trimmed = value.trim()
+        val current = _state.value
+        if (changed &&
+            current.preferredDownloadSource == DownloadSource.SPOTIFLAC &&
+            !current.isSpotiFlacDownloading &&
+            trimmed.count(Char::isLetterOrDigit) >= LIVE_SEARCH_MIN_CHARS &&
+            !repository.isYouTubeUrl(trimmed)
+        ) {
+            searchSpotiFlac(live = true)
         }
     }
 
@@ -1705,6 +1799,26 @@ class DownloadsViewModel @Inject constructor(
         failedSource: DownloadSource? = null,
     ) {
         val spotiFlac = throwable as? SpotiFlacException
+        val errType = spotiFlac?.errorType
+        if (errType == "no_atmos_version" || errType == "no_dolby_version") {
+            lastSpotiFlacTrack?.let { track ->
+                viewModelScope.launch(Dispatchers.IO) {
+                    dolbyAvailability.markUnavailable(track.isrc, track.tidalId, track.artist, track.title.ifBlank { track.sourceTitle })
+                }
+            }
+            _state.update { current ->
+                current.copy(
+                    spotiFlacSearchResults = orderResultsForMode(
+                        current.spotiFlacSearchResults.map { item ->
+                            if (item.metadataId == current.selectedSpotiFlacMetadataId) {
+                                item.copy(dolbyAtmos = false, dolbyUnavailable = true)
+                            } else item
+                        },
+                        current.dolbyAtmosMode,
+                    ),
+                )
+            }
+        }
         val verificationRequired = spotiFlac?.errorType.equals("verification_required", ignoreCase = true)
         // A source passed over for its check stays on screen next to the error.
         val setAside = if (verificationRequired) null else spotiFlacEngine.setAsideVerification.value
@@ -2014,6 +2128,9 @@ class DownloadsViewModel @Inject constructor(
         private const val SPOTIFLAC_PREFLIGHT_PROVIDER = "tidal-web"
         /** Grace period before a gap in activity counts as a finished download. */
         private const val COMPLETION_SETTLE_MS = 900L
+        /** Wait after the last keystroke before running live search + Atmos detection. */
+        private const val LIVE_SEARCH_DEBOUNCE_MS = 1_100L
+        private const val LIVE_SEARCH_MIN_CHARS = 4
         /** A Soulseek song in the queue whose peer is not chosen yet. */
         private const val QUEUED_PEER = "queued"
     }

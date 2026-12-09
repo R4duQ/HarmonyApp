@@ -252,6 +252,15 @@ internal fun SpotiFlacSongs(state: DownloadsViewModel.State, actions: GetMusicAc
             }
             state.spotiFlacSearchResults.isNotEmpty() -> {
                 RoomSectionTitle(stringResource(R.string.get_results))
+                if (state.dolbyAtmosMode) {
+                    val atmosCount = state.spotiFlacSearchResults.count { it.dolbyAtmos }
+                    Text(
+                        if (atmosCount > 0) stringResource(R.string.get_atmos_results_found, atmosCount)
+                        else stringResource(R.string.get_atmos_results_none),
+                        style = RoomType.bodySmall,
+                        color = if (atmosCount > 0) r.amberText else r.muted,
+                    )
+                }
                 Column {
                     state.spotiFlacSearchResults.forEach { candidate ->
                         val selected = candidate.metadataId == state.selectedSpotiFlacMetadataId
@@ -260,7 +269,12 @@ internal fun SpotiFlacSongs(state: DownloadsViewModel.State, actions: GetMusicAc
                             subtitle = listOf(candidate.artist, candidate.album).filter { it.isNotBlank() }.joinToString(" · "),
                             artworkUrl = candidate.thumbnailUrl,
                             durationMs = candidate.durationMs,
-                            badge = if (candidate.dolbyAtmos) stringResource(R.string.get_atmos_badge) else null,
+                            badge = when {
+                                candidate.dolbyAtmos -> stringResource(R.string.get_atmos_badge)
+                                candidate.dolbyUnavailable -> stringResource(R.string.get_no_atmos_badge)
+                                else -> null
+                            },
+                            badgeMuted = !candidate.dolbyAtmos && candidate.dolbyUnavailable,
                             selected = selected,
                             busy = selected && (state.isSpotiFlacDownloading || state.isIdentifying),
                             onSelect = { actions.onSelect(candidate) },
@@ -485,6 +499,7 @@ internal fun ResultRow(
     showGet: Boolean = true,
     /** A short mark before the details, e.g. "ATMOS" when the source has a Dolby Atmos version. */
     badge: String? = null,
+    badgeMuted: Boolean = false,
 ) {
     val r = Room
     Row(
@@ -509,16 +524,17 @@ internal fun ResultRow(
         Column(Modifier.weight(1f)) {
             Text(title, style = RoomType.title, color = if (selected) r.amberText else r.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (badge != null) {
+                val badgeColor = if (badgeMuted) r.muted else r.amberText
                 Text(
                     badge,
                     style = RoomType.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = r.amberText,
+                    color = badgeColor,
                     maxLines = 1,
                     modifier = Modifier
                         .padding(vertical = 2.dp)
                         .clip(RoundedCornerShape(50))
-                        .border(1.dp, r.amberText, RoundedCornerShape(50))
+                        .border(1.dp, badgeColor, RoundedCornerShape(50))
                         .padding(horizontal = 6.dp, vertical = 1.dp),
                 )
             }

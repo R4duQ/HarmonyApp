@@ -7,6 +7,8 @@ import androidx.paging.cachedIn
 import com.harmony.core.model.Album
 import com.harmony.core.model.Artist
 import com.harmony.core.model.Song
+import com.harmony.domain.library.dolby.DolbyKeys
+import com.harmony.domain.library.dolby.DolbyVersion
 import com.harmony.domain.library.repository.LibraryRepository
 import com.harmony.domain.library.repository.SearchResults
 import com.harmony.domain.playback.usecase.PlaySongsUseCase
@@ -45,8 +47,25 @@ class LibraryViewModel @Inject constructor(
 ) : ViewModel() {
 
     /** Songs that play from their Dolby version on this phone, by DolbyKeys.song. */
-    val dolbyPlayable: kotlinx.coroutines.flow.StateFlow<Map<String, com.harmony.domain.library.dolby.DolbyVersion>> =
-        dolby.playable
+    val dolbyPlayable: StateFlow<Map<String, DolbyVersion>> = dolby.playable
+
+    /** Dedicated Dolby Atmos / Dolby Digital Plus library view: every local song with a recorded Dolby version. */
+    val dolbySongs: StateFlow<List<DolbyLibrarySong>> = combine(
+        libraryRepository.observeSongs(),
+        dolby.versions,
+        dolby.playable,
+    ) { songs, allVersions, playableVersions ->
+        if (allVersions.isEmpty()) return@combine emptyList()
+        songs.mapNotNull { song ->
+            val key = DolbyKeys.song(song.uri)
+            val version = allVersions[key] ?: return@mapNotNull null
+            DolbyLibrarySong(
+                song = song,
+                version = version,
+                playableOnPhone = key in playableVersions,
+            )
+        }.sortedByDescending { it.version.addedAt }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     fun deleteSong(song: Song) { fileActions.requestDelete(listOf(song)) }
 
@@ -156,3 +175,10 @@ class LibraryViewModel @Inject constructor(
         const val SEARCH_DEBOUNCE_MS = 90L
     }
 }
+
+/** A song in the dedicated Dolby Atmos library section with its linked Dolby version metadata. */
+data class DolbyLibrarySong(
+    val song: Song,
+    val version: DolbyVersion,
+    val playableOnPhone: Boolean,
+)
