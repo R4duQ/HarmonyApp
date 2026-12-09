@@ -6,6 +6,9 @@ update over any of them. Library, playlists and settings are kept.
 
 ## Build 197 — Downloads keep going
 
+The iPhone app and the website are no longer part of Harmony: the release carries the
+Android APK only (and Harmony for Windows its own release).
+
 Songs now download in a queue that belongs to Harmony, not to the page that asked
 for them (rules R6, R8 and R9 in `docs/redesign/11-download-rules.md`).
 
@@ -634,9 +637,6 @@ Qobuz, Deezer and provider fallback rules are unchanged.
 
 - `Harmony-v1.0-arm64-v8a.apk`: for phones (64-bit ARM, Android 10 or newer). Downloads
   run on Mornye 5.3.1 (see below).
-- `Harmony-v1.0-iOS-unsigned.ipa`: Harmony for iPhone (iOS 16 or newer), unsigned. Install it
-  from Windows or a Mac with Sideloadly or AltStore, which sign it with your Apple ID; with a
-  free Apple ID it is signed again every 7 days. See `ios/INSTALARE-iOS.md`.
 
 It installs over any earlier build, including the old stable and Mornye APKs, and keeps
 your library, playlists and settings.

@@ -55,9 +55,6 @@ Harmony for Windows publishes itself to the `desktop-v1.0` release on every push
 that touches `desktop/` or `core/remote/` (the "Harmony for Windows" workflow); its notes
 come from [DESKTOP-v1.0.md](DESKTOP-v1.0.md).
 
-The website in `website/` publishes with GitHub Pages ("Publish Website"). It needs
-**Settings → Pages → Source: GitHub Actions** set once in the repository.
-
 ## Release and verification
 
 See [release notes](RELEASE-v1.0-STABLE.md) and

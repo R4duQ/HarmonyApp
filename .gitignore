@@ -1,6 +1,4 @@
 .gradle/
-# Generated iOS Mornye UniFFI bindings and native XCFrameworks.
-ios/Vendor/
 build/
 local.properties
 keystore.properties
@@ -33,18 +31,12 @@ APK/
 __pycache__/
 *.pyc
 
-# Website build output (website/build.mjs)
-website/dist/
 
 # Harmony for Windows: build output, and the ffmpeg CI drops in before packaging.
 /desktop/build/
 /desktop/.gradle/
 /desktop/resources/windows/
 
-# iOS: XcodeGen output and CI-generated files (ios/project.yml is the source)
-ios/Harmony.xcodeproj/
-ios/Config/Info.plist
-ios/Harmony/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
 # Rust build output (native/).
 native/target/
 

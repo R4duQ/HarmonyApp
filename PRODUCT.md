@@ -74,8 +74,6 @@ listener's own library and history, with the reason for every pick shown.
 
 ## Evidence on Hand
 
-- Rendered screens of 1.0 (invented songs, generated covers) in
-  `website/src/assets/img/`.
 - Roborazzi theme showcase: `app/src/test/kotlin/com/harmony/app/ThemeShowcaseScreenshotTest.kt`.
 - No real user research, store listing, reviews or usage numbers exist; do
   not invent them.
