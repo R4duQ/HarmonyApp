@@ -4,6 +4,68 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 197 — Downloads keep going
+
+Songs now download in a queue that belongs to Harmony, not to the page that asked
+for them (rules R6, R8 and R9 in `docs/redesign/11-download-rules.md`).
+
+- **Leaving the page no longer stops a download.** A song from Get music (SpotiFLAC,
+  Atmos, Soulseek, YouTube or a .flac link) carries on after you leave the page or
+  close the app, and the page shows it again when you come back. The page says so:
+  *It keeps downloading if you leave this page.*
+- **The Spotify import carries on too.** The missing songs go to the queue together,
+  and the Harmony playlist is made, in Spotify's order, when the last one ends,
+  whether or not the page is open. Opening the page again shows how far it got, with
+  *Stop* and *See the songs*, and *Open playlist* once it is made. Another playlist can
+  be chosen meanwhile.
+- **A song started while an album downloads waits its turn** instead of failing with
+  "busy". It goes right after the album's current track.
+- **A song you already have is not downloaded again.** Harmony looks in the library
+  first and says *Already in your library*, with *Get anyway*.
+- **Waits are said plainly and end on their own.** A source that asks Harmony to slow
+  down: it carries on at the time shown. No network: it carries on when the network is
+  back. A damaged file: Harmony gets it once more. A source that wants a check in the
+  browser: once it is done, every song that waited for it carries on, from any page.
+- Still to come: one place for all downloads (Activity), the new Add search, and the
+  album page. Until then the download banner shows a song only while its page is open.
+
+## Build 196 — Folders, in Settings
+
+Both folders are now chosen in one place: **Settings › Adding music › Where music is
+saved** (rule R17 in `docs/redesign/11-download-rules.md`).
+
+- **New music goes to.** The folder for everything Harmony gets: songs, albums,
+  Spotify, Discover, songs kept from a mix and files from your computer. *Choose
+  folder* picks another one; *Back to default* returns to Music/Harmony/Downloads.
+- **When Android stops letting Harmony write to the folder** (an SD card taken out,
+  access withdrawn), the card turns red and says so, with *Choose it again*. Harmony
+  looks again each time you come back to Settings. Until the download queue arrives
+  in the next builds, a download started meanwhile stops and says why.
+- **Shared on Soulseek (upload).** The folder people on Soulseek can download from:
+  how many songs it shares, *Reading the folder…* while it is read, and *Soulseek isn't
+  connected* (the folder stays chosen) with *Connect Soulseek*.
+- The pickers on the Get music page are gone; it links to Settings instead. A transfer
+  from the computer to a folder that is no longer available now points to Settings.
+- The section was built against its Figma frames, in English and Romanian, light and
+  dark, and checked at double text size.
+
+## Build 195 — One way to get a song, underneath
+
+The first step of the new way to get music (`docs/redesign/11-download-rules.md`).
+Nothing on screen changes yet; the code that gets a song now lives in one place
+instead of one copy per screen, so the coming download queue can run it after you
+leave the screen.
+
+- **An MP3 from Soulseek is saved as an MP3.** Get music used to save it under a
+  `.flac` name. It is now checked as an MP3 and saved as one, as the Spotify import
+  already did.
+- **A Soulseek file is checked before it is saved.** A broken file counts as that peer
+  failing, and the next peer is asked, instead of the file reaching the library.
+- **The Spotify import asks the quickest peer second.** The peer that answered the
+  connection race fastest is tried right after the first one, as Get music does.
+- Links (YouTube, Spotify, Deezer, Tidal, .flac) are recognised by one shared reader,
+  and every download state and failure has one name, ready for the new rows.
+
 ## Build 194 — Faster albums, each song written once
 
 - **Albums download up to three songs at once, by default.** Settings can still turn it

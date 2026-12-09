@@ -170,6 +170,11 @@ fun SettingsScreen(
      * any caller that still shows it as a tab.
      */
     onBack: (() -> Unit)? = null,
+    /**
+     * Where music is saved (the download and upload folders). The app passes
+     * it in from feature/downloads, so Settings never depends on that code.
+     */
+    storageSection: @Composable () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -298,6 +303,7 @@ fun SettingsScreen(
         }
 
         SettingsSection(stringResource(R.string.settings_adding)) {
+            storageSection()
             SettingSwitch(stringResource(R.string.settings_parallel), stringResource(R.string.settings_parallel_body),
                 state.parallelAlbumDownloads, viewModel::setParallelAlbumDownloads)
             SettingSwitch(

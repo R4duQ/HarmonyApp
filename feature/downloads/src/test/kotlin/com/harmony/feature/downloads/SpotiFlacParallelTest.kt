@@ -13,6 +13,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -59,14 +60,13 @@ class SpotiFlacParallelTest {
         val other = launch { DownloadEngineGate.run(albumTransfer = true, parallel = 2) { second.complete(Unit); awaitCancellation() } }
         second.await()
         assertTrue(DownloadEngineGate.albumOwnsTransfer)
-        // A third album track, a single download and a one-at-a-time engine all find it busy.
-        for (attempt in listOf<suspend () -> Unit>(
-            { DownloadEngineGate.run(albumTransfer = true, parallel = 2) { fail("a third track started") } },
-            { DownloadEngineGate.run { fail("a single download started beside the album") } },
-            { DownloadEngineGate.run(albumTransfer = true, parallel = 1) { fail("a one-at-a-time engine started beside another") } },
-        )) {
-            try { attempt(); fail("expected busy") } catch (_: DownloadEngineBusyException) { }
-        }
+        // A third album track, a single download and a one-at-a-time engine do not start
+        // beside them: each waits its turn (no "busy" any more), and gives its place up
+        // when it stops waiting.
+        waitsItsTurn { DownloadEngineGate.run(albumTransfer = true, parallel = 2) { fail("a third track started") } }
+        waitsItsTurn { DownloadEngineGate.run { fail("a single download started beside the album") } }
+        waitsItsTurn { DownloadEngineGate.run(albumTransfer = true, parallel = 1) { fail("a one-at-a-time engine started beside another") } }
+        assertEquals("nobody is left waiting", 0, DownloadEngineGate.waitingCount)
         other.cancelAndJoin()
         assertEquals(3, DownloadEngineGate.run(albumTransfer = true, parallel = 2) { 3 })
         first.cancelAndJoin()
@@ -76,19 +76,21 @@ class SpotiFlacParallelTest {
         val solo = CompletableDeferred<Unit>()
         val album = launch { DownloadEngineGate.run(albumTransfer = true) { solo.complete(Unit); awaitCancellation() } }
         solo.await()
-        try { DownloadEngineGate.run(albumTransfer = true) { fail("a second track started with one job allowed") }; fail("expected busy") }
-        catch (_: DownloadEngineBusyException) { }
-        try { DownloadEngineGate.run(albumTransfer = true, parallel = 2) { fail("joined a one-at-a-time transfer") }; fail("expected busy") }
-        catch (_: DownloadEngineBusyException) { }
+        waitsItsTurn { DownloadEngineGate.run(albumTransfer = true) { fail("a second track started with one job allowed") } }
+        waitsItsTurn { DownloadEngineGate.run(albumTransfer = true, parallel = 2) { fail("joined a one-at-a-time transfer") } }
         album.cancelAndJoin()
         // A single download holds the gate alone, and album tracks wait for it.
         val single = CompletableDeferred<Unit>()
         val screen = launch { DownloadEngineGate.run { single.complete(Unit); awaitCancellation() } }
         single.await()
-        try { DownloadEngineGate.run(albumTransfer = true, parallel = 2) { fail("an album track started beside a single download") }; fail("expected busy") }
-        catch (_: DownloadEngineBusyException) { }
+        waitsItsTurn { DownloadEngineGate.run(albumTransfer = true, parallel = 2) { fail("an album track started beside a single download") } }
         screen.cancelAndJoin()
         assertEquals(7, DownloadEngineGate.run { 7 })
+    }
+
+    /** [attempt] cannot go in yet: it is still waiting when it stops waiting. */
+    private suspend fun waitsItsTurn(attempt: suspend () -> Unit) {
+        assertNull("it went in instead of waiting", withTimeoutOrNull(300) { attempt() })
     }
 
     /** One job as the engine runs it, on its own provider's server. */

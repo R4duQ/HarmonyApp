@@ -144,11 +144,17 @@ comes from in the code.
 | `NO_NETWORK` | You're offline. | Harmony will continue when you're back online. | — (auto) |
 | `INTEGRITY` | The file arrived damaged. | Deleted the broken copy. | [Get it again] |
 | `LOCAL`, disk full | Your phone is out of space. | Nothing was saved. | [Open storage settings] |
-| `LOCAL`, folder lost | Harmony can't write to your download folder any more. | — | [Choose folder] |
+| `LOCAL`, folder lost | Harmony can't save to your music folder any more. | Nothing was lost; the song is waiting. | [Choose folder] → Settings › Adding music › Where music is saved |
 | `LOCAL`, conversion | Couldn't convert the file. | — | [Try another way] |
 | `OTHER` | Something went wrong getting "So What". | — | [Try again] · [Details] |
 | Lossless unavailable, lossy fallback | Only a lossy copy is available (320 kbps). | No lossless source had it. | [Get it anyway] · [Try another way] |
 | Duplicate | You already have "So What". | — | [Play it] · [Get it anyway] |
+| Soulseek chosen, not connected | Soulseek isn't connected. | — | [Connect Soulseek] |
+| Android stopped the work | Android paused your downloads to save battery. | Harmony will continue the next time it opens. | [Continue now] |
+| Nothing anywhere | Couldn't find "So What" in lossless. | Looked on Tidal, Qobuz, Deezer, Amazon and Soulseek. | [Try YouTube (lossy)] · [Search again] |
+
+The last three rows come from `11-download-rules.md` R11. Romanian copy for
+every row lives in `values-ro/strings.xml`; the rules doc gives the tone.
 
 ### 7.2 Album queue (`AlbumDownloadViewModel` / `AlbumQueueViewModel`)
 
@@ -249,16 +255,33 @@ comes from in the code.
 
 ## 8. Status words (Activity and rows)
 
-| State | Copy | Icon / colour |
-|---|---|---|
-| PENDING | Waiting | clock / muted |
-| RUNNING | Getting… 34% | progress / amber |
-| PAUSED | Paused | pause / muted |
-| WAITING_FOR_VERIFICATION | Needs a quick check | open-in-browser / slate |
-| SUCCESSFUL / DOWNLOADED | Added | check / moss |
-| IN_LIBRARY | In your library | check / moss |
-| FAILED | Couldn't get it | alert / wine |
-| Analysis | Analysing your songs: 42% · paused until charging | — |
+One word per state, the same on every surface: Add rows, the album page,
+the Activity sheet, the Downloads page and the notification
+(`11-download-rules.md` R7, R10). Each state has an icon and a word, never
+colour alone.
+
+| State | EN | RO | Icon / tone |
+|---|---|---|---|
+| Queued | Waiting | În așteptare | clock / muted |
+| Finding | Finding it… | Caut… | search / amber |
+| Running | Getting… 34% | Se descarcă… 34% | progress ring / amber |
+| Group running | Getting song 4 of 9 | Se descarcă melodia 4 din 9 | progress ring / amber |
+| Slowed | Slowed by Tidal · continues at 14:32 | Tidal a cerut o pauză · continuă la 14:32 | hourglass / slate |
+| Offline | Waiting for the internet | Aștept internetul | cloud-off / slate |
+| Wi-Fi only | Waiting for Wi-Fi | Aștept Wi-Fi | wifi / slate |
+| Needs you | Needs a quick check | Are nevoie de o verificare rapidă | open-in-browser / slate |
+| Paused | Paused | Pus pe pauză | pause / muted |
+| Added | Added | Adăugat | check / moss |
+| Added lower | Added in CD quality · Hi-Res wasn't available | Adăugat în calitate CD · Hi-Res nu exista | check / moss + quiet note |
+| Owned | In your library | În bibliotecă | check / moss |
+| Partial | Partly added · 8 of 9 | Adăugat parțial · 8 din 9 | alert / wine + moss |
+| Failed | Couldn't get it | N-a mers | alert / wine |
+| Analysis | Analysing your songs: 42% · paused until charging | Analizez melodiile: 42% · pe pauză până la încărcare | — |
+
+The engine's states map onto these: `PENDING` → Queued, `RUNNING` →
+Running, `PAUSED` → Paused, `WAITING_FOR_VERIFICATION` → Needs you,
+`SUCCESSFUL` / `DOWNLOADED` → Added (or Added lower), `IN_LIBRARY` → Owned,
+`FAILED` → Failed.
 
 ## 9. Localisation notes
 

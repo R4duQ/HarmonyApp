@@ -66,6 +66,44 @@ class ImportDesignShots {
         )
     }
 
+    /** A playlist still downloading in the queue while the list is open again (problem 1). */
+    @Test fun spotifyBackground() = shot("spotify-background") {
+        SpotifyTransferContent(
+            SpotifyPlaylistTransferState(
+                connected = true,
+                playlists = listOf(SpotifyPlaylistSummary("p1", "Road Trip", "", "radu", 40, null, null, null, canImportItems = true)),
+                backgroundImport = BackgroundImport("Late Ferries", "p9", done = 3, total = 12, finished = false, playlistId = null, checkProvider = null),
+            ),
+            SpotifyTransferActions(),
+        )
+    }
+
+    /** The same playlist, while its songs are in the queue: the page says it can be closed. */
+    @Test fun spotifyQueued() = shot("spotify-queued") {
+        fun t(i: Int, title: String, status: PlaylistTransferTrackStatus, local: Long? = null, detail: String? = null) = PlaylistTransferTrack(
+            SpotifyPlaylistTrack("id$i", title, "Mira Sol", "Harbour Lights", 200_000, null, null, null, i), localSongId = local, status = status, detail = detail,
+        )
+        SpotifyTransferContent(
+            SpotifyPlaylistTransferState(
+                connected = true,
+                selectedPlaylist = SpotifyPlaylistSummary("p9", "Late Ferries", "", "radu", 4, null, null, null, canImportItems = true),
+                tracks = listOf(
+                    t(0, "Night Ferry", PlaylistTransferTrackStatus.DOWNLOADING, detail = "Downloading…"),
+                    t(1, "Blue Hour Radio", PlaylistTransferTrackStatus.IN_LIBRARY, local = 1),
+                    t(2, "Salt & Static", PlaylistTransferTrackStatus.READY, detail = "Waiting in the queue"),
+                    t(3, "Orchard Lane", PlaylistTransferTrackStatus.READY, detail = "Waiting in the queue"),
+                ),
+                isTransferring = true,
+                currentTrackKey = "spotify:id0:0",
+                activeDetail = "Downloading…",
+                activeProgress = 0.34f,
+                attemptedDownloads = 3,
+                completedDownloads = 0,
+            ),
+            SpotifyTransferActions(),
+        )
+    }
+
     @Test fun spotifySelection() = shot("spotify-selection") {
         fun t(i: Int, title: String, status: PlaylistTransferTrackStatus, local: Long? = null, detail: String? = null) = PlaylistTransferTrack(
             SpotifyPlaylistTrack("id$i", title, "Mira Sol", "Harbour Lights", 200_000, null, null, null, i), localSongId = local, status = status, detail = detail,

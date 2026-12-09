@@ -51,8 +51,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -83,6 +81,8 @@ fun DownloadsScreen(
     /** A search typed on Add: run once, with the preferred source, when the page opens. */
     initialQuery: String? = null,
     onBack: (() -> Unit)? = null,
+    /** Where the folders are chosen now (Settings › Adding music). */
+    onOpenSettings: () -> Unit = {},
     viewModel: DownloadsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -98,15 +98,6 @@ fun DownloadsScreen(
         viewModel.searchSelectedSource()
     }
     val context = LocalContext.current
-    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) viewModel.selectDownloadFolder(uri)
-    }
-    // Sharing a folder needs OpenDocumentTree, which grants recursive read on
-    // the selected subtree; the indexer walks audio files only, bounded in
-    // count and depth, and the Soulseek panel states the trade-off.
-    val sharedFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) viewModel.setSharedFolder(uri)
-    }
 
     LaunchedEffect(state.preferredDownloadSource) {
         if (state.preferredDownloadSource == DownloadSource.SPOTIFLAC) viewModel.prepareSpotiFlacVerification()
@@ -155,6 +146,7 @@ fun DownloadsScreen(
         onConvertYouTube = viewModel::downloadYouTubeAsFlac,
         onRecognize = onOpenRecognize,
         onOpenSourceSheet = { pickedSource = lastSongSource; sourceSheet = true },
+        onGetAnyway = viewModel::getAnyway,
     )
     val palette = com.harmony.core.ui.component.catalogPalette()
 
@@ -198,11 +190,7 @@ fun DownloadsScreen(
                         onGet = viewModel::downloadSoulseek,
                         onGetBest = viewModel::downloadBestSoulseek,
                         onCancel = viewModel::cancelSoulseekDownload,
-                        onPickDownloadFolder = { folderPicker.launch(null) },
-                        onUseDefaultFolder = viewModel::useDefaultDownloadFolder,
-                        onPickShare = { sharedFolderPicker.launch(null) },
-                        onRefreshShare = viewModel::refreshSharedFolder,
-                        onClearShare = viewModel::clearSharedFolder,
+                        onOpenFolders = onOpenSettings,
                     ),
                 )
             },

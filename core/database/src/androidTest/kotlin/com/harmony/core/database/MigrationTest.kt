@@ -76,6 +76,13 @@ class MigrationTest {
         helper.runMigrationsAndValidate(TEST_DB, 5, true, DatabaseModule.MIGRATION_4_5)
     }
 
+    @Test
+    @Throws(IOException::class)
+    fun migrate5To6AddsTheDownloadQueue() {
+        helper.createDatabase(TEST_DB, 5).close()
+        helper.runMigrationsAndValidate(TEST_DB, 6, true, DatabaseModule.MIGRATION_5_6)
+    }
+
     /**
      * The path a user upgrading from the very first build actually takes.
      * Running the migrations back to back catches the case where each step is
@@ -87,12 +94,13 @@ class MigrationTest {
         helper.createDatabase(TEST_DB, 1).close()
         helper.runMigrationsAndValidate(
             TEST_DB,
-            5,
+            6,
             true,
             DatabaseModule.MIGRATION_1_2,
             DatabaseModule.MIGRATION_2_3,
             DatabaseModule.MIGRATION_3_4,
             DatabaseModule.MIGRATION_4_5,
+            DatabaseModule.MIGRATION_5_6,
         )
     }
 

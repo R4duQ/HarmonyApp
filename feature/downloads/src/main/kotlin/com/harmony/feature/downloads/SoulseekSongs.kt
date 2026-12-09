@@ -36,7 +36,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.harmony.core.ui.component.catalogPalette
 import com.harmony.core.ui.room.RoomButton
 import com.harmony.core.ui.room.RoomButtonKind
 import com.harmony.core.ui.room.RoomCard
@@ -59,11 +58,8 @@ internal class SoulseekActions(
     val onGet: (SoulseekSearchCandidate) -> Unit = {},
     val onGetBest: () -> Unit = {},
     val onCancel: () -> Unit = {},
-    val onPickDownloadFolder: () -> Unit = {},
-    val onUseDefaultFolder: () -> Unit = {},
-    val onPickShare: () -> Unit = {},
-    val onRefreshShare: () -> Unit = {},
-    val onClearShare: () -> Unit = {},
+    /** Opens Settings › Adding music, where both folders are chosen (R17). */
+    val onOpenFolders: () -> Unit = {},
 )
 
 /**
@@ -139,7 +135,9 @@ internal fun SoulseekSongs(
         if (state.soulseekSourceTotal > 1 && state.soulseekDownloadingId != null) {
             Text(stringResource(R.string.slsk_trying_source, state.soulseekSourceAttempt, state.soulseekSourceTotal), style = RoomType.bodySmall, color = r.muted)
         }
+        if (state.soulseekDownloadingId != null) KeepsGoing()
         DownloadProblem(state, actions)
+        QueueNotes(state, actions)
         state.report?.let { QualityVerdict(it) }
 
         when {
@@ -178,33 +176,8 @@ internal fun SoulseekSongs(
             state.message != null && state.error == null -> StatusLine(StatusTone.Info, title = state.message)
         }
 
-        var settings by rememberSaveable { mutableStateOf(false) }
-        RoomButton(
-            stringResource(if (settings) R.string.slsk_hide_settings else R.string.slsk_settings),
-            { settings = !settings }, kind = RoomButtonKind.Text, icon = Icons.Rounded.Folder,
-        )
-        if (settings) {
-            RoomCard(Modifier.fillMaxWidth()) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.slsk_saved_to), style = RoomType.title, color = r.ink)
-                    Text(state.downloadFolderLabel, style = RoomType.bodySmall, color = r.muted)
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        RoomButton(stringResource(R.string.slsk_choose_folder), soulseek.onPickDownloadFolder, kind = RoomButtonKind.Tonal)
-                        if (state.usingCustomDownloadFolder) {
-                            RoomButton(stringResource(R.string.slsk_use_default), soulseek.onUseDefaultFolder, kind = RoomButtonKind.Text)
-                        }
-                    }
-                }
-            }
-            SoulseekSharingCard(
-                sharedFolder = state.soulseekSharedFolder,
-                isIndexing = state.isIndexingShare,
-                onPick = soulseek.onPickShare,
-                onRefresh = soulseek.onRefreshShare,
-                onClear = soulseek.onClearShare,
-                palette = catalogPalette(),
-            )
-        }
+        // The folders moved to Settings (docs/redesign/11-download-rules.md, R17).
+        RoomButton(stringResource(R.string.storage_in_settings), soulseek.onOpenFolders, kind = RoomButtonKind.Text, icon = Icons.Rounded.Folder)
     }
 }
 
