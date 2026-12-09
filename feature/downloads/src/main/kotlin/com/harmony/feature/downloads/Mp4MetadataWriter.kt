@@ -98,7 +98,8 @@ internal object Mp4MetadataWriter {
         val kept = ByteArrayOutputStream()
         if (oldMeta != null) {
             val metaKids = children(moov, metaBodyStart(moov, oldMeta), oldMeta.end) ?: return null
-            val handler = metaKids.firstOrNull { it.type == "hdlr" }?.let { latin1(moov, it.bodyStart + 8, 4) }
+            val handler = metaKids.firstOrNull { it.type == "hdlr" && it.end - it.bodyStart >= 12 }
+                ?.let { latin1(moov, it.bodyStart + 8, 4) }
             // Only an iTunes item list ("mdir") is kept; QuickTime's keyed lists are replaced.
             if (handler == "mdir") {
                 metaKids.firstOrNull { it.type == "ilst" }?.let { ilst ->

@@ -165,6 +165,9 @@ internal object Mp4Cenc {
         val entries = parseSenc(bytes, senc, protection)
         if (entries.size != ranges.size) throw Failure("structure", "senc does not match the samples.")
         val keySpec = SecretKeySpec(key, "AES")
+        val cipher = Cipher.getInstance(
+            if (protection.scheme == "cenc") "AES/CTR/NoPadding" else "AES/CBC/NoPadding",
+        )
         return ranges.mapIndexed { i, (offset, size) ->
             val entry = entries[i]
             val parts = entry.subsamples ?: intArrayOf(0, size)
@@ -172,16 +175,18 @@ internal object Mp4Cenc {
             for (n in parts) total += n
             if (total > size) throw Failure("structure", "Subsamples larger than their sample.")
             val head = if (protection.scheme == "cenc") {
-                decryptCtr(bytes, offset, parts, entry.iv, keySpec)
+                decryptCtr(bytes, offset, parts, entry.iv, keySpec, cipher)
             } else {
-                decryptCbcs(bytes, offset, parts, entry.iv, protection, keySpec)
+                decryptCbcs(bytes, offset, parts, entry.iv, protection, keySpec, cipher)
             }
             Sample(offset, size, head)
         }
     }
 
     /** cenc: one AES-CTR stream over a sample's protected bytes. Returns whether byte 0 was among them. */
-    private fun decryptCtr(bytes: ByteArray, offset: Int, parts: IntArray, iv: ByteArray, key: SecretKeySpec): Boolean {
+    private fun decryptCtr(
+        bytes: ByteArray, offset: Int, parts: IntArray, iv: ByteArray, key: SecretKeySpec, cipher: Cipher,
+    ): Boolean {
         val protectedBytes = ByteArray((1 until parts.size step 2).sumOf { parts[it] })
         var at = offset
         var filled = 0
@@ -191,7 +196,6 @@ internal object Mp4Cenc {
             at += parts[i + 1]; filled += parts[i + 1]
         }
         if (protectedBytes.isEmpty()) return false
-        val cipher = Cipher.getInstance("AES/CTR/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key, IvParameterSpec(iv.copyOf(16)))
         val clear = cipher.doFinal(protectedBytes)
         at = offset; filled = 0
@@ -209,7 +213,7 @@ internal object Mp4Cenc {
      * partial block is clear.
      */
     private fun decryptCbcs(
-        bytes: ByteArray, offset: Int, parts: IntArray, iv: ByteArray, protection: Protection, key: SecretKeySpec,
+        bytes: ByteArray, offset: Int, parts: IntArray, iv: ByteArray, protection: Protection, key: SecretKeySpec, cipher: Cipher,
     ): Boolean {
         var at = offset
         var head = false
@@ -228,7 +232,6 @@ internal object Mp4Cenc {
             if (blocks.isNotEmpty()) {
                 val buffer = ByteArray(blocks.size * 16)
                 blocks.forEachIndexed { n, start -> System.arraycopy(bytes, start, buffer, n * 16, 16) }
-                val cipher = Cipher.getInstance("AES/CBC/NoPadding")
                 cipher.init(Cipher.DECRYPT_MODE, key, IvParameterSpec(iv.copyOf(16)))
                 val clear = cipher.doFinal(buffer)
                 blocks.forEachIndexed { n, start -> System.arraycopy(clear, n * 16, bytes, start, 16) }

@@ -15,37 +15,62 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 
-/** One application-scoped observer: navigation and rotation do not restart the five-second recovery. */
+/** One application-scoped observer: navigation and rotation do not restart recovery. */
 class InternetMonitor private constructor(context: Context) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     val state = callbackFlow {
-        if (connectivity == null) { trySend(false); close(); return@callbackFlow }
-        var current = connectivity.activeNetwork
-        fun NetworkCapabilities?.isInternet() = this != null &&
-            hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        if (connectivity == null) {
+            trySend(false)
+            close()
+            return@callbackFlow
+        }
+
+        fun NetworkCapabilities?.isInternet(): Boolean =
+            this != null &&
+                hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+
+        var current: Network? = connectivity.activeNetwork
         trySend(connectivity.getNetworkCapabilities(current).isInternet())
+
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                if (current != network) { current = network; trySend(false) }
+                if (current != network) {
+                    current = network
+                    trySend(connectivity.getNetworkCapabilities(network).isInternet())
+                }
             }
+
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                if (network == current) trySend(capabilities.isInternet())
+                if (network == current) {
+                    trySend(capabilities.isInternet())
+                }
             }
+
             override fun onLost(network: Network) {
-                if (network == current) { current = null; trySend(false) }
+                if (network == current) {
+                    current = null
+                    trySend(false)
+                }
             }
         }
+
         connectivity.registerDefaultNetworkCallback(callback, Handler(Looper.getMainLooper()))
         awaitClose { connectivity.unregisterNetworkCallback(callback) }
-    }.flowOn(Dispatchers.Main.immediate).withInternetRecovery()
+    }
+        .flowOn(Dispatchers.Main.immediate)
+        .withInternetRecovery()
         .stateIn(scope, SharingStarted.Eagerly, InternetState())
 
     companion object {
-        @Volatile private var instance: InternetMonitor? = null
-        fun get(context: Context): InternetMonitor = instance ?: synchronized(this) {
-            instance ?: InternetMonitor(context.applicationContext).also { instance = it }
-        }
+        @Volatile
+        private var instance: InternetMonitor? = null
+
+        fun get(context: Context): InternetMonitor =
+            instance ?: synchronized(this) {
+                instance ?: InternetMonitor(context.applicationContext).also { instance = it }
+            }
     }
 }

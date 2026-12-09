@@ -58,7 +58,10 @@ internal object SpotiFlacProviderQuality {
         canDecode: (DolbyCodec) -> Boolean,
         atmosOnly: Boolean = false,
     ): List<String> {
-        val spatial = advertised.orEmpty().filter { it.kind.equals("spatial", ignoreCase = true) }
+        // Accept options marked "spatial" or without a kind field (never explicitly lossless/lossy).
+        val spatial = advertised.orEmpty().filter {
+            it.kind.isBlank() || it.kind.equals("spatial", ignoreCase = true)
+        }
         fun offered(id: String, codec: DolbyCodec) =
             spatial.firstOrNull { it.id.equals(id, ignoreCase = true) }?.id?.takeIf { canDecode(codec) }
         return when (providerId) {

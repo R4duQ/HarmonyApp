@@ -1523,6 +1523,8 @@ class DownloadsViewModel @Inject constructor(
                     else -> song.provider
                 }
                 val channels = song.version.channels?.let { " · $it channels" }.orEmpty()
+                // Scan the newly saved Dolby Atmos track into the library right away.
+                scanNewDownloadIntoLibrary()
                 // The download started by clearing the last check; one still waiting comes back.
                 spotiFlacEngine.setAsideVerification.value?.let(::applyVerificationChallenge)
                 _state.update {
@@ -1536,7 +1538,7 @@ class DownloadsViewModel @Inject constructor(
                             provider = song.provider,
                             detail = "Complete · Dolby Atmos saved",
                         ),
-                        message = "Dolby Atmos saved to ${it.downloadFolderLabel}. It is ready for the library scanner.",
+                        message = "Dolby Atmos saved to ${it.downloadFolderLabel}. Updating your library…",
                     )
                 }
             } catch (cancelled: CancellationException) {

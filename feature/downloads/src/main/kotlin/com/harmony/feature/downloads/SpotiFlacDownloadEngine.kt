@@ -626,7 +626,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
             // A Dolby version is an extra: it never asks the listener to sign in again,
             // and never clears a sign-in the song's own download is waiting for.
             if (t is SpotiFlacException) {
-                if (dolby == null) {
+                if (dolby == null || dolby.atmosOnly) {
                     if (t.errorType.equals("verification_required", ignoreCase = true)) {
                         rememberPendingVerificationTrack(track, requestOwner)
                     } else {
@@ -635,7 +635,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 }
                 throw t
             }
-            if (dolby == null) clearPendingVerificationTrack()
+            if (dolby == null || dolby.atmosOnly) clearPendingVerificationTrack()
             throw SpotiFlacException(
                 message = t.message ?: "SpotiFLAC could not complete the download.",
                 cause = t,
@@ -1202,8 +1202,9 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 }
             }
             var attemptIndex = 0
+            val maxAttempts = maxOf(PROVIDER_PRIORITY.size, remaining.size) + 1
 
-            while (remaining.isNotEmpty() && attemptIndex <= PROVIDER_PRIORITY.size) {
+            while (remaining.isNotEmpty() && attemptIndex < maxAttempts) {
                 ensureNetworkAvailable()
                 val currentProvider = remaining.first()
                 val providerQuality = if (dolby != null) {
@@ -1340,8 +1341,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
                             attemptDiagnostic.put("decryption", decryptionInfo.toSafeJson())
                             diagnostics.put(attemptDiagnostic)
                             if (dolby != null && remaining.size > 1) {
-                                // A Dolby version is an extra: try its next quality or source.
-                                remaining.remove(currentProvider)
+                                // Try the next Dolby quality (e.g. Amazon ac4 -> eac3) or next source.
+                                remaining.removeAt(0)
                                 cleanupStagingForRetry(jobDir)
                                 attemptIndex++
                                 continue
@@ -1415,8 +1416,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
                             put("error", failureText)
                         }
                         if (remaining.size > 1) {
-                            blockedForThisDownload += currentProvider
-                            remaining.remove(currentProvider)
+                            remaining.removeAt(0)
+                            if (currentProvider !in remaining) blockedForThisDownload += currentProvider
                             cleanupStagingForRetry(jobDir)
                             attemptIndex++
                             continue
@@ -1566,16 +1567,16 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 if (errorType == "rate_limit" || errorType == "too_many_requests") {
                     lastRateLimitElapsedMs = SystemClock.elapsedRealtime()
                     val limitedProvider = inferProviderFromRateLimit(response) ?: currentProvider
-                    if (remaining.size > 1) {
+                    if (remaining.any { it != currentProvider }) {
                         blockedForThisDownload += currentProvider
-                        remaining.remove(currentProvider)
+                        remaining.removeAll { it == currentProvider }
                         cleanupStagingForRetry(jobDir)
                         attemptIndex++
                         onProgress(
                             SpotiFlacTransferProgress(
                                 SpotiFlacStage.PROVIDERS,
                                 provider = limitedProvider,
-                                detail = "${providerDisplay(limitedProvider)} is temporarily rate-limited. Trying ${remaining.joinToString { providerDisplay(it) }} without hammering the limited provider…",
+                                detail = "${providerDisplay(limitedProvider)} is temporarily rate-limited. Trying ${remaining.distinct().joinToString { providerDisplay(it) }} without hammering the limited provider…",
                             ),
                         )
                         continue
@@ -1599,12 +1600,15 @@ class SpotiFlacDownloadEngine @Inject constructor(
 
                 // The source's own server is busy (Tidal's download API answers "Server busy,
                 // retry shortly"): ask it again after a pause before giving up on it.
-                val busyCount = busyRetries[currentProvider] ?: 0
+                val retryKey = "$currentProvider:$providerQuality"
+                val busyCount = busyRetries[retryKey] ?: 0
                 // Atmos alone: a source that took too long to find its Atmos stream is asked
-                // once more (Tidal's Atmos server is often slow), since nothing else is kept.
-                val slowAtmos = dolby?.atmosOnly == true && errorType == "timeout" && busyCount < 1
+                // once more (Tidal's Atmos server is often slow), including watchdog provider_timeout.
+                val slowAtmos = dolby?.atmosOnly == true &&
+                    (errorType == "timeout" || errorType == "provider_timeout") &&
+                    busyCount < 1
                 if (errorType != "verification_required" && (looksBusy(response) || slowAtmos) && busyCount < BUSY_RETRY_MS.size) {
-                    busyRetries[currentProvider] = busyCount + 1
+                    busyRetries[retryKey] = busyCount + 1
                     val waitMs = BUSY_RETRY_MS[busyCount]
                     DiagnosticsLog.line("DOWNLOAD", "source=$currentProvider ${if (slowAtmos) "slow" else "busy"}; asking again in ${waitMs / 1000}s")
                     cleanupStagingForRetry(jobDir)
@@ -1690,13 +1694,13 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     // before it is tried, so one provider's challenge (often one with no
                     // browser page to open) used to end the whole download while the
                     // remaining providers were never asked. Try them first.
-                    if (remaining.size > 1) {
+                    if (remaining.any { it != currentProvider }) {
                         // Keep the check that has a page to open: a later source's (Amazon's) beats
                         // an earlier one's that has none (Qobuz's, often).
                         deferredVerification = deferredVerification?.takeIf { it.verificationUrl != null || verificationUrl == null }
                             ?: verificationFailure
                         blockedForThisDownload += currentProvider
-                        remaining.remove(currentProvider)
+                        remaining.removeAll { it == currentProvider }
                         cleanupStagingForRetry(jobDir)
                         attemptIndex++
                         onProgress(
@@ -1715,8 +1719,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 // request. If the error is recoverable, rotate that provider out
                 // of this download only, without disabling/unloading it globally.
                 if (canRetryPerProvider(response) && remaining.size > 1) {
-                    blockedForThisDownload += currentProvider
-                    remaining.remove(currentProvider)
+                    remaining.removeAt(0)
+                    if (currentProvider !in remaining) blockedForThisDownload += currentProvider
                     cleanupStagingForRetry(jobDir)
                     attemptIndex++
                     continue
@@ -1925,6 +1929,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
             put("isrc", track.isrc ?: JSONObject.NULL)
             put("spotify_id", track.spotifyId ?: JSONObject.NULL)
             put("metadata_id", track.metadataId ?: JSONObject.NULL)
+            put("tidal_id", track.tidalId ?: JSONObject.NULL)
             put("request_owner", owner.name)
         }.toString()
         providerPrefs.edit().putString(KEY_PENDING_VERIFICATION_TRACK, json).apply()
@@ -1958,6 +1963,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 isrc = node.optString("isrc").takeIf { it.isNotBlank() && it != "null" },
                 spotifyId = node.optString("spotify_id").takeIf { it.isNotBlank() && it != "null" },
                 metadataId = node.optString("metadata_id").takeIf { it.isNotBlank() && it != "null" },
+                tidalId = node.optString("tidal_id").takeIf { it.isNotBlank() && it != "null" },
             )
         }.getOrNull()
     }
@@ -2049,7 +2055,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
     ): JSONObject {
         val title = track.title.ifBlank { track.sourceTitle }
         val artist = track.artist
-        val sourceUrl = ids.spotifyUrl ?: ids.deezerUrl.orEmpty()
+        val sourceUrl = ids.spotifyUrl ?: ids.deezerUrl ?: ids.tidalUrl.orEmpty()
         return JSONObject().apply {
             // Canonical unified-request fields used by SpotiFLAC's router.
             // These match the v4.9.5 DownloadRequestPayload host contract.
@@ -2395,18 +2401,21 @@ class SpotiFlacDownloadEngine @Inject constructor(
     private fun basicProviderIdentifiers(track: IdentifiedTrack): ProviderIdentifiers {
         val deezerId = track.metadataId?.trim()?.takeIf { it.all(Char::isDigit) }
         val spotifyId = track.spotifyId?.trim()?.takeIf { it.matches(SPOTIFY_TRACK_ID) }
+        val tidalId = track.tidalId?.trim()?.takeIf { it.isNotBlank() }
         return ProviderIdentifiers(
             deezerId = deezerId,
             deezerUrl = deezerId?.let { "https://www.deezer.com/track/$it" },
             spotifyId = spotifyId,
             spotifyUrl = spotifyId?.let { "https://open.spotify.com/track/$it" },
+            tidalId = tidalId,
+            tidalUrl = tidalId?.let { "https://tidal.com/browse/track/$it" },
         )
     }
 
-    /** The URL song.link is asked about: the track's Spotify page, else its Deezer one. */
+    /** The URL song.link is asked about: the track's Spotify page, Deezer page, or Tidal page. */
     private fun songLinkIdentity(track: IdentifiedTrack): String? {
         val own = basicProviderIdentifiers(track)
-        return own.spotifyUrl ?: own.deezerUrl
+        return own.spotifyUrl ?: own.deezerUrl ?: own.tidalUrl
     }
 
     /**
@@ -2417,8 +2426,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
      */
     private fun resolveProviderIdentifiers(track: IdentifiedTrack): ProviderIdentifiers {
         val own = basicProviderIdentifiers(track)
-        val identityUrl = own.spotifyUrl ?: own.deezerUrl
-            ?: return ProviderIdentifiers(deezerId = null, deezerUrl = null)
+        val identityUrl = own.spotifyUrl ?: own.deezerUrl ?: own.tidalUrl
+            ?: return own
         return songLinkMemory.getOrAsk(identityUrl) { askSongLink(identityUrl, own) } ?: own
     }
 
@@ -2457,8 +2466,9 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 spotifyUrl = spotify?.optString("url")?.takeIf(String::isNotBlank) ?: own.spotifyUrl,
                 qobuzId = platformTrackId(qobuz),
                 qobuzUrl = qobuz?.optString("url")?.takeIf(String::isNotBlank),
-                tidalId = platformTrackId(tidal),
-                tidalUrl = tidal?.optString("url")?.takeIf(String::isNotBlank),
+                // Keep the track's own exact Tidal id when known (e.g. an Atmos edition from Tidal search).
+                tidalId = own.tidalId ?: platformTrackId(tidal),
+                tidalUrl = own.tidalUrl ?: tidal?.optString("url")?.takeIf(String::isNotBlank),
             )
         } finally {
             connection.disconnect()
@@ -2467,7 +2477,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
 
     /** Puts [ids] into a request built before they were known. */
     private fun applyIdentifiers(request: JSONObject, ids: ProviderIdentifiers) {
-        val sourceUrl = ids.spotifyUrl ?: ids.deezerUrl.orEmpty()
+        val sourceUrl = ids.spotifyUrl ?: ids.deezerUrl ?: ids.tidalUrl.orEmpty()
         request.put("spotify_id", ids.spotifyId.orEmpty())
         request.put("deezer_id", ids.deezerId.orEmpty())
         request.put("qobuz_id", ids.qobuzId.orEmpty())
@@ -2951,23 +2961,33 @@ class SpotiFlacDownloadEngine @Inject constructor(
         val diagnostic: JSONObject,
     )
 
-    /** Uses the existing verified FFmpeg runtime, timeout and cancellation for Amazon only. */
+    /**
+     * Uses the existing verified FFmpeg runtime, timeout and cancellation for Amazon only.
+     * FFmpeg is prepared lazily inside the execute callback so AC-4 (which Harmony decrypts
+     * and validates directly in Mp4Cenc + Ac4FrameCheck) succeeds even without FFmpeg.
+     */
     private suspend fun finishAmazonDownload(
         response: JSONObject, source: File, jobDir: File, acceptedCodecs: Set<String>,
     ): AmazonDownloadFinalizer.Completed = withContext(Dispatchers.IO) {
-        try {
-            prepareFfmpegRuntime()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            throw AmazonDownloadFinalizer.Failure("runtime", "FFmpeg could not be prepared for Amazon Music on this phone.")
+        var preparedExecutable: Pair<File, File>? = null
+        fun ensureFfmpeg(): Pair<File, File> {
+            preparedExecutable?.let { return it }
+            try {
+                prepareFfmpegRuntime()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                throw AmazonDownloadFinalizer.Failure("runtime", "FFmpeg could not be prepared for Amazon Music on this phone.")
+            }
+            val nativeDir = File(context.applicationInfo.nativeLibraryDir)
+            val executable = listOf(File(nativeDir, "libffmpeg.so"), File(nativeDir, "libffmpeg.bin.so"))
+                .firstOrNull { it.isFile && it.length() > 0L }
+                ?: throw AmazonDownloadFinalizer.Failure("runtime", "FFmpeg is missing from this installation.")
+            if (!executable.canExecute()) runCatching { executable.setExecutable(true, false) }
+            return (nativeDir to executable).also { preparedExecutable = it }
         }
-        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-        val executable = listOf(File(nativeDir, "libffmpeg.so"), File(nativeDir, "libffmpeg.bin.so"))
-            .firstOrNull { it.isFile && it.length() > 0L }
-            ?: throw AmazonDownloadFinalizer.Failure("runtime", "FFmpeg is missing from this installation.")
-        if (!executable.canExecute()) runCatching { executable.setExecutable(true, false) }
         AmazonDownloadFinalizer.finish("amazon", response, source, jobDir, acceptedCodecs) { arguments ->
+            val (nativeDir, executable) = ensureFfmpeg()
             var result = AmazonDownloadFinalizer.Execution(false, "")
             for (profile in FfmpegEnvironmentProfile.entries) {
                 val log = File(jobDir, "harmony-amazon-${UUID.randomUUID()}.log")
