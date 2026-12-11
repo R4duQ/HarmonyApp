@@ -4,6 +4,17 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 205 — Volume in sync between phone and PC
+
+Everything from build 204, plus:
+
+- **Volume stays in sync both ways with Harmony for Windows.** Turn the phone up or down and
+  the PC shows it; move the volume on the PC while it shows the phone's song and the phone
+  follows.
+- **A short live text** tells you what changed and where ("Volum PC: 40%"), on the phone's
+  Now Playing screen and on the PC.
+- **Play on** shows the PC's volume next to "Playing here".
+
 ## Build 204 — Online mix you can steer
 
 Everything from build 203, plus:
