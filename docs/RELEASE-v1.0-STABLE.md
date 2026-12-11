@@ -4,6 +4,26 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 200 — A faster library, steadier audio, a queue that scrolls with you
+
+Everything from build 199, plus:
+
+- **A faster library.** Albums, artists, folders, playlists and favourites are looked up
+  through new indexes, so large libraries open and sort without scanning every song. Your
+  library, playlists and Smart Shuffle memory are kept as they are.
+- **Search finds songs by the tags you edited,** not by their old names.
+- **Drag a song to the top or bottom of the queue and the list scrolls with it,** faster
+  the closer you hold it to the edge, so a song far down a long queue can go first in one
+  move. The queue no longer redraws twice a second while a song plays.
+- **Library updates are lighter.** Updating the library runs on its own background thread,
+  waits for copied files to settle, and still picks up files added while an update runs.
+- **Steadier audio.** The equalizer's clarity and the analyzer cope with high sample rates
+  and with damaged audio frames; Smart Shuffle's variety check is more predictable.
+- **Dolby Atmos from Amazon uses far less memory,** being finished a piece at a time.
+- **Settings are safer.** The last queue is kept apart from your settings, and settings
+  that get damaged are reset instead of stopping the app.
+- **Many smaller fixes** in the player, downloads, Connect and Harmony for Windows.
+
 ## Build 199 — Dolby Atmos in your library, search as you type
 
 Everything from build 198, plus:
