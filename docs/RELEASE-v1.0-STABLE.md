@@ -4,6 +4,17 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 207 — Harmony on tablets
+
+Everything from build 206, plus:
+
+- **A floating glass side rail on tablets**, in the same Liquid Glass as the phone's tab bar.
+  Slide along it to move between tabs; Sound and Settings sit in their own capsule below.
+- **Wider pages on tablets**: Home, Library, Add, Discover, albums, artists, playlists and
+  Downloads use more of the screen.
+- **Two columns on large tablets** for Library, artists, Home and playlists.
+- Phones are unchanged.
+
 ## Build 206 — Swipe across the tab bar
 
 Everything from build 205, plus:
