@@ -4,12 +4,19 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -17,12 +24,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.tappableElement
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -32,7 +45,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -56,6 +71,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -360,8 +376,9 @@ private fun mix(a: Float, b: Float, f: Float): Float = a + (b - a) * f
 private fun pose(from: GlassPose, to: Int, t: Float, hop: Hop, layout: GlassLayout): GlassPose {
     val stretch = if (t < hop.peak) mix(from.stretch, 1.03f, seg(t, 0f, hop.peak, EaseOut))
     else mix(1.03f, 1f, seg(t, hop.peak, hop.duration, EaseInOut))
+    val targetCarrier = if (to < 0) from.carrier else to.toFloat()
     return GlassPose(
-        carrier = mix(from.carrier, to.toFloat(), seg(t, 0f, hop.duration, EaseInOut)),
+        carrier = mix(from.carrier, targetCarrier, seg(t, 0f, hop.duration, EaseInOut)),
         stretch = stretch,
         lift = FloatArray(layout.count) { i ->
             val startLift = from.lift.getOrElse(i) { 0f }
@@ -374,7 +391,8 @@ private fun pose(from: GlassPose, to: Int, t: Float, hop: Hop, layout: GlassLayo
 private fun poseInto(from: GlassPose, to: Int, t: Float, hop: Hop, out: MutableGlassPose) {
     out.stretch = if (t < hop.peak) mix(from.stretch, 1.03f, seg(t, 0f, hop.peak, EaseOut))
     else mix(1.03f, 1f, seg(t, hop.peak, hop.duration, EaseInOut))
-    out.carrier = mix(from.carrier, to.toFloat(), seg(t, 0f, hop.duration, EaseInOut))
+    val targetCarrier = if (to < 0) from.carrier else to.toFloat()
+    out.carrier = mix(from.carrier, targetCarrier, seg(t, 0f, hop.duration, EaseInOut))
     val lift = out.lift
     val arriveF = seg(t, hop.arrive, hop.duration, EaseInOut)
     val leaveF = seg(t, 0f, hop.leave, EaseInOut)
@@ -880,6 +898,606 @@ private fun DrawScope.drawGlass(
                 val text = labels[i]
                 scale(1f / u, 1f / u, pivot = Offset.Zero) {
                     drawText(text, topLeft = Offset((centre * u) - text.size.width / 2f, Glass.LABEL_TOP * u), alpha = s)
+                }
+            }
+        }
+    }
+}
+
+/** Width of the detached iPad-style floating Liquid Glass navigation rail. */
+val DetachedRailWidth: Dp = 80.dp
+
+/** Horizontal margin keeping the floating rail detached from the screen edge. */
+val DetachedRailMargin: Dp = 16.dp
+
+/** Total horizontal clearance reserved by pages when the detached rail is visible. */
+val DetachedRailClearance: Dp = DetachedRailMargin + DetachedRailWidth + 12.dp
+
+/** Utility destinations pinned in their own floating glass capsule beneath the rail. */
+enum class GlassRailUtility { Sound, Settings }
+
+data class GlassRailUtilityAction(
+    val utility: GlassRailUtility,
+    val label: String,
+    val icon: ImageVector,
+    val onClick: () -> Unit,
+)
+
+@Stable
+private class GlassRailLayout(
+    val width: Float,
+    val verticalPad: Float,
+    val slotHeight: Float,
+    val count: Int,
+) {
+    fun centreY(slot: Float): Float = verticalPad + slotHeight * (slot + 0.5f)
+    fun slotAtY(yDp: Float): Float {
+        if (count <= 1 || slotHeight <= 0f) return 0f
+        return ((yDp - verticalPad - slotHeight * 0.5f) / slotHeight).coerceIn(0f, (count - 1).toFloat())
+    }
+    fun rest(selected: Int): GlassPose =
+        GlassPose(
+            carrier = if (selected in 0 until count) selected.toFloat() else 0f,
+            stretch = 1f,
+            lift = FloatArray(count) { if (it == selected) 1f else 0f },
+        )
+}
+
+/**
+ * Detached floating iPadOS-style Liquid Glass navigation rail on the left edge
+ * of tablets: identical glass material, mint rim, reflections, floating pill
+ * and vector landing motion as [LiquidGlassNavBar], with vertical glide/swipe
+ * between tabs and a detached floating utility capsule (Sound & Settings).
+ */
+@Composable
+fun LiquidGlassNavRail(
+    tabs: List<GlassTab>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    utilities: List<GlassRailUtilityAction> = emptyList(),
+    activeUtility: GlassRailUtility? = null,
+    modifier: Modifier = Modifier,
+) {
+    if (tabs.isEmpty()) return
+    val selected = if (selectedIndex in tabs.indices) selectedIndex else -1
+    val config = LocalConfiguration.current
+    val compactHeight = config.screenHeightDp < 540
+    val slotHeightDp = if (compactHeight) 62.dp else 72.dp
+    val verticalPadDp = if (compactHeight) 10.dp else 14.dp
+    val railHeightDp = slotHeightDp * tabs.size + verticalPadDp * 2
+    val pillW = 64f
+    val pillH = if (compactHeight) 52f else 58f
+    val capsuleCorner = 30f
+
+    val measurer = rememberTextMeasurer()
+    val labelStyle = remember {
+        TextStyle(fontFamily = InterMedium, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 1.3.em, color = Glass.Mint)
+    }
+    val density = LocalDensity.current
+    val labels = remember(tabs, density) { tabs.map { measurer.measure(it.label, labelStyle) } }
+    val glyphs = remember(tabs) {
+        tabs.map { tab -> tab.glyph.strokes.map { PathParser().parsePathString(it.path).toPath() } }
+    }
+    val strokeStyles = remember(tabs) {
+        tabs.map { tab -> tab.glyph.strokes.map { Stroke(it.width, cap = it.cap, join = it.join) } }
+    }
+    val still = com.harmony.core.ui.theme.reducedMotion
+    val currentSelected by rememberUpdatedState(selected)
+    val currentOnSelect by rememberUpdatedState(onSelect)
+    val haptics = LocalHapticFeedback.current
+    val pillAlpha by animateFloatAsState(
+        targetValue = if (selected >= 0) 1f else 0f,
+        animationSpec = tween(durationMillis = if (still) 0 else 180),
+        label = "rail-pill-alpha",
+    )
+
+    val railLayout = remember(tabs.size, verticalPadDp, slotHeightDp) {
+        GlassRailLayout(
+            width = DetachedRailWidth.value,
+            verticalPad = verticalPadDp.value,
+            slotHeight = slotHeightDp.value,
+            count = tabs.size,
+        )
+    }
+
+    Column(
+        modifier = modifier.padding(start = DetachedRailMargin, top = 12.dp, bottom = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(if (compactHeight) 8.dp else 12.dp),
+    ) {
+        Box(
+            Modifier
+                .width(DetachedRailWidth)
+                .height(railHeightDp),
+        ) {
+            val clock = remember { Animatable(0f) }
+            var from by remember(railLayout) { mutableStateOf(railLayout.rest(selected)) }
+            var target by remember(railLayout) { mutableStateOf(selected) }
+            var hop by remember(railLayout) { mutableStateOf(hopBetween(0, 1)) }
+            var dragPose by remember(railLayout) { mutableStateOf<GlassPose?>(null) }
+            var dragHandoff by remember(railLayout) { mutableStateOf(false) }
+            var settleTrigger by remember(railLayout) { mutableIntStateOf(0) }
+
+            LaunchedEffect(selected, railLayout, settleTrigger) {
+                if (dragHandoff) {
+                    dragHandoff = false
+                    val changedTab = selected != target && selected >= 0
+                    val dist = if (selected >= 0) abs(from.carrier - selected.toFloat()) else 0.5f
+                    hop = Hop(
+                        duration = (200f + 160f * dist).coerceIn(200f, 450f),
+                        peak = 70f,
+                        leave = 90f,
+                        arrive = 110f,
+                    )
+                    target = selected
+                    clock.snapTo(0f)
+                    val end = if (changedTab) hop.duration + SETTLE_MS else hop.duration
+                    if (still) clock.snapTo(end)
+                    else clock.animateTo(end, tween(end.toInt().coerceAtLeast(0), easing = LinearEasing))
+                    return@LaunchedEffect
+                }
+                if (selected != target) {
+                    from = poseRail(from, target, clock.value, hop, railLayout)
+                    val fromIdx = Math.round(from.carrier).coerceIn(0, railLayout.count - 1)
+                    hop = if (selected >= 0) hopBetween(fromIdx, selected) else hopBetween(0, 1)
+                    target = selected
+                    clock.snapTo(FRAME_MS)
+                } else if (clock.value == 0f) {
+                    clock.snapTo(hop.duration + SETTLE_MS)
+                    return@LaunchedEffect
+                }
+                val end = if (selected >= 0) hop.duration + SETTLE_MS else hop.duration
+                if (still) clock.snapTo(end)
+                else clock.animateTo(end, tween((end - clock.value).toInt().coerceAtLeast(0), easing = LinearEasing))
+            }
+
+            Spacer(
+                Modifier
+                    .matchParentSize()
+                    .drawWithCache {
+                        if (size.width <= 0f || size.height <= 0f) {
+                            return@drawWithCache onDrawBehind {}
+                        }
+                        val cache = GlassRailDrawCache(
+                            w = size.width / this.density,
+                            h = size.height / this.density,
+                            u = this.density,
+                            corner = capsuleCorner,
+                            pillW = pillW,
+                            pillH = pillH,
+                            tabCount = railLayout.count,
+                        )
+                        onDrawBehind {
+                            val activeDrag = dragPose
+                            if (activeDrag != null) {
+                                cache.pose.carrier = activeDrag.carrier
+                                cache.pose.stretch = activeDrag.stretch
+                                for (i in cache.pose.lift.indices) {
+                                    cache.pose.lift[i] = activeDrag.lift.getOrElse(i) { 0f }
+                                }
+                                drawGlassRail(
+                                    cache = cache,
+                                    layout = railLayout,
+                                    tabs = tabs,
+                                    glyphs = glyphs,
+                                    strokeStyles = strokeStyles,
+                                    labels = labels,
+                                    landed = -1,
+                                    settling = 0f,
+                                    pillAlpha = 1f,
+                                )
+                                return@onDrawBehind
+                            }
+                            val t = clock.value
+                            val currentHop = hop
+                            val currentTarget = target
+                            poseRailInto(from, currentTarget, t, currentHop, cache.pose)
+                            val settling = if (still || currentTarget < 0) 0f else t - currentHop.duration
+                            drawGlassRail(
+                                cache = cache,
+                                layout = railLayout,
+                                tabs = tabs,
+                                glyphs = glyphs,
+                                strokeStyles = strokeStyles,
+                                labels = labels,
+                                landed = currentTarget,
+                                settling = settling,
+                                pillAlpha = pillAlpha,
+                            )
+                        }
+                    },
+            )
+
+            val densityPx = density.density.coerceAtLeast(1f)
+            val flickThresholdPx = 22f * densityPx
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(vertical = verticalPadDp)
+                    .pointerInput(railLayout, densityPx) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val startY = down.position.y
+                            var smoothedStretch = 1f
+                            val dragStart = awaitVerticalTouchSlopOrCancellation(down.id) { change, _ ->
+                                change.consume()
+                            } ?: return@awaitEachGesture
+                            var lastY = dragStart.position.y
+                            // Position coordinates on this Column already omit top verticalPadDp, so add it back for layout.slotAtY.
+                            val padPx = verticalPadDp.value * densityPx
+                            val startSlot = railLayout.slotAtY((lastY + padPx) / densityPx)
+                            val startSelected = if (currentSelected >= 0) currentSelected else startSlot.roundToInt().coerceIn(0, railLayout.count - 1)
+                            var lastHapticIdx = startSlot.roundToInt().coerceIn(0, railLayout.count - 1)
+                            dragPose = dragGlassPose(startSlot, 1.02f, railLayout.count)
+                            if (lastHapticIdx != currentSelected) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            val completed = verticalDrag(down.id) { change ->
+                                val y = change.position.y
+                                val dyDp = abs(y - lastY) / densityPx
+                                lastY = y
+                                val targetStretch = 1f + (dyDp / 24f).coerceAtMost(0.05f)
+                                smoothedStretch = smoothedStretch * 0.6f + targetStretch * 0.4f
+                                val s = railLayout.slotAtY((y + padPx) / densityPx)
+                                dragPose = dragGlassPose(s, smoothedStretch, railLayout.count)
+                                val hoveredIdx = s.roundToInt().coerceIn(0, railLayout.count - 1)
+                                if (hoveredIdx != lastHapticIdx) {
+                                    lastHapticIdx = hoveredIdx
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                change.consume()
+                            }
+                            val finalPose = dragPose
+                            if (finalPose != null) {
+                                from = finalPose
+                                dragHandoff = true
+                                dragPose = null
+                                if (completed) {
+                                    val targetTab = resolveSwipeTargetTab(
+                                        startSelected = startSelected,
+                                        startX = startY,
+                                        endX = lastY,
+                                        endSlot = finalPose.carrier,
+                                        tabCount = railLayout.count,
+                                        isRtl = false,
+                                        flickThresholdPx = flickThresholdPx,
+                                    )
+                                    if (targetTab != currentSelected) {
+                                        currentOnSelect(targetTab)
+                                    } else {
+                                        settleTrigger++
+                                    }
+                                } else {
+                                    settleTrigger++
+                                }
+                            }
+                        }
+                    }
+                    .selectableGroup(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                tabs.forEachIndexed { i, tab ->
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(slotHeightDp)
+                            .selectable(
+                                selected = i == selected,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.Tab,
+                                onClick = { if (dragPose == null) onSelect(i) },
+                            )
+                            .semantics { contentDescription = tab.label },
+                    )
+                }
+            }
+        }
+
+        if (utilities.isNotEmpty()) {
+            GlassUtilityCapsule(
+                utilities = utilities,
+                activeUtility = activeUtility,
+                compactHeight = compactHeight,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GlassUtilityCapsule(
+    utilities: List<GlassRailUtilityAction>,
+    activeUtility: GlassRailUtility?,
+    compactHeight: Boolean,
+) {
+    val itemHeight = if (compactHeight) 44.dp else 50.dp
+    val padV = if (compactHeight) 8.dp else 10.dp
+    val totalHeight = itemHeight * utilities.size + padV * 2
+    val capsuleCorner = 28f
+
+    Box(
+        Modifier
+            .width(DetachedRailWidth)
+            .height(totalHeight),
+    ) {
+        Spacer(
+            Modifier
+                .matchParentSize()
+                .drawWithCache {
+                    if (size.width <= 0f || size.height <= 0f) return@drawWithCache onDrawBehind {}
+                    val cache = GlassRailDrawCache(
+                        w = size.width / this.density,
+                        h = size.height / this.density,
+                        u = this.density,
+                        corner = capsuleCorner,
+                        pillW = 54f,
+                        pillH = 40f,
+                        tabCount = 0,
+                    )
+                    onDrawBehind {
+                        scale(cache.u, cache.u, pivot = Offset.Zero) {
+                            drawCapsuleShell(cache)
+                        }
+                    }
+                },
+        )
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(vertical = padV),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            utilities.forEach { action ->
+                val active = action.utility == activeUtility
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(itemHeight)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Button,
+                            onClick = action.onClick,
+                        )
+                        .semantics { contentDescription = action.label },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (active) {
+                        Box(
+                            Modifier
+                                .size(width = 56.dp, height = 40.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Glass.Mint.copy(alpha = 0.16f))
+                                .border(1.dp, Glass.Mint.copy(alpha = 0.45f), RoundedCornerShape(18.dp)),
+                        )
+                    }
+                    Icon(
+                        action.icon,
+                        contentDescription = null,
+                        tint = if (active) Glass.Mint else Glass.Rest,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun poseRail(from: GlassPose, to: Int, t: Float, hop: Hop, layout: GlassRailLayout): GlassPose {
+    val stretch = if (t < hop.peak) mix(from.stretch, 1.03f, seg(t, 0f, hop.peak, EaseOut))
+    else mix(1.03f, 1f, seg(t, hop.peak, hop.duration, EaseInOut))
+    val targetCarrier = if (to < 0) from.carrier else to.toFloat()
+    return GlassPose(
+        carrier = mix(from.carrier, targetCarrier, seg(t, 0f, hop.duration, EaseInOut)),
+        stretch = stretch,
+        lift = FloatArray(layout.count) { i ->
+            val startLift = from.lift.getOrElse(i) { 0f }
+            if (i == to) mix(startLift, 1f, seg(t, hop.arrive, hop.duration, EaseInOut))
+            else mix(startLift, 0f, seg(t, 0f, hop.leave, EaseInOut))
+        },
+    )
+}
+
+private fun poseRailInto(from: GlassPose, to: Int, t: Float, hop: Hop, out: MutableGlassPose) {
+    out.stretch = if (t < hop.peak) mix(from.stretch, 1.03f, seg(t, 0f, hop.peak, EaseOut))
+    else mix(1.03f, 1f, seg(t, hop.peak, hop.duration, EaseInOut))
+    val targetCarrier = if (to < 0) from.carrier else to.toFloat()
+    out.carrier = mix(from.carrier, targetCarrier, seg(t, 0f, hop.duration, EaseInOut))
+    val lift = out.lift
+    val arriveF = seg(t, hop.arrive, hop.duration, EaseInOut)
+    val leaveF = seg(t, 0f, hop.leave, EaseInOut)
+    for (i in lift.indices) {
+        val startLift = from.lift.getOrElse(i) { 0f }
+        lift[i] = if (i == to) mix(startLift, 1f, arriveF) else mix(startLift, 0f, leaveF)
+    }
+}
+
+private class GlassRailDrawCache(
+    val w: Float,
+    val h: Float,
+    val u: Float,
+    val corner: Float,
+    val pillW: Float,
+    val pillH: Float,
+    tabCount: Int,
+) {
+    val pose = MutableGlassPose(0f, 1f, FloatArray(tabCount))
+    val capsuleSize = Size(w, h)
+    val outerShadowPaint = blurPaint(Color(8, 12, 9).copy(alpha = 0.45f), 22f, u)
+    val backdropBrush = Brush.verticalGradient(*Glass.Backdrop, startY = 0f, endY = h)
+    val shadeBrush = Brush.verticalGradient(*Glass.Shade, startY = 0f, endY = h)
+    val mintBlurPaint = blurPaint(Color(0xFFB6E9CF).copy(alpha = 0.19f), 27f, u)
+    val jadeBlurPaint = blurPaint(Color(0xFF76AC90).copy(alpha = 0.21f), 30f, u)
+
+    val surfacePath = Path().apply {
+        addRoundRect(RoundRect(0f, 0f, w, h, CornerRadius(corner)))
+    }
+    val surfaceAndroidPath = surfacePath.asAndroidPath()
+    val surfaceBrush = Brush.verticalGradient(*Glass.Surface, startY = 0f, endY = h)
+    val surfaceInnerRing = buildInnerShadowRing(surfaceAndroidPath, Rect(0f, 0f, w, h))
+    val surfaceShadowDarkPaint = blurPaint(Color(12, 14, 12).copy(alpha = 0.3f), 9f, u)
+    val surfaceShadowLightPaint = blurPaint(Color(182, 233, 207).copy(alpha = 0.16f), 2f, u)
+
+    val rimPath = Path().apply {
+        addRoundRect(
+            RoundRect(
+                0.45f,
+                0.45f,
+                (w - 0.45f).coerceAtLeast(0.45f),
+                (h - 0.45f).coerceAtLeast(0.45f),
+                CornerRadius((corner - 0.45f).coerceAtLeast(0f)),
+            ),
+        )
+    }
+    val rimBrush = Brush.verticalGradient(*Glass.SurfaceRim, startY = 0f, endY = h)
+    val rimStroke = Stroke(0.9f)
+
+    val pillLeft = -pillW / 2f
+    val pillRight = pillW / 2f
+    val pillTop = -pillH / 2f
+    val pillBottom = pillH / 2f
+    val pillPath = Path().apply {
+        addRoundRect(RoundRect(pillLeft, pillTop, pillRight, pillBottom, CornerRadius(22f)))
+    }
+    val pillAndroidPath = pillPath.asAndroidPath()
+    val pillInnerRing = buildInnerShadowRing(pillAndroidPath, Rect(pillLeft, pillTop, pillRight, pillBottom))
+    val lightBodyBrush: Brush = run {
+        val a = Math.toRadians(123.67685507897633)
+        val dx = sin(a).toFloat()
+        val dy = (-cos(a)).toFloat()
+        val half = (abs(pillW * dx) + abs(pillH * dy)) / 2f
+        Brush.linearGradient(*Glass.LightBody, start = Offset(-dx, -dy) * half, end = Offset(dx, dy) * half)
+    }
+    val lightGlazeBrush = Brush.verticalGradient(*Glass.LightGlaze, startY = pillTop, endY = pillBottom)
+    val pillDimColor = Color.Black.copy(alpha = 0.32f)
+    val pillDropShadowPaint = blurPaint(Color(12, 14, 12).copy(alpha = 0.54f), 10f, u)
+    val pillFillBrush = Brush.verticalGradient(*Glass.PillFill, startY = pillTop, endY = pillBottom)
+    val pillInnerDarkPaint = blurPaint(Color(12, 14, 12).copy(alpha = 0.32f), 5f, u)
+    val pillInnerLightPaint = blurPaint(Color(182, 233, 207).copy(alpha = 0.24f), 2f, u)
+    val pillRimBrush = Brush.verticalGradient(*Glass.PillRim, startY = pillTop, endY = pillBottom)
+    val pillRimTopLeft = Offset(pillLeft + 0.5f, pillTop + 0.5f)
+    val pillRimSize = Size(pillW - 1f, pillH - 1f)
+    val pillRimCorner = CornerRadius(21.5f)
+    val pillRimStroke = Stroke(1f)
+}
+
+private fun DrawScope.drawCapsuleShell(cache: GlassRailDrawCache) {
+    val w = cache.w
+    val h = cache.h
+    drawIntoCanvas { canvas ->
+        val nc = canvas.nativeCanvas
+        nc.save()
+        nc.clipOutPath(cache.surfaceAndroidPath)
+        nc.drawRoundRect(0f, 3f, w, h + 3f, cache.corner, cache.corner, cache.outerShadowPaint)
+        nc.restore()
+    }
+    clipPath(cache.surfacePath) {
+        drawRect(cache.backdropBrush, size = cache.capsuleSize)
+        drawRect(cache.shadeBrush, size = cache.capsuleSize)
+        drawIntoCanvas { canvas ->
+            val nc = canvas.nativeCanvas
+            nc.drawOval(-30f, -24f, w + 30f, h * 0.45f, cache.mintBlurPaint)
+            nc.drawOval(-24f, h * 0.55f, w + 36f, h + 28f, cache.jadeBlurPaint)
+        }
+    }
+    drawPath(cache.surfacePath, cache.surfaceBrush)
+    drawCachedInnerShadow(cache.surfaceAndroidPath, cache.surfaceInnerRing, -2f, cache.surfaceShadowDarkPaint)
+    drawCachedInnerShadow(cache.surfaceAndroidPath, cache.surfaceInnerRing, 1f, cache.surfaceShadowLightPaint)
+    drawPath(cache.rimPath, cache.rimBrush, style = cache.rimStroke)
+}
+
+private fun DrawScope.drawGlassRail(
+    cache: GlassRailDrawCache,
+    layout: GlassRailLayout,
+    tabs: List<GlassTab>,
+    glyphs: List<List<Path>>,
+    strokeStyles: List<List<Stroke>>,
+    labels: List<TextLayoutResult>,
+    landed: Int,
+    settling: Float,
+    pillAlpha: Float,
+) {
+    val u = cache.u
+    val pose = cache.pose
+    scale(u, u, pivot = Offset.Zero) {
+        drawCapsuleShell(cache)
+
+        val cx = cache.w / 2f
+        val cy = layout.centreY(pose.carrier)
+        if (pillAlpha > 0.01f) {
+            withTransform({
+                translate(left = cx, top = cy)
+                scale(1f, pose.stretch, pivot = Offset.Zero)
+            }) {
+                drawPath(cache.pillPath, cache.lightBodyBrush, alpha = pillAlpha)
+                drawPath(cache.pillPath, cache.lightGlazeBrush, alpha = pillAlpha)
+                drawPath(cache.pillPath, cache.pillDimColor.copy(alpha = 0.32f * pillAlpha))
+                if (pillAlpha > 0.5f) {
+                    drawIntoCanvas { canvas ->
+                        val nc = canvas.nativeCanvas
+                        nc.save()
+                        nc.clipOutPath(cache.pillAndroidPath)
+                        nc.drawRoundRect(
+                            cache.pillLeft,
+                            cache.pillTop + 4f,
+                            cache.pillRight,
+                            cache.pillBottom + 4f,
+                            22f,
+                            22f,
+                            cache.pillDropShadowPaint,
+                        )
+                        nc.restore()
+                    }
+                }
+                drawPath(cache.pillPath, cache.pillFillBrush, alpha = pillAlpha)
+                if (pillAlpha > 0.65f) {
+                    drawCachedInnerShadow(cache.pillAndroidPath, cache.pillInnerRing, -1f, cache.pillInnerDarkPaint)
+                    drawCachedInnerShadow(cache.pillAndroidPath, cache.pillInnerRing, 1f, cache.pillInnerLightPaint)
+                }
+                drawRoundRect(
+                    cache.pillRimBrush,
+                    topLeft = cache.pillRimTopLeft,
+                    size = cache.pillRimSize,
+                    cornerRadius = cache.pillRimCorner,
+                    style = cache.pillRimStroke,
+                    alpha = pillAlpha,
+                )
+            }
+        }
+
+        glyphs.indices.forEach { i ->
+            val s = pose.lift[i]
+            val slotY = layout.centreY(i.toFloat())
+            val color = lerp(Glass.Rest, Glass.Mint, s)
+            val iconTop = slotY - Glass.ICON / 2f - 6f * s
+            translate(cx - Glass.ICON / 2f, iconTop) {
+                val strokes = tabs[i].glyph.strokes
+                val settles = if (i == landed && settling > 0f) Settles[tabs[i].glyph] else null
+                strokes.forEachIndexed { k, stroke ->
+                    val m = settles?.getOrNull(k)
+                    val style = strokeStyles[i][k]
+                    if (m != null) {
+                        val pivot = stroke.box.center
+                        withTransform({
+                            translate(m.shiftX?.at(settling) ?: 0f, m.shiftY?.at(settling) ?: 0f)
+                            rotate(Math.toDegrees((m.rotate?.at(settling) ?: 0f).toDouble()).toFloat(), pivot)
+                            scale(m.scaleX?.at(settling) ?: 1f, m.scaleY?.at(settling) ?: 1f, pivot)
+                        }) {
+                            drawPath(glyphs[i][k], color, style = style)
+                        }
+                    } else {
+                        drawPath(glyphs[i][k], color, style = style)
+                    }
+                }
+            }
+            if (s > 0.003f) {
+                val text = labels[i]
+                scale(1f / u, 1f / u, pivot = Offset.Zero) {
+                    drawText(
+                        text,
+                        topLeft = Offset((cx * u) - text.size.width / 2f, (slotY + 6f) * u),
+                        alpha = s,
+                    )
                 }
             }
         }

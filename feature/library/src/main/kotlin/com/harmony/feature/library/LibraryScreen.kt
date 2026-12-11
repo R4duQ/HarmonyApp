@@ -1,6 +1,5 @@
 package com.harmony.feature.library
 
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.harmony.core.ui.component.crateLetter
@@ -28,8 +27,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
@@ -90,6 +91,8 @@ import com.harmony.core.ui.component.libraryPalette
 import com.harmony.core.ui.theme.CyberGlassColors
 import com.harmony.core.ui.theme.isCyberGlass
 import com.harmony.core.ui.component.LocalFloatingChromeHeight
+import com.harmony.core.ui.component.isExpandedWindow
+import com.harmony.core.ui.component.isWideWindow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.graphics.Brush
@@ -527,24 +530,50 @@ private fun DolbyAtmosTab(
             badgesByKey[com.harmony.domain.library.dolby.DolbyKeys.song(song.uri)]
         },
     ) {
-        LazyColumn(
-            Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 6.dp, bottom = LocalFloatingChromeHeight.current),
-        ) {
-            itemsIndexed(
-                items = dolbySongs,
-                key = { _, item -> item.song.id },
-            ) { index, item ->
-                GlassSongCard(
-                    song = item.song,
-                    palette = palette,
-                    onClick = { viewModel.onSongClick(songsList, index) },
-                    onPlayNext = { viewModel.addToQueue(item.song) },
-                    onAddToPlaylist = { addToPlaylistSongId = item.song.id },
-                    onRemove = { viewModel.deleteSong(item.song) },
-                    removeLabel = deleteLabel,
-                    onSwipeToQueue = { viewModel.addToQueue(item.song) },
-                )
+        if (isExpandedWindow()) {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = LocalFloatingChromeHeight.current),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(
+                    count = dolbySongs.size,
+                    key = { index -> dolbySongs[index].song.id },
+                ) { index ->
+                    val item = dolbySongs[index]
+                    GlassSongCard(
+                        song = item.song,
+                        palette = palette,
+                        onClick = { viewModel.onSongClick(songsList, index) },
+                        onPlayNext = { viewModel.addToQueue(item.song) },
+                        onAddToPlaylist = { addToPlaylistSongId = item.song.id },
+                        onRemove = { viewModel.deleteSong(item.song) },
+                        removeLabel = deleteLabel,
+                        onSwipeToQueue = { viewModel.addToQueue(item.song) },
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = 6.dp, bottom = LocalFloatingChromeHeight.current),
+            ) {
+                itemsIndexed(
+                    items = dolbySongs,
+                    key = { _, item -> item.song.id },
+                ) { index, item ->
+                    GlassSongCard(
+                        song = item.song,
+                        palette = palette,
+                        onClick = { viewModel.onSongClick(songsList, index) },
+                        onPlayNext = { viewModel.addToQueue(item.song) },
+                        onAddToPlaylist = { addToPlaylistSongId = item.song.id },
+                        onRemove = { viewModel.deleteSong(item.song) },
+                        removeLabel = deleteLabel,
+                        onSwipeToQueue = { viewModel.addToQueue(item.song) },
+                    )
+                }
             }
         }
     }
@@ -620,73 +649,105 @@ private fun SongsTabContent(
     // The list is sorted by title, so it is filed like a record crate: a
     // divider tab where each letter starts, and the letter you are in pinned
     // over the top while you scroll.
-    val listState = rememberLazyListState()
-    val pinnedLetter by remember(songs) {
-        derivedStateOf {
-            if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) null
-            else when (val first = songs.peek(listState.firstVisibleItemIndex)) {
-                is SongListItem.Header -> first.letter
-                is SongListItem.Entry -> crateLetter(first.song.title)
-                null -> null
-            }
+    val keyForIndex: (Int) -> Any = { index ->
+        when (val item = songs.peek(index)) {
+            is SongListItem.Header -> "header-${item.letter}-${item.firstSongId}"
+            is SongListItem.Entry -> "song-${item.song.id}"
+            null -> "placeholder-$index"
         }
     }
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            Modifier.fillMaxSize(),
-            state = listState,
-            contentPadding = PaddingValues(top = 6.dp, bottom = LocalFloatingChromeHeight.current),
-        ) {
-            items(
-                count = songs.itemCount,
-                key = { index ->
-                    when (val item = songs.peek(index)) {
-                        is SongListItem.Header -> "header-${item.letter}-${item.firstSongId}"
-                        is SongListItem.Entry -> "song-${item.song.id}"
-                        null -> "placeholder-$index"
-                    }
-                },
-                contentType = { index ->
-                    when (songs.peek(index)) {
-                        is SongListItem.Header -> "header"
-                        is SongListItem.Entry -> "song"
-                        null -> "placeholder"
-                    }
-                },
-            ) { index ->
-                when (val item = songs[index]) {
-                    is SongListItem.Header -> {
-                        CrateDivider(
-                            item.letter,
-                            Modifier
-                                .padding(top = if (index == 0) 0.dp else 12.dp, bottom = 4.dp)
-                                .animateItem(),
-                        )
-                    }
-                    is SongListItem.Entry -> {
-                        val song = item.song
-                        Box(Modifier.animateItem()) {
-                            GlassSongCard(
-                                song = song,
-                                palette = palette,
-                                onClick = {
-                                    val window = buildPagedWindow(songs, index, song)
-                                    if (window != null) viewModel.onPagedSongClick(song, window)
-                                    else viewModel.onPagedSongClick(song)
-                                },
-                                onPlayNext = { viewModel.addToQueue(song) },
-                                onAddToPlaylist = { addToPlaylistSongId = song.id },
-                                onRemove = { viewModel.deleteSong(song) },
-                                removeLabel = deleteLabel,
-                                onSwipeToQueue = { viewModel.addToQueue(song) },
-                            )
-                        }
-                    }
-                    null -> Unit
+    val contentTypeForIndex: (Int) -> String = { index ->
+        when (songs.peek(index)) {
+            is SongListItem.Header -> "header"
+            is SongListItem.Entry -> "song"
+            null -> "placeholder"
+        }
+    }
+    fun pinnedLetterFor(firstIndex: Int, firstOffset: Int): String? =
+        if (firstIndex == 0 && firstOffset == 0) null
+        else when (val first = songs.peek(firstIndex)) {
+            is SongListItem.Header -> first.letter
+            is SongListItem.Entry -> crateLetter(first.song.title)
+            null -> null
+        }
+    val renderItem: @Composable (Int, Modifier) -> Unit = { index, itemModifier ->
+        when (val item = songs[index]) {
+            is SongListItem.Header -> {
+                CrateDivider(
+                    item.letter,
+                    itemModifier.padding(top = if (index == 0) 0.dp else 12.dp, bottom = 4.dp),
+                )
+            }
+            is SongListItem.Entry -> {
+                val song = item.song
+                Box(itemModifier) {
+                    GlassSongCard(
+                        song = song,
+                        palette = palette,
+                        onClick = {
+                            val window = buildPagedWindow(songs, index, song)
+                            if (window != null) viewModel.onPagedSongClick(song, window)
+                            else viewModel.onPagedSongClick(song)
+                        },
+                        onPlayNext = { viewModel.addToQueue(song) },
+                        onAddToPlaylist = { addToPlaylistSongId = song.id },
+                        onRemove = { viewModel.deleteSong(song) },
+                        removeLabel = deleteLabel,
+                        onSwipeToQueue = { viewModel.addToQueue(song) },
+                    )
                 }
             }
+            null -> Unit
         }
-        pinnedLetter?.let { CrateDivider(it, Modifier.align(Alignment.TopStart)) }
+    }
+    val expanded = isExpandedWindow()
+    if (expanded) {
+        val gridState = rememberLazyGridState()
+        val pinnedLetter by remember(songs) {
+            derivedStateOf { pinnedLetterFor(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset) }
+        }
+        Box(Modifier.fillMaxSize()) {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier.fillMaxSize(),
+                state = gridState,
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = LocalFloatingChromeHeight.current),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(
+                    count = songs.itemCount,
+                    key = keyForIndex,
+                    span = { index ->
+                        if (songs.peek(index) is SongListItem.Header) GridItemSpan(maxLineSpan) else GridItemSpan(1)
+                    },
+                    contentType = contentTypeForIndex,
+                ) { index ->
+                    renderItem(index, Modifier.animateItem())
+                }
+            }
+            pinnedLetter?.let { CrateDivider(it, Modifier.align(Alignment.TopStart)) }
+        }
+    } else {
+        val listState = rememberLazyListState()
+        val pinnedLetter by remember(songs) {
+            derivedStateOf { pinnedLetterFor(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) }
+        }
+        Box(Modifier.fillMaxSize()) {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                state = listState,
+                contentPadding = PaddingValues(top = 6.dp, bottom = LocalFloatingChromeHeight.current),
+            ) {
+                items(
+                    count = songs.itemCount,
+                    key = keyForIndex,
+                    contentType = contentTypeForIndex,
+                ) { index ->
+                    renderItem(index, Modifier.animateItem())
+                }
+            }
+            pinnedLetter?.let { CrateDivider(it, Modifier.align(Alignment.TopStart)) }
+        }
     }
     addToPlaylistSongId?.let { id ->
         androidx.compose.material3.ModalBottomSheet(onDismissRequest = { addToPlaylistSongId = null }) {
@@ -753,11 +814,15 @@ private fun AlbumsTab(
         EmptyState("No albums yet", "Albums appear as your library is scanned.")
         return
     }
+    val wide = isWideWindow()
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 160.dp),
+        columns = GridCells.Adaptive(minSize = if (wide) 176.dp else 160.dp),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
-            start = 14.dp, end = 14.dp, top = 14.dp, bottom = LocalFloatingChromeHeight.current,
+            start = if (wide) 20.dp else 14.dp,
+            end = if (wide) 20.dp else 14.dp,
+            top = 14.dp,
+            bottom = LocalFloatingChromeHeight.current,
         ),
     ) {
         // Filed by name like the songs: a divider tab spanning the row where
@@ -821,6 +886,68 @@ private fun ArtistsTab(
 ) {
     if (artists.isEmpty()) {
         EmptyState("No artists yet", "Artists appear as your library is scanned.")
+        return
+    }
+    if (isWideWindow()) {
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 280.dp),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = LocalFloatingChromeHeight.current),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            artists.forEachIndexed { index, artist ->
+                val letter = crateLetter(artist.name)
+                if (index == 0 || crateLetter(artists[index - 1].name) != letter) {
+                    item(key = "letter-$letter-$index", span = { GridItemSpan(maxLineSpan) }, contentType = "divider") {
+                        CrateDivider(letter, Modifier.padding(top = if (index == 0) 0.dp else 10.dp, bottom = 2.dp), gutter = 4.dp)
+                    }
+                }
+                item(key = artist.name, contentType = "artist") {
+                    EditorialCard(
+                        palette = palette,
+                        onClick = { onArtistClick(artist.name) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateItem(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    artist.name,
+                                    style = androidx.compose.material3.MaterialTheme.typography.titleLarge,
+                                    color = palette.ink,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    artistCounts(artist.albumCount, artist.songCount),
+                                    fontSize = 12.sp,
+                                    color = palette.muted,
+                                    modifier = Modifier.padding(top = 3.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            EditorialCircleButton(
+                                onClick = { onArtistClick(artist.name) },
+                                contentDescription = "Open ${artist.name}",
+                                palette = palette,
+                                size = 40.dp,
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.ArrowForward,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         return
     }
     LazyColumn(

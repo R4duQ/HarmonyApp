@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -78,6 +80,7 @@ import com.harmony.core.ui.component.EditorialTabs
 import com.harmony.core.ui.component.EmptyState
 import com.harmony.core.ui.component.greenPalette
 import com.harmony.core.ui.component.LocalFloatingChromeHeight
+import com.harmony.core.ui.component.isWideWindow
 import com.harmony.domain.library.repository.PlaylistRepository
 import com.harmony.domain.playback.usecase.PlaySongsUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -322,26 +325,49 @@ fun PlaylistsScreen(
         // each list's state lived and died with the tab's content, so the
         // scroll position was not reliably there when coming back from a
         // playlist. Both are saveable and belong to this back stack entry.
+        val wide = isWideWindow()
         val smartListState = rememberLazyListState()
         val yoursListState = rememberLazyListState()
+        val smartTypes = SmartPlaylistType.entries
         AnimatedContent(
             targetState = selectedTab,
             transitionSpec = { fadeIn().togetherWith(fadeOut()) },
             label = "playlists-tabs",
         ) { tab ->
             when (tab) {
-                0 -> LazyColumn(
-                    Modifier.fillMaxSize(),
-                    state = smartListState,
-                    contentPadding = PaddingValues(top = 2.dp, bottom = LocalFloatingChromeHeight.current),
-                ) {
-                    items(SmartPlaylistType.entries, key = { it.name }) { type ->
-                        SmartPlaylistRow(
-                            type = type,
-                            palette = palette,
-                            onOpen = { onSmartPlaylistClick(type) },
-                            onPlay = { viewModel.playSmart(type) },
-                        )
+                0 -> if (wide) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 300.dp),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = LocalFloatingChromeHeight.current),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(smartTypes.size, key = { smartTypes[it].name }) { idx ->
+                            val type = smartTypes[idx]
+                            SmartPlaylistRow(
+                                type = type,
+                                palette = palette,
+                                onOpen = { onSmartPlaylistClick(type) },
+                                onPlay = { viewModel.playSmart(type) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        Modifier.fillMaxSize(),
+                        state = smartListState,
+                        contentPadding = PaddingValues(top = 2.dp, bottom = LocalFloatingChromeHeight.current),
+                    ) {
+                        items(smartTypes, key = { it.name }) { type ->
+                            SmartPlaylistRow(
+                                type = type,
+                                palette = palette,
+                                onOpen = { onSmartPlaylistClick(type) },
+                                onPlay = { viewModel.playSmart(type) },
+                            )
+                        }
                     }
                 }
                 else -> {
@@ -350,6 +376,27 @@ fun PlaylistsScreen(
                             "No playlists yet",
                             "Tap + to make one, import M3U, or transfer from Spotify.",
                         )
+                    } else if (wide) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 300.dp),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = LocalFloatingChromeHeight.current),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(cards.size, key = { cards[it].id }) { idx ->
+                                val card = cards[idx]
+                                PlaylistRow(
+                                    card = card,
+                                    palette = palette,
+                                    onOpen = { onPlaylistClick(card.id) },
+                                    onPlay = { viewModel.play(card.id) },
+                                    onRename = { renameTarget = card },
+                                    onDelete = { deleteTarget = card },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
                     } else {
                         LazyColumn(
                             Modifier.fillMaxSize(),
@@ -447,14 +494,15 @@ private fun PlaylistRow(
     onPlay: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    modifier: Modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 20.dp, vertical = 5.dp),
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     EditorialCard(
         palette = palette,
         onClick = onOpen,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 5.dp)
+        modifier = modifier
             .semantics { contentDescription = "${card.name}. ${card.summary}" },
     ) {
         Row(
@@ -532,13 +580,14 @@ private fun SmartPlaylistRow(
     palette: EditorialPalette,
     onOpen: () -> Unit,
     onPlay: () -> Unit,
+    modifier: Modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 20.dp, vertical = 5.dp),
 ) {
     EditorialCard(
         palette = palette,
         onClick = onOpen,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 5.dp),
+        modifier = modifier,
     ) {
         Row(
             modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),

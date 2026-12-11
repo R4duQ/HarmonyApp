@@ -205,4 +205,60 @@ class LiquidGlassNavBarBehaviorTest {
             ),
         )
     }
+
+    @Test
+    fun `vertical rail swipe selects hovered or flicked destination and clamps bounds`() {
+        // Glide down Listen (0) -> Add (2)
+        assertEquals(
+            2,
+            resolveSwipeTargetTab(
+                startSelected = 0,
+                startX = 50f,
+                endX = 195f,
+                endSlot = 1.9f,
+                tabCount = 3,
+                isRtl = false,
+                flickThresholdPx = 44f,
+            ),
+        )
+        // Quick downward flick Listen (0) -> Library (1)
+        assertEquals(
+            1,
+            resolveSwipeTargetTab(
+                startSelected = 0,
+                startX = 50f,
+                endX = 105f,
+                endSlot = 0.35f,
+                tabCount = 3,
+                isRtl = false,
+                flickThresholdPx = 44f,
+            ),
+        )
+        // Quick upward flick Add (2) -> Library (1)
+        assertEquals(
+            1,
+            resolveSwipeTargetTab(
+                startSelected = 2,
+                startX = 195f,
+                endX = 140f,
+                endSlot = 1.65f,
+                tabCount = 3,
+                isRtl = false,
+                flickThresholdPx = 44f,
+            ),
+        )
+        // Clamped at top (0)
+        assertEquals(
+            0,
+            resolveSwipeTargetTab(
+                startSelected = 0,
+                startX = 50f,
+                endX = 0f,
+                endSlot = 0f,
+                tabCount = 3,
+                isRtl = false,
+                flickThresholdPx = 44f,
+            ),
+        )
+    }
 }

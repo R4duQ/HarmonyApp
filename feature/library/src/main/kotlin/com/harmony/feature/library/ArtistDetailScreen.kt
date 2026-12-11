@@ -20,6 +20,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,6 +50,7 @@ import com.harmony.core.ui.component.EditorialCircleButton
 import com.harmony.core.ui.component.amberPalette
 import com.harmony.core.ui.component.formatLongDuration
 import com.harmony.core.ui.component.LocalFloatingChromeHeight
+import com.harmony.core.ui.component.isWideWindow
 import com.harmony.domain.library.repository.LibraryRepository
 import com.harmony.domain.playback.usecase.PlaySongsUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -130,6 +134,82 @@ fun ArtistDetailScreen(
             .sortedByDescending { album -> album.songs.firstNotNullOfOrNull { it.year } ?: Int.MIN_VALUE }
     }
 
+    val header: @Composable (Modifier) -> Unit = { headerModifier ->
+        Column(headerModifier) {
+            if (onBack != null) {
+                EditorialCircleButton(onClick = onBack, contentDescription = "Back", palette = palette, size = 48.dp) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(20.dp))
+                }
+            }
+            Text(
+                viewModel.artistName,
+                style = MaterialTheme.typography.displaySmall,
+                color = palette.ink,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 12.dp).semantics { heading() },
+            )
+            Text(
+                listOf(
+                    if (albums.size == 1) "1 album" else "${albums.size} albums",
+                    if (songs.size == 1) "1 song" else "${songs.size} songs",
+                ).joinToString("  ·  "),
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.muted,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+            // The page's one primary action: everything by this artist.
+            if (songs.isNotEmpty()) {
+                Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    androidx.compose.material3.Button(
+                        onClick = { viewModel.play(albums.flatMap { it.songs }, 0) },
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Text("Play all", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 6.dp))
+                    }
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = { viewModel.play(albums.flatMap { it.songs }.shuffled(), 0) },
+                        border = androidx.compose.foundation.BorderStroke(1.dp, palette.line),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Icon(Icons.Rounded.Shuffle, contentDescription = null, tint = palette.ink, modifier = Modifier.size(20.dp))
+                        Text("Shuffle", style = MaterialTheme.typography.labelLarge, color = palette.ink, modifier = Modifier.padding(start = 6.dp))
+                    }
+                }
+            }
+        }
+    }
+
+    if (isWideWindow()) {
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 300.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.field),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = LocalFloatingChromeHeight.current),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                header(Modifier.padding(top = 12.dp, bottom = 8.dp))
+            }
+
+            items(albums.size, key = { albums[it].albumId }) { idx ->
+                val album = albums[idx]
+                ArtistAlbumCard(
+                    album = album,
+                    palette = palette,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onAlbumClick(album.albumId) },
+                    onPlay = { viewModel.play(album.songs, 0) },
+                )
+            }
+        }
+        return
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -137,116 +217,89 @@ fun ArtistDetailScreen(
         contentPadding = PaddingValues(bottom = LocalFloatingChromeHeight.current),
     ) {
         item {
-            Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp)) {
-                if (onBack != null) {
-                    EditorialCircleButton(onClick = onBack, contentDescription = "Back", palette = palette, size = 48.dp) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(20.dp))
-                    }
-                }
-                Text(
-                    viewModel.artistName,
-                    style = MaterialTheme.typography.displaySmall,
-                    color = palette.ink,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 12.dp).semantics { heading() },
-                )
-                Text(
-                    listOf(
-                        if (albums.size == 1) "1 album" else "${albums.size} albums",
-                        if (songs.size == 1) "1 song" else "${songs.size} songs",
-                    ).joinToString("  ·  "),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.muted,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-                // The page's one primary action: everything by this artist.
-                if (songs.isNotEmpty()) {
-                    Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        androidx.compose.material3.Button(
-                            onClick = { viewModel.play(albums.flatMap { it.songs }, 0) },
-                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Text("Play all", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 6.dp))
-                        }
-                        androidx.compose.material3.OutlinedButton(
-                            onClick = { viewModel.play(albums.flatMap { it.songs }.shuffled(), 0) },
-                            border = androidx.compose.foundation.BorderStroke(1.dp, palette.line),
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            Icon(Icons.Rounded.Shuffle, contentDescription = null, tint = palette.ink, modifier = Modifier.size(20.dp))
-                            Text("Shuffle", style = MaterialTheme.typography.labelLarge, color = palette.ink, modifier = Modifier.padding(start = 6.dp))
-                        }
-                    }
-                }
-            }
+            header(Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp))
         }
 
         items(albums, key = { it.albumId }) { album ->
-            EditorialCard(
+            ArtistAlbumCard(
+                album = album,
                 palette = palette,
-                onClick = { onAlbumClick(album.albumId) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 8.dp),
+                onClick = { onAlbumClick(album.albumId) },
+                onPlay = { viewModel.play(album.songs, 0) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ArtistAlbumCard(
+    album: ArtistAlbum,
+    palette: com.harmony.core.ui.component.EditorialPalette,
+    modifier: Modifier,
+    onClick: () -> Unit,
+    onPlay: () -> Unit,
+) {
+    EditorialCard(
+        palette = palette,
+        onClick = onClick,
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(64.dp)
+                    .border(1.5.dp, palette.line, RoundedCornerShape(12.dp)),
             ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier
-                            .size(64.dp)
-                            .border(1.5.dp, palette.line, RoundedCornerShape(12.dp)),
-                    ) {
-                        Artwork(
-                            artworkUri = album.artworkUri,
-                            contentDescription = null,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(1.5.dp),
-                            cornerRadius = 10.dp,
-                        )
-                    }
-                    Column(
-                        Modifier
-                            .weight(1f)
-                            .padding(horizontal = 14.dp),
-                    ) {
-                        Text(
-                            album.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = palette.ink,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            listOfNotNull(
-                                album.songs.firstNotNullOfOrNull { it.year }?.toString(),
-                                if (album.songs.size == 1) "1 song" else "${album.songs.size} songs",
-                                formatLongDuration(album.totalDurationMs),
-                            ).joinToString("  ·  "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.muted,
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    EditorialCircleButton(
-                        onClick = { viewModel.play(album.songs, 0) },
-                        contentDescription = "Play ${album.name}",
-                        palette = palette,
-                        size = 44.dp,
-                    ) {
-                        Icon(
-                            Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
+                Artwork(
+                    artworkUri = album.artworkUri,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(1.5.dp),
+                    cornerRadius = 10.dp,
+                )
+            }
+            Column(
+                Modifier
+                    .weight(1f)
+                    .padding(horizontal = 14.dp),
+            ) {
+                Text(
+                    album.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    listOfNotNull(
+                        album.songs.firstNotNullOfOrNull { it.year }?.toString(),
+                        if (album.songs.size == 1) "1 song" else "${album.songs.size} songs",
+                        formatLongDuration(album.totalDurationMs),
+                    ).joinToString("  ·  "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.muted,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            EditorialCircleButton(
+                onClick = onPlay,
+                contentDescription = "Play ${album.name}",
+                palette = palette,
+                size = 44.dp,
+            ) {
+                Icon(
+                    Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                )
             }
         }
     }

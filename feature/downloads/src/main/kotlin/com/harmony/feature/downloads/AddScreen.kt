@@ -43,6 +43,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.harmony.core.ui.component.isExpandedWindow
+import com.harmony.core.ui.component.isWideWindow
 import com.harmony.core.ui.room.RoomCard
 import com.harmony.core.ui.room.RoomSectionTitle
 import com.harmony.core.ui.room.RoomTopBar
@@ -74,6 +76,9 @@ fun AddScreen(
     inProgress: @Composable () -> Unit = { ActivityList() },
 ) {
     val r = Room
+    val wide = isWideWindow()
+    val expanded = isExpandedWindow()
+    val hPad = if (wide) 24.dp else 16.dp
     var query by rememberSaveable { mutableStateOf("") }
     Column(
         modifier
@@ -89,7 +94,7 @@ fun AddScreen(
             value = query,
             onValueChange = { query = it },
             modifier = Modifier
-                .padding(horizontal = 16.dp)
+                .padding(horizontal = hPad)
                 .fillMaxWidth()
                 .heightIn(min = 56.dp)
                 .testTag("add_search"),
@@ -127,19 +132,37 @@ fun AddScreen(
             { m -> Door(Icons.Rounded.AutoAwesome, stringResource(R.string.add_door_discover), stringResource(R.string.add_door_discover_body), m, actions.onDiscover) },
             { m -> Door(Icons.Rounded.Computer, stringResource(R.string.add_door_computer), stringResource(R.string.add_door_computer_body), m, actions.onComputer) },
         )
-        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (stacked) {
-                doors.forEach { it(Modifier.fillMaxWidth()) }
-            } else {
-                doors.chunked(2).forEach { pair ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { pair.forEach { it(Modifier.weight(1f)) } }
+        if (expanded && !stacked) {
+            Row(
+                Modifier.padding(horizontal = hPad).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(Modifier.weight(1.25f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    doors.chunked(2).forEach { pair ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { pair.forEach { it(Modifier.weight(1f)) } }
+                    }
+                }
+                Column(Modifier.weight(0.75f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    RoomSectionTitle(stringResource(R.string.add_in_progress))
+                    inProgress()
                 }
             }
-        }
+        } else {
+            Column(Modifier.padding(horizontal = hPad), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (stacked) {
+                    doors.forEach { it(Modifier.fillMaxWidth()) }
+                } else {
+                    doors.chunked(2).forEach { pair ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { pair.forEach { it(Modifier.weight(1f)) } }
+                    }
+                }
+            }
 
-        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            RoomSectionTitle(stringResource(R.string.add_in_progress))
-            inProgress()
+            Column(Modifier.padding(horizontal = hPad), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                RoomSectionTitle(stringResource(R.string.add_in_progress))
+                inProgress()
+            }
         }
     }
 }

@@ -52,11 +52,14 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.harmony.core.model.MoodFilter
 import com.harmony.core.model.SmartPlaylistType
 import com.harmony.core.model.Song
 import com.harmony.core.ui.component.Artwork
+import com.harmony.core.ui.component.isExpandedWindow
+import com.harmony.core.ui.component.isWideWindow
 import com.harmony.core.ui.room.RoomButton
 import com.harmony.core.ui.room.RoomButtonKind
 import com.harmony.core.ui.room.RoomCard
@@ -134,6 +137,10 @@ fun ListenContent(
     topActions: @Composable RowScope.() -> Unit = {},
 ) {
     val r = Room
+    val wide = isWideWindow()
+    val expanded = isExpandedWindow()
+    val hPad = if (wide) 24.dp else 16.dp
+    val hasResume = state.nowPlaying != null || state.resumeSong != null
     LazyColumn(
         modifier.fillMaxSize().background(r.ground).testTag("listen"),
         state = listState,
@@ -154,26 +161,51 @@ fun ListenContent(
             return@LazyColumn
         }
 
-        item("resume") { ResumeCard(state, actions, Modifier.padding(horizontal = 16.dp)) }
+        if (expanded && hasResume) {
+            item("hero") {
+                Row(
+                    Modifier.padding(horizontal = hPad).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ResumeCard(state, actions, Modifier.weight(1.15f))
+                    RoomCard(Modifier.weight(0.85f)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            RoomSectionTitle(stringResource(R.string.listen_start_something))
+                            RoomButton(
+                                text = stringResource(R.string.listen_mix_my_library),
+                                onClick = actions.onStartMix,
+                                icon = Icons.Rounded.Shuffle,
+                                loading = mixStarting,
+                                prominent = true,
+                                fillWidth = true,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            item("resume") { ResumeCard(state, actions, Modifier.padding(horizontal = hPad)) }
 
-        item("start") {
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                RoomSectionTitle(stringResource(R.string.listen_start_something))
-                RoomButton(
-                    text = stringResource(R.string.listen_mix_my_library),
-                    onClick = actions.onStartMix,
-                    icon = Icons.Rounded.Shuffle,
-                    loading = mixStarting,
-                    prominent = true,
-                    fillWidth = true,
-                )
+            item("start") {
+                Column(Modifier.padding(horizontal = hPad), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    RoomSectionTitle(stringResource(R.string.listen_start_something))
+                    RoomButton(
+                        text = stringResource(R.string.listen_mix_my_library),
+                        onClick = actions.onStartMix,
+                        icon = Icons.Rounded.Shuffle,
+                        loading = mixStarting,
+                        prominent = true,
+                        fillWidth = true,
+                    )
+                }
             }
         }
 
         item("moods") {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
-                    Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                    Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = hPad - 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     ListenMoods.forEach { (mood, label) ->
@@ -185,22 +217,23 @@ fun ListenContent(
                         stringResource(R.string.listen_moods_not_ready),
                         style = RoomType.bodySmall,
                         color = r.muted,
-                        modifier = Modifier.padding(horizontal = 16.dp),
+                        modifier = Modifier.padding(horizontal = hPad),
                     )
                 }
             }
         }
 
+        val tileWidth = if (wide) 160.dp else 140.dp
         if (state.recentlyPlayed.isNotEmpty()) {
             item("recent") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    RoomSectionTitle(stringResource(R.string.listen_recently_played), Modifier.padding(horizontal = 16.dp))
+                    RoomSectionTitle(stringResource(R.string.listen_recently_played), Modifier.padding(horizontal = hPad))
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        contentPadding = PaddingValues(horizontal = hPad),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(state.recentlyPlayed, key = { "s${it.id}" }) { song ->
-                            CoverTile(song.title, song.artist, song.artworkUri) { actions.onPlayRecent(song) }
+                            CoverTile(song.title, song.artist, song.artworkUri, tileWidth) { actions.onPlayRecent(song) }
                         }
                     }
                 }
@@ -210,13 +243,13 @@ fun ListenContent(
         if (state.recentAlbums.isNotEmpty()) {
             item("recent-added") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    RoomSectionTitle(stringResource(R.string.listen_smart_recently_added), Modifier.padding(horizontal = 16.dp))
+                    RoomSectionTitle(stringResource(R.string.listen_smart_recently_added), Modifier.padding(horizontal = hPad))
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        contentPadding = PaddingValues(horizontal = hPad),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(state.recentAlbums, key = { "a${it.id}" }) { album ->
-                            CoverTile(album.title, album.artist, album.artworkUri) { actions.onOpenAlbum(album.id) }
+                            CoverTile(album.title, album.artist, album.artworkUri, tileWidth) { actions.onOpenAlbum(album.id) }
                         }
                     }
                 }
@@ -224,12 +257,13 @@ fun ListenContent(
         }
 
         item("smart") {
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val smartColumns = if (wide) 3 else 2
+            Column(Modifier.padding(horizontal = hPad), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 RoomSectionTitle(stringResource(R.string.listen_made_for_you))
-                SmartTiles.chunked(2).forEach { pair ->
+                SmartTiles.chunked(smartColumns).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        pair.forEach { tile -> SmartTileCard(tile, Modifier.weight(1f)) { actions.onOpenSmart(tile.type) } }
-                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        row.forEach { tile -> SmartTileCard(tile, Modifier.weight(1f)) { actions.onOpenSmart(tile.type) } }
+                        repeat(smartColumns - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
@@ -239,18 +273,33 @@ fun ListenContent(
             item("playlists-title") {
                 RoomSectionTitle(
                     stringResource(R.string.listen_your_playlists),
-                    Modifier.padding(horizontal = 16.dp),
+                    Modifier.padding(horizontal = hPad),
                     action = stringResource(R.string.listen_see_all),
                     onAction = actions.onOpenLibrary,
                 )
             }
-            items(state.playlists.take(4), key = { "p${it.id}" }) { playlist ->
-                PlaylistRow(playlist) { actions.onOpenPlaylist(playlist.id) }
+            if (wide) {
+                item("playlists-grid") {
+                    Column(Modifier.padding(horizontal = hPad), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        state.playlists.take(6).chunked(2).forEach { pair ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                pair.forEach { playlist ->
+                                    PlaylistGridCard(playlist, Modifier.weight(1f)) { actions.onOpenPlaylist(playlist.id) }
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            } else {
+                items(state.playlists.take(4), key = { "p${it.id}" }) { playlist ->
+                    PlaylistRow(playlist) { actions.onOpenPlaylist(playlist.id) }
+                }
             }
         }
 
         item("discover") {
-            RoomCard(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), onClick = actions.onOpenDiscover) {
+            RoomCard(Modifier.padding(horizontal = hPad).fillMaxWidth(), onClick = actions.onOpenDiscover) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.AutoAwesome, null, tint = r.amberText, modifier = Modifier.size(28.dp))
                     Spacer(Modifier.width(16.dp))
@@ -319,11 +368,11 @@ private fun ArtworkFallback() {
 }
 
 @Composable
-private fun CoverTile(title: String, subtitle: String, artworkUri: String?, onClick: () -> Unit) {
+private fun CoverTile(title: String, subtitle: String, artworkUri: String?, width: Dp = 140.dp, onClick: () -> Unit) {
     val r = Room
     Column(
         Modifier
-            .width(140.dp)
+            .width(width)
             .clip(RoundedCornerShape(12.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) { contentDescription = "$title, $subtitle" },
@@ -355,6 +404,35 @@ private fun SmartTileCard(tile: SmartTile, modifier: Modifier, onClick: () -> Un
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+}
+
+@Composable
+private fun PlaylistGridCard(playlist: HomePlaylist, modifier: Modifier, onClick: () -> Unit) {
+    val r = Room
+    val count = pluralStringResource(R.plurals.listen_song_count, playlist.songCount, playlist.songCount)
+    RoomCard(
+        modifier
+            .heightIn(min = 76.dp)
+            .semantics(mergeDescendants = true) {},
+        onClick = onClick,
+        contentPadding = PaddingValues(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)).background(r.raised), contentAlignment = Alignment.Center) {
+                val cover = playlist.artwork.firstOrNull()
+                if (cover != null) {
+                    Artwork(cover, null, Modifier.fillMaxSize(), cornerRadius = 8.dp, fallback = { ArtworkFallback() })
+                } else {
+                    Icon(Icons.Rounded.QueueMusic, null, tint = r.faint)
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(playlist.name, style = RoomType.title, color = r.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(count, style = RoomType.bodySmall, color = r.muted)
+            }
         }
     }
 }

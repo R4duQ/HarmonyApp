@@ -22,23 +22,46 @@ import androidx.compose.ui.unit.dp
 /** Material's "medium" width class starts here. */
 private const val WIDE_MIN_WIDTH_DP = 600
 
+/** Material's "expanded" width class starts here (larger tablets & unfolded foldables). */
+private const val EXPANDED_MIN_WIDTH_DP = 840
+
 /**
  * A phone turned sideways is also 600dp+ wide but only ~360-410dp tall: too
- * short for a side rail of five destinations, and its own landscape layouts
+ * short for a side rail of destinations, and its own landscape layouts
  * already cover it. Requiring some height keeps this to tablets.
  */
 private const val WIDE_MIN_HEIGHT_DP = 480
 
-/** Whether the window is tablet-sized: side rail, bounded columns. */
+/** Pure predicate so tablet breakpoint classification can be unit tested cleanly. */
+fun isWideWindowSize(widthDp: Int, heightDp: Int): Boolean =
+    widthDp >= WIDE_MIN_WIDTH_DP && heightDp >= WIDE_MIN_HEIGHT_DP
+
+/** Pure predicate for multi-column expanded tablet/landscape layouts. */
+fun isExpandedWindowSize(widthDp: Int, heightDp: Int): Boolean =
+    widthDp >= EXPANDED_MIN_WIDTH_DP && heightDp >= WIDE_MIN_HEIGHT_DP
+
+/** Whether the window is tablet-sized: detached side rail, multi-column layouts. */
 @Composable
 fun isWideWindow(): Boolean {
     val configuration = LocalConfiguration.current
-    return configuration.screenWidthDp >= WIDE_MIN_WIDTH_DP &&
-        configuration.screenHeightDp >= WIDE_MIN_HEIGHT_DP
+    return isWideWindowSize(configuration.screenWidthDp, configuration.screenHeightDp)
+}
+
+/** Whether the window is wide enough for two-pane / 2-column song & dashboard grids. */
+@Composable
+fun isExpandedWindow(): Boolean {
+    val configuration = LocalConfiguration.current
+    return isExpandedWindowSize(configuration.screenWidthDp, configuration.screenHeightDp)
 }
 
 /** The widest a single column of content grows on a tablet. */
 val ReadableContentMaxWidth: Dp = 880.dp
+
+/** Maximum content width for browse, dashboard, and multi-column grid screens on tablets. */
+val TabletPageMaxWidth: Dp = 1120.dp
+
+/** Floating width cap for the detached tablet mini player. */
+val TabletMiniPlayerMaxWidth: Dp = 560.dp
 
 /**
  * Centres [content] in a column no wider than [maxWidth]. The page around it

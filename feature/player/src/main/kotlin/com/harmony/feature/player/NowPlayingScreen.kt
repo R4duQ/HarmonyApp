@@ -303,7 +303,8 @@ fun NowPlayingScreen(
     }
     val palette = neuPalette().asPlayerPalette()
     val configuration = LocalConfiguration.current
-    val landscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val landscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+        (configuration.screenWidthDp >= 840 && configuration.screenHeightDp >= 480)
     // A tablet held upright gets the portrait layout, which spans the whole
     // width on a phone. Across 800dp+ that blows the artwork up and spreads
     // the controls apart, so the column keeps to a phone-like width and the

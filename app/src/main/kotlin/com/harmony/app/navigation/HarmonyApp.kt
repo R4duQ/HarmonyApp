@@ -91,6 +91,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import com.harmony.core.ui.component.LocalFloatingChromeHeight
 import com.harmony.core.ui.component.ReadableContentMaxWidth
 import com.harmony.core.ui.component.ReadableWidth
+import com.harmony.core.ui.component.TabletMiniPlayerMaxWidth
+import com.harmony.core.ui.component.TabletPageMaxWidth
 import com.harmony.core.ui.component.isWideWindow
 import androidx.navigation.NamedNavArgument
 import androidx.navigation.NavBackStackEntry
@@ -147,16 +149,14 @@ private fun androidx.navigation.NavController.popIfCurrent(
 private fun NavGraphBuilder.page(
     route: String,
     arguments: List<NamedNavArgument> = emptyList(),
+    wideMaxWidth: Dp = ReadableContentMaxWidth,
     content: @Composable (NavBackStackEntry) -> Unit,
 ) = composable(route, arguments = arguments) { entry ->
     // Single call site so resizing across the wide-window threshold keeps screen state intact.
-    ReadableWidth(maxWidth = if (isWideWindow()) ReadableContentMaxWidth else Dp.Unspecified) {
+    ReadableWidth(maxWidth = if (isWideWindow()) wideMaxWidth else Dp.Unspecified) {
         content(entry)
     }
 }
-
-/** On a tablet the mini player and download banner stop growing at this width. */
-private val WideChromeMaxWidth = 720.dp
 
 private data class TopLevel(val route: String, val item: NavItem)
 
@@ -201,7 +201,7 @@ fun HarmonyApp(
     val wide = isWideWindow()
     val showRail = wide && !onNowPlaying
     val railSpace by animateDpAsState(
-        targetValue = if (showRail) NavRailClearance else 0.dp,
+        targetValue = if (showRail) DetachedRailClearance else 0.dp,
         label = "rail-space",
     )
 
@@ -292,7 +292,7 @@ fun HarmonyApp(
                     androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(200, easing = RoomMotion.EmphasizedAccelerate))
                 },
             ) {
-                page(Routes.HOME) {
+                page(Routes.HOME, wideMaxWidth = TabletPageMaxWidth) {
                     HomeScreen(
                         onOpenNowPlaying = { open(Routes.NOW_PLAYING) },
                         onOpenAlbum = { navController.navigate("album/$it") },
@@ -307,7 +307,7 @@ fun HarmonyApp(
                         topActions = topActions,
                     )
                 }
-                page(Routes.LIBRARY) {
+                page(Routes.LIBRARY, wideMaxWidth = TabletPageMaxWidth) {
                     LibraryScreen(
                         onAlbumClick = { navController.navigate("album/$it") },
                         onArtistClick = { if (it.isNotBlank()) navController.navigate("artist/${android.net.Uri.encode(it)}") },
@@ -325,7 +325,7 @@ fun HarmonyApp(
                         topActions = topActions,
                     )
                 }
-                page(Routes.ADD) {
+                page(Routes.ADD, wideMaxWidth = TabletPageMaxWidth) {
                     AddScreen(
                         actions = AddActions(
                             onSearch = { q -> open("downloads?q=${android.net.Uri.encode(q)}") },
@@ -338,7 +338,7 @@ fun HarmonyApp(
                         topActions = topActions,
                     )
                 }
-                page(Routes.DISCOVER) {
+                page(Routes.DISCOVER, wideMaxWidth = TabletPageMaxWidth) {
                     DiscoverScreen(
                         onOpenPlaylists = { librarySearchResetSignal++; goTo(Routes.LIBRARY) },
                         // The playlist Discover just saved opens over Discover; Back returns to the flow.
@@ -350,6 +350,7 @@ fun HarmonyApp(
                 page(
                     Routes.ALBUM,
                     arguments = listOf(navArgument("albumId") { type = NavType.LongType }),
+                    wideMaxWidth = TabletPageMaxWidth,
                 ) { entry ->
                     AlbumDetailScreen(
                         onBack = { navController.popIfCurrent(entry) },
@@ -360,13 +361,14 @@ fun HarmonyApp(
                 page(
                     "artist/{artistName}",
                     arguments = listOf(navArgument("artistName") { type = NavType.StringType }),
+                    wideMaxWidth = TabletPageMaxWidth,
                 ) { entry ->
                     com.harmony.feature.library.ArtistDetailScreen(
                         onAlbumClick = { navController.navigate("album/$it") },
                         onBack = { navController.popIfCurrent(entry) },
                     )
                 }
-                page(Routes.PLAYLISTS) {
+                page(Routes.PLAYLISTS, wideMaxWidth = TabletPageMaxWidth) {
                     PlaylistsScreen(
                         onPlaylistClick = { navController.navigate("playlist/$it") },
                         onSmartPlaylistClick = { navController.navigate("smart_playlist/${it.name}") },
@@ -399,6 +401,7 @@ fun HarmonyApp(
                 page(
                     Routes.DOWNLOADS_PATTERN,
                     arguments = listOf(navArgument("q") { type = NavType.StringType; nullable = true; defaultValue = null }),
+                    wideMaxWidth = TabletPageMaxWidth,
                 ) { entry ->
                     DownloadsScreen(
                         onOpenAlbum = { if (it.isNotBlank()) open("album_download/${android.net.Uri.encode(it)}") },
@@ -408,7 +411,11 @@ fun HarmonyApp(
                         onOpenSettings = { open(Routes.SETTINGS) },
                     )
                 }
-                page(Routes.ALBUM_DOWNLOAD, arguments = listOf(navArgument("discoverId") { type = NavType.StringType })) { entry ->
+                page(
+                    Routes.ALBUM_DOWNLOAD,
+                    arguments = listOf(navArgument("discoverId") { type = NavType.StringType }),
+                    wideMaxWidth = TabletPageMaxWidth,
+                ) { entry ->
                     val id = entry.arguments?.getString("discoverId").orEmpty()
                     val album = ShflAlbumCatalog.albums.firstOrNull { it.id == id }
                     AlbumDownloadScreen(id, album?.title ?: "Album", album?.artist.orEmpty(),
@@ -477,6 +484,7 @@ fun HarmonyApp(
             // bar, which runs to the bottom of the screen. Pages reserve its
             // measured height, so nothing ever reads through it.
             val showBar = !wide && topLevelIndex >= 0
+            val tabletBottomClearance = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }.coerceAtLeast(16.dp)
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
@@ -486,7 +494,7 @@ fun HarmonyApp(
                 Column(
                     Modifier
                         .align(Alignment.BottomCenter)
-                        .then(if (wide) Modifier.widthIn(max = WideChromeMaxWidth) else Modifier)
+                        .then(if (wide) Modifier.widthIn(max = TabletMiniPlayerMaxWidth) else Modifier)
                         .onSizeChanged { with(density) { chromeHeight = it.height.toDp() + 8.dp } }
                         .fillMaxWidth()
                         // The bar's notch shows the page's ground, as the reference shows its black.
@@ -509,6 +517,8 @@ fun HarmonyApp(
                             onSelect = onSelectTopLevel,
                             notchColor = Room.ground,
                         )
+                    } else if (wide) {
+                        Spacer(Modifier.height(tabletBottomClearance))
                     } else {
                         Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
                     }
@@ -516,19 +526,24 @@ fun HarmonyApp(
             }
 
             if (showRail) {
-                RoomNavRail(
-                    items = topLevel.map { it.item },
+                val activeUtility = when (currentRoute) {
+                    Routes.EQUALIZER -> GlassRailUtility.Sound
+                    Routes.SETTINGS -> GlassRailUtility.Settings
+                    else -> null
+                }
+                val railUtilities = listOf(
+                    GlassRailUtilityAction(GlassRailUtility.Sound, stringResource(R.string.nav_sound), Icons.Rounded.Tune) { open(Routes.EQUALIZER) },
+                    GlassRailUtilityAction(GlassRailUtility.Settings, stringResource(R.string.nav_settings), Icons.Rounded.Settings) { open(Routes.SETTINGS) },
+                )
+                LiquidGlassNavRail(
+                    tabs = glassTabs,
                     selectedIndex = topLevelIndex,
                     onSelect = onSelectTopLevel,
+                    utilities = railUtilities,
+                    activeUtility = activeUtility,
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical)),
-                    footer = {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            RoomIconButton(Icons.Rounded.Tune, stringResource(R.string.nav_sound), { open(Routes.EQUALIZER) })
-                            RoomIconButton(Icons.Rounded.Settings, stringResource(R.string.nav_settings), { open(Routes.SETTINGS) })
-                        }
-                    },
                 )
             }
         }
