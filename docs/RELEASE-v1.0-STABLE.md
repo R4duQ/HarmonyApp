@@ -4,6 +4,19 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 211 — Active source keys
+
+Everything from build 210, plus:
+
+- **Active source keys (30 min)**: once a source is verified or delivers a song, Downloads shows
+  it with the minutes left, and it is not asked again until then.
+- **A busy source waits instead of failing**: songs and albums pause and try again when Tidal's
+  server is busy.
+- **Finished checks restart waiting downloads**, wherever you verified, and an old forgotten
+  check no longer holds up new ones.
+- **Taps on a search result always count**, and a new **Get** button appears once a song is
+  identified.
+
 ## Build 210 — Online mix that keeps going
 
 Everything from build 209, plus:
