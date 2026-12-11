@@ -50,7 +50,7 @@ jobs:
           set -euo pipefail
           curl -sSL --retry 3 -o ffmpeg.zip "$FFMPEG_URL"
           mkdir -p ffmpeg-x desktop/resources/windows
-          unzip -q ffmpeg.zip -d ffmpeg-x
+          pwsh -NoProfile -Command "Expand-Archive -LiteralPath ffmpeg.zip -DestinationPath ffmpeg-x -Force"
           root=$(ls -d ffmpeg-x/*/ | head -1)
           cp "$root/bin/ffmpeg.exe" "$root/bin/ffprobe.exe" desktop/resources/windows/
           cp "$root/LICENSE.txt" desktop/resources/windows/FFMPEG-LICENSE.txt
