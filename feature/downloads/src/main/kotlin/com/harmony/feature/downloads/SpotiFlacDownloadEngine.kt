@@ -277,6 +277,10 @@ class SpotiFlacDownloadEngine @Inject constructor(
     private val autoVerifyMutex = Mutex()
     @Volatile private var lastAutoVerifyElapsedMs: Long = 0L
     @Volatile private var lastAutoVerifyResults: List<SpotiFlacVerificationChallenge> = emptyList()
+    private val activeKeyLock = Any()
+    private val activeKeyExpiriesState = MutableStateFlow(loadPersistedActiveKeyExpiries())
+    /** Per-provider active key expiration timestamps (wall clock ms, 30 min window). */
+    val activeKeyExpiries: StateFlow<Map<String, Long>> = activeKeyExpiriesState.asStateFlow()
 
     /** The timeline of each file handed out, until whoever imports it reports back. */
     private val handedOut = ConcurrentHashMap<String, Pair<String, DownloadTimeline>>()
@@ -777,36 +781,80 @@ class SpotiFlacDownloadEngine @Inject constructor(
         ensureReady { }
         return autoVerifyMutex.withLock {
             val now = SystemClock.elapsedRealtime()
+            val nowWall = System.currentTimeMillis()
+            val providers = availableProviders
+            val activeKeys = loadPersistedActiveKeyExpiries(nowWall)
             val cached = lastAutoVerifyResults
             if (!forceRefresh && cached.isNotEmpty() &&
                 now - lastAutoVerifyElapsedMs in 0L..AUTO_VERIFY_TTL_MS &&
-                cached.map { it.providerId } == availableProviders
+                cached.map { it.providerId } == providers
             ) {
                 return@withLock cached
             }
-            val providers = availableProviders
-            val results = withProviderStateExclusive {
-                providers.map { providerId ->
-                    try {
-                        readVerificationChallengeNative(providerId).also { challenge ->
-                            if (challenge.authenticated || !challenge.pending) {
-                                clearSetAsideVerification(providerId)
-                            }
+            // Never return an empty list while a download is running: return the cached
+            // snapshot only when it is non-empty, or synthesize from persisted 30-min active
+            // keys if at least one provider is confirmed active; otherwise run the check.
+            if (!forceRefresh && activeTransfers.isNotEmpty()) {
+                if (cached.isNotEmpty() && cached.map { it.providerId } == providers) {
+                    return@withLock cached
+                }
+                val hasActiveKey = providers.any { hasActiveKey(activeKeys, it, nowWall) }
+                if (hasActiveKey) {
+                    return@withLock providers.map { providerId ->
+                        if (hasActiveKey(activeKeys, providerId, nowWall)) {
+                            SpotiFlacVerificationChallenge(
+                                providerId = providerId,
+                                authenticated = true,
+                                pending = false,
+                            )
+                        } else {
+                            SpotiFlacVerificationChallenge(
+                                providerId = providerId,
+                                authenticated = false,
+                                pending = false,
+                                checkFailed = true,
+                            )
                         }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (failure: Exception) {
-                        DiagnosticsLog.line(
-                            "DOWNLOAD",
-                            "auto-verify skipped provider=$providerId ${failure.javaClass.simpleName}: " +
-                                SpotiFlacRedaction.redact(failure.message.orEmpty()).take(140),
-                        )
-                        SpotiFlacVerificationChallenge(
-                            providerId = providerId,
-                            authenticated = false,
-                            pending = false,
-                            checkFailed = true,
-                        )
+                    }
+                }
+            }
+            // Acquire provider state per provider so a new foreground download does not
+            // have to wait behind all four sequential native verification calls. When not
+            // forcing a refresh, providers with a live 30-minute active key skip the native
+            // check altogether.
+            val results = providers.map { providerId ->
+                if (!forceRefresh && hasActiveKey(activeKeys, providerId, nowWall)) {
+                    SpotiFlacVerificationChallenge(
+                        providerId = providerId,
+                        authenticated = true,
+                        pending = false,
+                    )
+                } else {
+                    withProviderStateExclusive {
+                        try {
+                            readVerificationChallengeNative(providerId).also { challenge ->
+                                if (challenge.usable) {
+                                    clearSetAsideVerification(providerId)
+                                    recordActiveKey(providerId)
+                                } else if (challenge.pending) {
+                                    invalidateActiveKey(providerId)
+                                }
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            DiagnosticsLog.line(
+                                "DOWNLOAD",
+                                "auto-verify skipped provider=$providerId ${failure.javaClass.simpleName}: " +
+                                    SpotiFlacRedaction.redact(failure.message.orEmpty()).take(140),
+                            )
+                            SpotiFlacVerificationChallenge(
+                                providerId = providerId,
+                                authenticated = false,
+                                pending = false,
+                                checkFailed = true,
+                            )
+                        }
                     }
                 }
             }
@@ -814,7 +862,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
             if (results.isNotEmpty() && results.all { it.checkFailed }) {
                 throw SpotiFlacException("No lossless source could be checked. Check your connection and try again.", "verification_check_failed")
             }
-            // A failed check is retried next time, not kept for the cache's 5 minutes.
+            // A failed check is retried next time, not kept for the cache's window.
             if (results.none { it.checkFailed }) {
                 lastAutoVerifyResults = results
                 lastAutoVerifyElapsedMs = SystemClock.elapsedRealtime()
@@ -979,9 +1027,12 @@ class SpotiFlacDownloadEngine @Inject constructor(
     }
 
     private fun markProviderVerifiedInAutoCache(providerId: String) {
-        lastAutoVerifyElapsedMs = 0L
+        recordActiveKey(providerId)
         val current = lastAutoVerifyResults
-        if (current.isEmpty()) return
+        if (current.isEmpty()) {
+            lastAutoVerifyElapsedMs = 0L
+            return
+        }
         lastAutoVerifyResults = current.map { entry ->
             if (entry.providerId.equals(providerId, ignoreCase = true)) {
                 entry.copy(
@@ -996,6 +1047,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 entry
             }
         }
+        lastAutoVerifyElapsedMs = SystemClock.elapsedRealtime()
     }
 
     private suspend fun completeVerificationCallbackLocked(
@@ -1105,6 +1157,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
         val normalized = providerId.trim()
         if (normalized.isBlank()) return
         verificationTracker.invalidateCompleted(normalized)
+        invalidateActiveKey(normalized)
         lastChallengeUrlDigests.remove(normalized.lowercase(Locale.ROOT))
         ensureReady { }
         withProviderStateExclusive {
@@ -1278,7 +1331,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
             // Automatically warm up / renew all loaded provider sessions in the
             // background so downloads do not require manual per-provider checks,
             // except when waking directly for an incoming verification callback.
-            if (!isVerificationCallbackInFlight) {
+            if (!isVerificationCallbackInFlight && activeTransfers.isEmpty()) {
                 lookupScope.launch {
                     runCatching { verifyAllProviders(forceRefresh = false) }
                 }
@@ -1818,6 +1871,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 if (errorType == "verification_required") {
                     lastAutoVerifyElapsedMs = 0L
                     verificationTracker.invalidateCompleted(currentProvider)
+                    invalidateActiveKey(currentProvider)
                     // Verification state lives in SpotiFLAC's pending-auth store,
                     // not necessarily in DownloadByStrategy's JSON response. Read
                     // the exported pending-auth API before surfacing the challenge.
@@ -2061,9 +2115,10 @@ class SpotiFlacDownloadEngine @Inject constructor(
      */
     private fun providerOrderForDownload(): List<String> = availableProviders
 
-    /** A source delivered: clear its pending state without nagging about other skipped sources. */
+    /** A source delivered: clear its pending state and refresh its 30-minute active key window. */
     private fun noteDelivered(providerId: String?, setAside: SpotiFlacException?) {
         clearSetAsideVerification(providerId)
+        if (!providerId.isNullOrBlank()) recordActiveKey(providerId)
     }
 
     /**
@@ -2074,6 +2129,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
         if (!failure.errorType.equals("verification_required", ignoreCase = true)) return
         val provider = failure.provider ?: failure.verificationChallenge?.providerId ?: return
         lastAutoVerifyElapsedMs = 0L
+        invalidateActiveKey(provider)
         val challenge = (failure.verificationChallenge ?: SpotiFlacVerificationChallenge(providerId = provider)).copy(
             providerId = provider,
             verificationUrl = failure.verificationUrl ?: failure.verificationChallenge?.verificationUrl,
@@ -2817,6 +2873,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
         }
 
         if (pending) {
+            invalidateActiveKey(providerId)
             rememberPendingCallbackState(
                 providerId = providerId,
                 callbackUrl = callbackUrl,
@@ -2826,6 +2883,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 lastChallengeUrlDigests[providerId.lowercase(Locale.ROOT)] = urlDigest
             }
         } else {
+            recordActiveKey(providerId)
             clearPersistedCallbackState(providerId)
             lastChallengeUrlDigests.remove(providerId.lowercase(Locale.ROOT))
         }
@@ -2938,6 +2996,37 @@ class SpotiFlacDownloadEngine @Inject constructor(
             return legacyProvider.takeIf { legacyMatches }
         }
     }
+
+    private fun loadPersistedActiveKeyExpiries(nowWallMs: Long = System.currentTimeMillis()): Map<String, Long> =
+        synchronized(activeKeyLock) {
+            val raw = providerPrefs.getString(KEY_ACTIVE_KEY_EXPIRIES, null)
+            SpotiFlacVerificationTracker.readActiveKeyExpiries(raw, nowWallMs, ACTIVE_KEY_TTL_MS)
+        }
+
+    private fun recordActiveKey(providerId: String?, nowWallMs: Long = System.currentTimeMillis()) {
+        val normalized = providerId?.trim()?.takeIf(String::isNotBlank) ?: return
+        synchronized(activeKeyLock) {
+            val existing = providerPrefs.getString(KEY_ACTIVE_KEY_EXPIRIES, null)
+            val updated = SpotiFlacVerificationTracker.putActiveKeyExpiry(existing, normalized, nowWallMs, ACTIVE_KEY_TTL_MS)
+            providerPrefs.edit().putString(KEY_ACTIVE_KEY_EXPIRIES, updated).apply()
+            activeKeyExpiriesState.value = SpotiFlacVerificationTracker.readActiveKeyExpiries(updated, nowWallMs, ACTIVE_KEY_TTL_MS)
+        }
+    }
+
+    private fun invalidateActiveKey(providerId: String?) {
+        val normalized = providerId?.trim()?.takeIf(String::isNotBlank) ?: return
+        synchronized(activeKeyLock) {
+            val existing = providerPrefs.getString(KEY_ACTIVE_KEY_EXPIRIES, null)
+            val updated = SpotiFlacVerificationTracker.removeActiveKeyExpiry(existing, normalized)
+            if (updated != existing) {
+                providerPrefs.edit().putString(KEY_ACTIVE_KEY_EXPIRIES, updated).apply()
+            }
+            activeKeyExpiriesState.value = SpotiFlacVerificationTracker.readActiveKeyExpiries(updated, System.currentTimeMillis(), ACTIVE_KEY_TTL_MS)
+        }
+    }
+
+    private fun hasActiveKey(activeKeys: Map<String, Long>, providerId: String, nowWallMs: Long): Boolean =
+        activeKeys.entries.any { (id, expiresAt) -> id.equals(providerId, ignoreCase = true) && expiresAt > nowWallMs }
 
     private fun clearPersistedCallbackState(providerId: String? = null) {
         synchronized(pendingCallbackStateLock) {
@@ -4451,8 +4540,11 @@ class SpotiFlacDownloadEngine @Inject constructor(
         // Matches SpotiFLAC's pendingAuthRequestTTL. A callback that arrives
         // later must start a fresh challenge instead of reusing stale state.
         private const val PENDING_CALLBACK_STATE_TTL_MS = 5L * 60L * 1_000L
+        private const val KEY_ACTIVE_KEY_EXPIRIES = "active_provider_key_expiries_json"
+        /** How long a verified provider key remains active before automatic re-check (30 min). */
+        private const val ACTIVE_KEY_TTL_MS = SpotiFlacVerificationTracker.ACTIVE_KEY_TTL_MS
         /** How long an automatic multi-provider verification sweep stays fresh before re-querying. */
-        private const val AUTO_VERIFY_TTL_MS = 5L * 60L * 1_000L
+        private const val AUTO_VERIFY_TTL_MS = ACTIVE_KEY_TTL_MS
         private val PROVIDER_PRIORITY = SpotiFlacProviderRegistry.priority
         private val LOSSLESS_SOURCE_CODECS = setOf("flac", "alac")
         private val GENERIC_CONTAINER_CODEC_LABELS = setOf("m4a", "mp4", "mp4/m4a", "lossless", "unknown")

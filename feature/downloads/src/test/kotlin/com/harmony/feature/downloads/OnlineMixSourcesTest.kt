@@ -34,8 +34,8 @@ class OnlineMixSourcesTest {
     fun anUnknownLengthIsNotARejection() {
         assertTrue(OnlineSourceMatch.lengthAgrees(240_000, null))
         assertTrue(OnlineSourceMatch.lengthAgrees(null, 240_000))
-        assertTrue(OnlineSourceMatch.lengthAgrees(242_900, 240_000))
-        assertFalse(OnlineSourceMatch.lengthAgrees(243_100, 240_000))
+        assertTrue(OnlineSourceMatch.lengthAgrees(247_900, 240_000))
+        assertFalse(OnlineSourceMatch.lengthAgrees(248_100, 240_000))
     }
 
     @Test

@@ -8,7 +8,8 @@ import kotlin.math.abs
 
 /** Which provider result is the same recording as a catalog track, and what an engine failure means. */
 internal object OnlineSourceMatch {
-    const val LENGTH_TOLERANCE_MS = 3_000L
+    /** YouTube Music intros/outros often differ by 4–8 s from studio FLAC masters. */
+    const val LENGTH_TOLERANCE_MS = 8_000L
 
     /**
      * The provider result that is [track]'s recording: same lead artist,
@@ -32,11 +33,12 @@ internal object OnlineSourceMatch {
     fun outcomeOf(e: SpotiFlacException): PrepareOutcome = when (SpotiFlacFailures.kind(e.errorType, e.message)) {
         SpotiFlacFailureKind.VERIFICATION -> PrepareOutcome.NotVerified("${e.provider ?: "the provider"} needs sign-in or verification")
         SpotiFlacFailureKind.NOT_FOUND -> PrepareOutcome.NotAvailable("no lossless copy at the providers")
-        SpotiFlacFailureKind.RATE_LIMITED -> PrepareOutcome.TemporaryError("rate limited", 120_000)
-        SpotiFlacFailureKind.TIMEOUT, SpotiFlacFailureKind.NO_NETWORK -> PrepareOutcome.TemporaryError("network")
+        SpotiFlacFailureKind.RATE_LIMITED -> PrepareOutcome.TemporaryError("source busy / rate limited", 60_000)
+        SpotiFlacFailureKind.TIMEOUT -> PrepareOutcome.TemporaryError("source timed out")
+        SpotiFlacFailureKind.NO_NETWORK -> PrepareOutcome.TemporaryError("network")
         SpotiFlacFailureKind.INTEGRITY -> PrepareOutcome.RejectedAudio("the file failed its integrity check")
         SpotiFlacFailureKind.LOCAL -> PrepareOutcome.Held("storage on the phone")
-        else -> PrepareOutcome.TemporaryError("download failed")
+        else -> PrepareOutcome.TemporaryError(e.errorType?.takeIf { it.isNotBlank() } ?: "download failed")
     }
 }
 

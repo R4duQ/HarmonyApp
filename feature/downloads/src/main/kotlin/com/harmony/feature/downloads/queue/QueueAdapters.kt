@@ -230,6 +230,7 @@ internal class RealQueueStarter @Inject constructor(
     @ApplicationContext context: Context,
     private val dao: DownloadJobDao,
     soulseek: SoulseekClient,
+    spotiFlac: SpotiFlacDownloadEngine,
 ) : QueueStarter {
     private val work = WorkManager.getInstance(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -239,6 +240,15 @@ internal class RealQueueStarter @Inject constructor(
             soulseek.connectionState.map { it.status == SoulseekConnectionStatus.CONNECTED }.distinctUntilChanged().collect { connected ->
                 if (!connected) return@collect
                 val moved = dao.requeue(DownloadJobState.NEEDS_YOU.name, DownloadWaits.SOULSEEK_OFFLINE, DownloadJobState.QUEUED.name, System.currentTimeMillis())
+                if (moved > 0) start()
+            }
+        }
+        // Any accepted provider verification (from Downloads, Albums, Discover, or deep link)
+        // automatically resumes queued jobs that were waiting on a browser check.
+        scope.launch {
+            spotiFlac.verificationEvents.collect { result ->
+                if (!result.accepted) return@collect
+                val moved = dao.requeue(DownloadJobState.NEEDS_YOU.name, DownloadWaits.VERIFY, DownloadJobState.QUEUED.name, System.currentTimeMillis())
                 if (moved > 0) start()
             }
         }

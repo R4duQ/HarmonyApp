@@ -142,6 +142,8 @@ class DownloadsViewModel @Inject constructor(
         val verifyAllSummary: String? = null,
         /** How many providers still need browser verification during a manual check. */
         val verifyAllPendingCount: Int = 0,
+        /** Active 30-minute key windows per provider (providerId -> expiry wall clock ms). */
+        val activeProviderKeyExpiries: Map<String, Long> = emptyMap(),
     )
 
     private val spotiFlacUiPrefs by lazy {
@@ -177,6 +179,9 @@ class DownloadsViewModel @Inject constructor(
 
     /** The song each part of the page shows: one lossless, one Soulseek, one YouTube, one link. */
     private val slots = mutableMapOf<GetMusicRequests.Slot, Long>()
+    /** Guards against cancelling a slot before queue.enqueue() returns its database job id. */
+    private val slotTokens = mutableMapOf<GetMusicRequests.Slot, Long>()
+    private var nextSlotToken = 0L
 
     /** Followed songs waiting for the listener: a check, or Soulseek to connect. */
     private val needsYou = mutableSetOf<Long>()
@@ -184,6 +189,7 @@ class DownloadsViewModel @Inject constructor(
     /** The song the library already had, for Get anyway. */
     private var owned: Pair<Long, Followed>? = null
     private var spotiFlacSearchJob: Job? = null
+    private var spotiFlacResolveJob: Job? = null
     /** Tracks the single in-flight network search so typing pauses never pile up calls on Mornye. */
     private var activeProviderSearch: Job? = null
     private var lastSoulseekCandidate: SoulseekSearchCandidate? = null
@@ -355,6 +361,12 @@ class DownloadsViewModel @Inject constructor(
                 if (!fresh && !matchesActivePrompt && waitingForCheck().isEmpty()) return@collect
                 if (result.eventId != 0L) lastHandledVerificationEventId = result.eventId
                 handleSpotiFlacVerificationResult(result)
+            }
+        }
+        // Mirror live 30-minute active provider keys into the Downloads UI.
+        viewModelScope.launch {
+            spotiFlacEngine.activeKeyExpiries.collect { expiries ->
+                _state.update { it.copy(activeProviderKeyExpiries = expiries) }
             }
         }
         // Only show a set-aside verification prompt when no SpotiFLAC provider is ready.
@@ -530,8 +542,14 @@ class DownloadsViewModel @Inject constructor(
                 val pending = results.filter { it.pending && !it.authenticated }
                     .sortedByDescending { it.verificationUrl != null }
 
-                if (ready.isNotEmpty() || pending.isEmpty()) {
+                if (results.isEmpty()) {
+                    // Never treat an empty check result as confirmed ready or resume VERIFY jobs.
+                    _state.update { it.copy(isCheckingSpotiFlacVerification = false) }
+                } else if (ready.isNotEmpty() || pending.isEmpty()) {
                     manualVerifyQueue = emptyList()
+                    if (ready.isNotEmpty() && (waitingForCheck().isNotEmpty() || pending.isEmpty())) {
+                        viewModelScope.launch { withContext(NonCancellable) { queue.resume(DownloadWaits.VERIFY) } }
+                    }
                     _state.update { state ->
                         state.copy(
                             spotiFlacPreflightReady = true,
@@ -1601,7 +1619,11 @@ class DownloadsViewModel @Inject constructor(
     fun downloadSpotiFlacSearchResult(candidate: SpotiFlacSearchCandidate) = resolveSpotiFlacResult(candidate, thenDownload = true)
 
     private fun resolveSpotiFlacResult(candidate: SpotiFlacSearchCandidate, thenDownload: Boolean) {
-        if (_state.value.isIdentifying || _state.value.isSpotiFlacDownloading) return
+        if (_state.value.isSpotiFlacDownloading) return
+        // Cancel any in-flight live search or previous selection resolve so an explicit
+        // user tap on a result or Download button is never silently ignored.
+        spotiFlacSearchJob?.cancel()
+        spotiFlacResolveJob?.cancel()
         _state.update {
             it.copy(
                 isIdentifying = true,
@@ -1612,9 +1634,10 @@ class DownloadsViewModel @Inject constructor(
                 message = "Verifying ${candidate.displayName}…",
             )
         }
-        viewModelScope.launch {
+        spotiFlacResolveJob = viewModelScope.launch {
             try {
                 val track = repository.resolveSpotiFlacTrack(candidate)
+                if (_state.value.selectedSpotiFlacMetadataId != candidate.metadataId) return@launch
                 _state.update {
                     it.copy(
                         isIdentifying = false,
@@ -1623,7 +1646,7 @@ class DownloadsViewModel @Inject constructor(
                         message = buildString {
                             append("Track verified")
                             track.isrc?.let { code -> append(" · ISRC $code") }
-                            append(if (thenDownload) ". Starting the download." else ". Press Download below to start the lossless-provider download.")
+                            append(if (thenDownload) ". Starting the download." else ". Tap Get below to start downloading.")
                         },
                     )
                 }
@@ -1631,9 +1654,12 @@ class DownloadsViewModel @Inject constructor(
                     requestDownloadForIdentifiedTrack()
                 }
             } catch (cancelled: CancellationException) {
-                _state.update { it.copy(isIdentifying = false) }
+                if (_state.value.selectedSpotiFlacMetadataId == candidate.metadataId) {
+                    _state.update { it.copy(isIdentifying = false) }
+                }
                 throw cancelled
             } catch (e: Exception) {
+                if (_state.value.selectedSpotiFlacMetadataId != candidate.metadataId) return@launch
                 _state.update { it.copy(isIdentifying = false, identifiedTrack = null) }
                 fail(e, identifying = true)
             }
@@ -2065,6 +2091,8 @@ class DownloadsViewModel @Inject constructor(
      */
     private fun enqueueAndFollow(request: DownloadRequest, soulseekResults: List<SoulseekSearchCandidate> = emptyList()) {
         val f = Followed(request.kind, request.format, request.track.title.ifBlank { request.track.sourceTitle })
+        val token = ++nextSlotToken
+        slotTokens[f.slot] = token
         viewModelScope.launch {
             val mark = followed.mark()
             val id = try {
@@ -2072,8 +2100,15 @@ class DownloadsViewModel @Inject constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                clearProgress(f)
-                fail(e, failedSource = sourceOf(f.kind))
+                if (slotTokens[f.slot] == token) {
+                    clearProgress(f)
+                    fail(e, failedSource = sourceOf(f.kind))
+                }
+                return@launch
+            }
+            if (slotTokens[f.slot] != token) {
+                // User cancelled or replaced this slot while enqueue() was still writing to Room.
+                withContext(NonCancellable) { queue.cancel(id) }
                 return@launch
             }
             slots[f.slot] = id
@@ -2276,7 +2311,9 @@ class DownloadsViewModel @Inject constructor(
 
     /** Stops the song shown in [slot]: the queue stops its transfer and tidies its files. */
     private fun cancelSlot(slot: GetMusicRequests.Slot) {
-        val id = slots[slot] ?: return
+        // Invalidate any in-flight enqueueAndFollow for this slot even before its DB id is known.
+        slotTokens[slot] = ++nextSlotToken
+        val id = slots.remove(slot) ?: return
         followed.forget(id)
         needsYou.remove(id)
         viewModelScope.launch { withContext(NonCancellable) { queue.cancel(id) } }

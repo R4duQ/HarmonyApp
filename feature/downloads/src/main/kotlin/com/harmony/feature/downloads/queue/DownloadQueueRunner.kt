@@ -97,8 +97,13 @@ internal class DownloadQueueRunner @Inject constructor(
             finishCompletedGroups()
             val seen = bus.queueChanges.value
             val queued = dao.jobsIn(listOf(DownloadJobState.QUEUED.name)).map(DownloadJob::of)
-            val checkPending = dao.jobsIn(listOf(DownloadJobState.NEEDS_YOU.name)).any { it.reason == DownloadWaits.VERIFY }
-            when (val next = QueueOrder.next(queued, clock(), checkPending, offline)) {
+            val now = clock()
+            // Ignore stale verification holds older than VERIFY_HOLD_WINDOW_MS so an abandoned
+            // job from an earlier session never permanently freezes newly requested downloads.
+            val checkPending = dao.jobsIn(listOf(DownloadJobState.NEEDS_YOU.name)).any {
+                it.reason == DownloadWaits.VERIFY && (now - it.updatedAt) in 0L..VERIFY_HOLD_WINDOW_MS
+            }
+            when (val next = QueueOrder.next(queued, now, checkPending, offline)) {
                 is QueueOrder.Next.Run -> {
                     onJob(next.job)
                     try {
@@ -323,6 +328,9 @@ internal class DownloadQueueRunner @Inject constructor(
     companion object {
         /** A slow-down shorter than this is waited out with the notification up; a longer one ends the run. */
         const val MAX_WAIT_HERE_MS = 10 * 60_000L
+
+        /** How long a pending verification job holds back newer lossless jobs before expiring as stale. */
+        const val VERIFY_HOLD_WINDOW_MS = 10 * 60_000L
         const val MAX_ATTEMPTS = 2
         private const val MAX_MESSAGE = 2_000
         const val GROUP_RUNNING = "RUNNING"

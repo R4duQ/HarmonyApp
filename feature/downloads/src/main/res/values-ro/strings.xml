@@ -60,6 +60,8 @@
     <string name="get_checking">Verific…</string>
     <string name="get_verify_all_sources">Verifică toate sursele</string>
     <string name="get_verify_all_emergency_note">Sursele se verifică automat. Folosește doar dacă descărcările nu mai pornesc.</string>
+    <string name="get_active_keys_title">Chei active (30 min)</string>
+    <string name="get_active_key_pill">%1$s · %2$d min</string>
     <string name="get_failed_song">Nu am putut descărca „%1$s”.</string>
     <string name="get_failed">Nu am putut descărca melodia.</string>
     <string name="get_try_again">Încearcă din nou</string>

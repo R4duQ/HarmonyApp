@@ -92,8 +92,85 @@ internal class SpotiFlacVerificationTracker(private val ttlMs: Long) {
     }
 
     companion object {
+        /** How long a verified or recently delivering provider key stays trusted before re-checking. */
+        const val ACTIVE_KEY_TTL_MS = 30L * 60L * 1_000L
+        private const val CLOCK_SKEW_GUARD_MS = 60_000L
         private const val RECENT_EMPTY_CHALLENGE_GRACE_MS = 15_000L
         private val SUCCESS_STATUSES = setOf("ok", "success", "verified", "completed")
+
+        fun putActiveKeyExpiry(
+            existingJson: String?,
+            providerId: String,
+            nowWallMs: Long,
+            ttlMs: Long = ACTIVE_KEY_TTL_MS,
+        ): String {
+            val root = parseAndPruneActiveKeys(existingJson, nowWallMs, ttlMs)
+            val normalizedProvider = providerId.trim()
+            if (normalizedProvider.isNotEmpty() && ttlMs > 0L) {
+                val existingKey = findMatchingKey(root, normalizedProvider)
+                if (existingKey != null && existingKey != normalizedProvider) {
+                    root.remove(existingKey)
+                }
+                root.put(normalizedProvider, nowWallMs + ttlMs)
+            }
+            return root.toString()
+        }
+
+        fun removeActiveKeyExpiry(existingJson: String?, providerId: String?): String {
+            if (providerId.isNullOrBlank()) return "{}"
+            val root = runCatching {
+                existingJson?.trim()?.takeIf { it.startsWith("{") }?.let(::JSONObject) ?: JSONObject()
+            }.getOrDefault(JSONObject())
+            findMatchingKey(root, providerId)?.let(root::remove)
+            return root.toString()
+        }
+
+        fun readActiveKeyExpiries(
+            existingJson: String?,
+            nowWallMs: Long,
+            ttlMs: Long = ACTIVE_KEY_TTL_MS,
+        ): Map<String, Long> {
+            val root = parseAndPruneActiveKeys(existingJson, nowWallMs, ttlMs)
+            val result = LinkedHashMap<String, Long>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val expiresAt = root.optLong(key, 0L)
+                if (expiresAt > nowWallMs) {
+                    result[key] = expiresAt
+                }
+            }
+            return result
+        }
+
+        fun remainingActiveMinutes(expiresAtWallMs: Long, nowWallMs: Long): Int? {
+            val remainingMs = expiresAtWallMs - nowWallMs
+            if (remainingMs <= 0L) return null
+            return ((remainingMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+        }
+
+        private fun parseAndPruneActiveKeys(
+            existingJson: String?,
+            nowWallMs: Long,
+            ttlMs: Long,
+        ): JSONObject {
+            val root = runCatching {
+                existingJson?.trim()?.takeIf { it.startsWith("{") }?.let(::JSONObject) ?: JSONObject()
+            }.getOrDefault(JSONObject())
+            val maxValidFuture = ttlMs + CLOCK_SKEW_GUARD_MS
+            val expired = mutableListOf<String>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val expiresAt = root.optLong(key, 0L)
+                val remaining = expiresAt - nowWallMs
+                if (expiresAt <= 0L || remaining <= 0L || remaining > maxValidFuture) {
+                    expired += key
+                }
+            }
+            expired.forEach(root::remove)
+            return root
+        }
 
         fun putPersistedPendingState(
             existingJson: String?,

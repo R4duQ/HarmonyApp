@@ -123,7 +123,9 @@ internal object SpotiFlacFailures {
             type == "storage_error" || type == "permission" || type == "missing_output" ||
                 type.endsWith("_finalization_failed") || type == "flac_quality_limit_failed" -> SpotiFlacFailureKind.LOCAL
             // Untyped failures: go by what the message says, the way the runtime's own mapping does.
-            "429" in text || "rate limit" in text || "too many requests" in text -> SpotiFlacFailureKind.RATE_LIMITED
+            "429" in text || "rate limit" in text || "too many requests" in text ||
+                "503" in text || "server busy" in text || "temporarily unavailable" in text ||
+                "service unavailable" in text || "retry shortly" in text -> SpotiFlacFailureKind.RATE_LIMITED
             "timed out" in text || "timeout" in text -> SpotiFlacFailureKind.TIMEOUT
             "unable to resolve host" in text || "network" in text || "connection" in text -> SpotiFlacFailureKind.NO_NETWORK
             else -> SpotiFlacFailureKind.OTHER

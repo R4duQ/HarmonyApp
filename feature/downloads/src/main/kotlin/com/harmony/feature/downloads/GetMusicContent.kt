@@ -47,6 +47,12 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -283,6 +289,17 @@ internal fun SpotiFlacSongs(state: DownloadsViewModel.State, actions: GetMusicAc
                         )
                     }
                 }
+                state.identifiedTrack
+                    ?.takeIf { !state.isSpotiFlacDownloading && !state.isIdentifying }
+                    ?.let { track ->
+                        val label = track.title.ifBlank { track.sourceTitle }
+                        RoomButton(
+                            text = "${stringResource(R.string.get_get)} “$label”",
+                            onClick = actions.onGetIdentified,
+                            icon = Icons.Rounded.Download,
+                            fillWidth = true,
+                        )
+                    }
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -300,7 +317,8 @@ internal fun SpotiFlacSongs(state: DownloadsViewModel.State, actions: GetMusicAc
                 Text(stringResource(R.string.get_save_dolby_body), style = RoomType.bodySmall, color = r.muted)
             }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ActiveSourceKeysBar(state.activeProviderKeyExpiries)
             RoomButton(
                 stringResource(R.string.get_verify_all_sources),
                 onClick = actions.onVerifyAllProviders,
@@ -359,6 +377,72 @@ private fun ProviderReadiness(state: DownloadsViewModel.State, actions: GetMusic
             onAction = actions.onRefreshVerification,
         )
         else -> Unit
+    }
+}
+
+/**
+ * Discreet strip showing which lossless sources currently have an active 30-minute
+ * session key and how many minutes remain before the next automatic check.
+ * Renders nothing when no active key is tracked yet (keeping idle states clean).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ActiveSourceKeysBar(expiries: Map<String, Long>) {
+    if (expiries.isEmpty()) return
+    var nowMs by remember(expiries) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(expiries) {
+        while (expiries.values.any { it > nowMs }) {
+            delay(15_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val active = expiries.entries
+        .mapNotNull { (providerId, expiresAt) ->
+            SpotiFlacVerificationTracker.remainingActiveMinutes(expiresAt, nowMs)?.let { mins ->
+                providerId to mins
+            }
+        }
+        .sortedByDescending { it.second }
+    if (active.isEmpty()) return
+
+    val r = Room
+    Column(
+        Modifier.padding(horizontal = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            stringResource(R.string.get_active_keys_title),
+            style = RoomType.labelSmall,
+            color = r.muted,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            active.forEach { (providerId, mins) ->
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(r.surface)
+                        .border(1.dp, r.outline, RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(r.moss),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        stringResource(R.string.get_active_key_pill, providerName(providerId), mins),
+                        style = RoomType.bodySmall,
+                        color = r.ink,
+                    )
+                }
+            }
+        }
     }
 }
 

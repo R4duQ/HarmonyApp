@@ -111,4 +111,27 @@ class SpotiFlacVerificationTrackerTest {
         assertFalse(SpotiFlacVerificationTracker.parseGrantCompletion("not json").completed)
         assertFalse(SpotiFlacVerificationTracker.parseGrantCompletion("").completed)
     }
+
+    @Test
+    fun activeKeyTimerPersistsPerProviderAndExpiresCleanly() {
+        val ttl = SpotiFlacVerificationTracker.ACTIVE_KEY_TTL_MS
+        var json: String? = null
+        json = SpotiFlacVerificationTracker.putActiveKeyExpiry(json, "tidal-web", nowWallMs = 10_000L, ttlMs = ttl)
+        json = SpotiFlacVerificationTracker.putActiveKeyExpiry(json, "qobuz-web", nowWallMs = 60_000L, ttlMs = ttl)
+
+        val activeAtMid = SpotiFlacVerificationTracker.readActiveKeyExpiries(json, nowWallMs = 15 * 60_000L, ttlMs = ttl)
+        assertEquals(2, activeAtMid.size)
+        assertEquals(16, SpotiFlacVerificationTracker.remainingActiveMinutes(activeAtMid["tidal-web"]!!, 15 * 60_000L))
+        assertEquals(16, SpotiFlacVerificationTracker.remainingActiveMinutes(activeAtMid["qobuz-web"]!!, 15 * 60_000L))
+
+        val afterInvalidate = SpotiFlacVerificationTracker.removeActiveKeyExpiry(json, "TIDAL-WEB")
+        val remainingAfterInvalidate = SpotiFlacVerificationTracker.readActiveKeyExpiries(afterInvalidate, nowWallMs = 15 * 60_000L, ttlMs = ttl)
+        assertNull(remainingAfterInvalidate["tidal-web"])
+        assertTrue(remainingAfterInvalidate.containsKey("qobuz-web"))
+
+        val afterExpiry = SpotiFlacVerificationTracker.readActiveKeyExpiries(json, nowWallMs = 10_000L + ttl + 1L, ttlMs = ttl)
+        assertNull(afterExpiry["tidal-web"])
+        assertTrue(afterExpiry.containsKey("qobuz-web"))
+        assertNull(SpotiFlacVerificationTracker.remainingActiveMinutes(10_000L, 10_000L))
+    }
 }
