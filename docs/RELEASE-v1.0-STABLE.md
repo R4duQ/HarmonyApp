@@ -4,6 +4,15 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 203 — Smoother queue dragging, volume in sync with Windows
+
+Everything from build 202, plus:
+
+- **Dragging a song to the top of the queue keeps scrolling** while you hold it at the
+  edge, and the list no longer jumps while rows swap.
+- **Harmony for Windows shows the right volume** when you turn it up or down from the
+  phone: the number and the slider follow, not only the sound.
+
 ## Build 202 — Every lossless source checked for you
 
 Everything from build 201, plus:
