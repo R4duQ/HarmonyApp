@@ -142,9 +142,10 @@ class PhoneRemote(
         val prev = _phone.value
         var next = linked
         val expVol = expectVolume
+        val wasExpectingVolume = expVol != null
         if (next != null && expVol != null) {
             val reported = next.nowPlaying.volume
-            if (now < expectVolumeUntil && reported != null && kotlin.math.abs(reported - expVol) > 0.03f) {
+            if (now < expectVolumeUntil && reported != null && kotlin.math.abs(reported - expVol) > 0.05f) {
                 next = next.copy(nowPlaying = next.nowPlaying.copy(volume = expVol))
             } else {
                 expectVolume = null
@@ -156,7 +157,7 @@ class PhoneRemote(
         val reportedVol = next?.nowPlaying?.volume
         val prevVol = prev?.nowPlaying?.volume
         if (next != null && reportedVol != null && prev != null && prev.token == next.token && prevVol != null &&
-            kotlin.math.abs(reportedVol - prevVol) > 0.015f && expectVolume == null
+            kotlin.math.abs(reportedVol - prevVol) > 0.015f && !wasExpectingVolume && expectVolume == null
         ) {
             onPhoneVolume?.invoke(next.phoneName, reportedVol)
         }

@@ -195,4 +195,27 @@ class PhoneLinkTest {
         val c = LinkCommands(listOf(LinkCommand(3, LinkAction.SEEK, 12_000), LinkCommand(4, LinkAction.REPEAT)), 4)
         assertEquals(c, LinkCommands.fromJson(c.toJson()))
     }
+
+    @Test fun invalidOrNullVolumeIsIgnoredInsteadOfNaN() {
+        val valid = np("a").copy(volume = 0.65f)
+        assertEquals(0.65f, PhoneNowPlaying.fromJson(valid.toJson())?.volume)
+
+        val nanVolume = np("a").copy(volume = Float.NaN)
+        assertNull(PhoneNowPlaying.fromJson(nanVolume.toJson())?.volume)
+
+        val nullJson = """{"phone":"Pixel","positionMs":0,"durationMs":1000,"playing":true,"shuffle":false,"repeat":"off","volume":null}"""
+        assertNull(PhoneNowPlaying.fromJson(nullJson)?.volume)
+
+        val badJson = """{"phone":"Pixel","positionMs":0,"durationMs":1000,"playing":true,"shuffle":false,"repeat":"off","volume":"oops"}"""
+        assertNull(PhoneNowPlaying.fromJson(badJson)?.volume)
+
+        val cmdValid = LinkCommand(1, LinkAction.VOLUME, volume = 0.4f)
+        assertEquals(0.4f, LinkCommand.fromJson(cmdValid.toJsonObject())?.volume)
+
+        val cmdNan = LinkCommand(2, LinkAction.VOLUME, volume = Float.NaN)
+        assertNull(LinkCommand.fromJson(cmdNan.toJsonObject())?.volume)
+
+        val cmdNull = org.json.JSONObject("""{"seq":3,"action":"volume","volume":null}""")
+        assertNull(LinkCommand.fromJson(cmdNull)?.volume)
+    }
 }

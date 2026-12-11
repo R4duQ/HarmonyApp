@@ -403,6 +403,8 @@ internal fun QueueSheetContent(
             .collectLatest { active ->
                 if (!active) return@collectLatest
                 var lastFrameNanos = 0L
+                var stalledFrames = 0
+                val maxStalledFrames = 5
                 while (draggedKey == activeKey) {
                     if (computeAutoScrollSpeed() == 0f) break
                     val frameTimeNanos = withFrameNanos { it }
@@ -418,7 +420,14 @@ internal fun QueueSheetContent(
                     if (speed == 0f) break
 
                     val consumed = listState.scrollBy(speed * dtSec)
-                    if (consumed == 0f) continue
+                    // A layout pass triggered by holdViewport()/requestScrollToItem can make
+                    // scrollBy return 0f for a single frame, so allow a brief retry before
+                    // breaking out of a genuinely stuck viewport.
+                    if (consumed == 0f) {
+                        if (++stalledFrames >= maxStalledFrames) break
+                        continue
+                    }
+                    stalledFrames = 0
                     updateSwapFromFingerPosition()
                 }
             }

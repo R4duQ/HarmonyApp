@@ -285,9 +285,9 @@ private fun VolumePanel(
         }
         // The volume: − slider + and the number.
         Row(Modifier.rise(t, 1).padding(top = 14.dp).fillMaxWidth().height(28.dp), verticalAlignment = Alignment.CenterVertically) {
-            SmallRound(RichIcons.Minus, "Quieter", { if (onPhone) app.setPhoneVolume(volume - 0.05f) else app.setVolumeLimited(volume - 0.02f) }, 24.dp, modifier = Modifier.background(c.soft, CircleShape), tint = c.ink)
+            SmallRound(RichIcons.Minus, "Quieter", { if (onPhone) app.setPhoneVolume(volume - 0.07f) else app.setVolumeLimited(volume - 0.02f) }, 24.dp, modifier = Modifier.background(c.soft, CircleShape), tint = c.ink)
             BigVolume(volume, if (onPhone) 1f else comfort / 100f, if (onPhone) 1f else safety / 100f, { if (onPhone) app.setPhoneVolume(it) else app.setVolumeLimited(it) }, Modifier.padding(horizontal = 10.dp).weight(1f).height(28.dp))
-            SmallRound(RichIcons.Plus, "Louder", { if (onPhone) app.setPhoneVolume(volume + 0.05f) else app.setVolumeLimited(volume + 0.02f) }, 24.dp, modifier = Modifier.background(c.soft, CircleShape), tint = c.ink)
+            SmallRound(RichIcons.Plus, "Louder", { if (onPhone) app.setPhoneVolume(volume + 0.07f) else app.setVolumeLimited(volume + 0.02f) }, 24.dp, modifier = Modifier.background(c.soft, CircleShape), tint = c.ink)
             Heading((volume * 100).roundToInt().toString(), 26.sp, Modifier.padding(start = 12.dp).width(42.dp))
         }
         // Limits.

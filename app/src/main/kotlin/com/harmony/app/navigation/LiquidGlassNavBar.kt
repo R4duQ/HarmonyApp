@@ -5,6 +5,11 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -15,15 +20,17 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -50,7 +57,11 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -70,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import com.harmony.core.ui.theme.Room
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /*
@@ -257,8 +269,88 @@ private class GlassLayout(val width: Float, val count: Int, val isRtl: Boolean) 
         val ltr = Glass.FIRST_CENTRE + step * slot
         return if (isRtl) width - ltr else ltr
     }
+    fun slotAt(xDp: Float): Float {
+        if (count <= 1 || step <= 0f) return 0f
+        val ltrX = if (isRtl) width - xDp else xDp
+        return ((ltrX - Glass.FIRST_CENTRE) / step).coerceIn(0f, (count - 1).toFloat())
+    }
     fun rest(selected: Int) = GlassPose(selected.toFloat(), 1f, FloatArray(count) { if (it == selected) 1f else 0f })
 }
+
+internal enum class SystemNavMode { BUTTONS, GESTURE_PILL, FULLSCREEN_SWIPE }
+
+internal data class AdaptiveNavBarMetrics(
+    val mode: SystemNavMode,
+    val barHeight: Dp,
+    val bottomInset: Dp,
+)
+
+internal fun resolveAdaptiveNavBarMetrics(
+    navBottomDp: Dp,
+    tappableBottomDp: Dp,
+    screenHeightDp: Int,
+    screenWidthDp: Int,
+): AdaptiveNavBarMetrics {
+    val isCompact = screenHeightDp < 700 || screenWidthDp < 360
+    val isTall = screenHeightDp >= 860 && screenWidthDp >= 400
+    return when {
+        tappableBottomDp >= 24.dp || navBottomDp >= 36.dp -> AdaptiveNavBarMetrics(
+            mode = SystemNavMode.BUTTONS,
+            barHeight = when {
+                isCompact -> 60.dp
+                isTall -> 66.dp
+                else -> 64.dp
+            },
+            bottomInset = navBottomDp.coerceAtLeast(0.dp),
+        )
+        navBottomDp >= 10.dp -> AdaptiveNavBarMetrics(
+            mode = SystemNavMode.GESTURE_PILL,
+            barHeight = when {
+                isCompact -> 64.dp
+                isTall -> 72.dp
+                else -> 68.dp
+            },
+            bottomInset = navBottomDp,
+        )
+        else -> AdaptiveNavBarMetrics(
+            mode = SystemNavMode.FULLSCREEN_SWIPE,
+            barHeight = when {
+                isCompact -> 64.dp
+                isTall -> 72.dp
+                else -> 68.dp
+            },
+            bottomInset = navBottomDp.coerceAtLeast(8.dp),
+        )
+    }
+}
+
+internal fun resolveSwipeTargetTab(
+    startSelected: Int,
+    startX: Float,
+    endX: Float,
+    endSlot: Float,
+    tabCount: Int,
+    isRtl: Boolean,
+    flickThresholdPx: Float,
+): Int {
+    if (tabCount <= 1) return 0
+    val hovered = endSlot.roundToInt().coerceIn(0, tabCount - 1)
+    if (hovered != startSelected) return hovered
+    val deltaX = endX - startX
+    val signedDelta = if (isRtl) -deltaX else deltaX
+    return if (abs(signedDelta) >= flickThresholdPx) {
+        (startSelected + if (signedDelta > 0f) 1 else -1).coerceIn(0, tabCount - 1)
+    } else {
+        startSelected
+    }
+}
+
+private fun dragGlassPose(slot: Float, stretch: Float, count: Int): GlassPose =
+    GlassPose(
+        carrier = slot,
+        stretch = stretch,
+        lift = FloatArray(count) { i -> (1f - abs(i - slot)).coerceIn(0f, 1f) },
+    )
 
 private fun seg(t: Float, start: Float, end: Float, e: Easing): Float =
     e.transform(((t - start) / (end - start)).coerceIn(0f, 1f))
@@ -310,6 +402,8 @@ fun LiquidGlassNavBar(
     gestureInset: Dp? = null,
     /** The page ground colour shown inside the bar's top notch. */
     notchColor: Color = Room.ground,
+    /** Optional explicit height for the interactive bar row above the bottom inset. */
+    barHeight: Dp? = null,
 ) {
     if (tabs.isEmpty()) return
     val selected = selectedIndex.coerceIn(0, tabs.lastIndex)
@@ -318,6 +412,19 @@ fun LiquidGlassNavBar(
         TextStyle(fontFamily = InterMedium, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 1.3.em, color = Glass.Mint)
     }
     val density = LocalDensity.current
+    val config = LocalConfiguration.current
+    val navBottomDp = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+    val tappableBottomDp = with(density) { WindowInsets.tappableElement.getBottom(this).toDp() }
+    val adaptive = remember(navBottomDp, tappableBottomDp, config.screenHeightDp, config.screenWidthDp) {
+        resolveAdaptiveNavBarMetrics(
+            navBottomDp = navBottomDp,
+            tappableBottomDp = tappableBottomDp,
+            screenHeightDp = config.screenHeightDp,
+            screenWidthDp = config.screenWidthDp,
+        )
+    }
+    val resolvedBarHeight = barHeight ?: if (gestureInset != null) Glass.BAR_H.dp else adaptive.barHeight
+    val resolvedBottomInset = gestureInset ?: adaptive.bottomInset
     val labels = remember(tabs, density) { tabs.map { measurer.measure(it.label, labelStyle) } }
     val glyphs = remember(tabs) {
         tabs.map { tab -> tab.glyph.strokes.map { PathParser().parsePathString(it.path).toPath() } }
@@ -327,6 +434,9 @@ fun LiquidGlassNavBar(
     }
     val still = com.harmony.core.ui.theme.reducedMotion
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val currentSelected by rememberUpdatedState(selected)
+    val currentOnSelect by rememberUpdatedState(onSelect)
+    val haptics = LocalHapticFeedback.current
 
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val layout = remember(maxWidth, tabs.size, isRtl) { GlassLayout(maxWidth.value, tabs.size, isRtl) }
@@ -334,7 +444,27 @@ fun LiquidGlassNavBar(
         var from by remember(layout) { mutableStateOf(layout.rest(selected)) }
         var target by remember(layout) { mutableStateOf(selected) }
         var hop by remember { mutableStateOf(hopBetween(0, 1)) }
-        LaunchedEffect(selected, layout) {
+        var dragPose by remember(layout) { mutableStateOf<GlassPose?>(null) }
+        var dragHandoff by remember(layout) { mutableStateOf(false) }
+        var settleTrigger by remember(layout) { mutableIntStateOf(0) }
+        LaunchedEffect(selected, layout, settleTrigger) {
+            if (dragHandoff) {
+                dragHandoff = false
+                val changedTab = selected != target
+                val dist = abs(from.carrier - selected.toFloat())
+                hop = Hop(
+                    duration = (200f + 160f * dist).coerceIn(200f, 450f),
+                    peak = 70f,
+                    leave = 90f,
+                    arrive = 110f,
+                )
+                target = selected
+                clock.snapTo(0f)
+                val end = if (changedTab) hop.duration + SETTLE_MS else hop.duration
+                if (still) clock.snapTo(end)
+                else clock.animateTo(end, tween(end.toInt().coerceAtLeast(0), easing = LinearEasing))
+                return@LaunchedEffect
+            }
             if (selected != target) {
                 // From wherever the bar is now, even mid-change.
                 from = pose(from, target, clock.value, hop, layout)
@@ -366,6 +496,26 @@ fun LiquidGlassNavBar(
                         tabCount = layout.count,
                     )
                     onDrawBehind {
+                        val activeDrag = dragPose
+                        if (activeDrag != null) {
+                            cache.pose.carrier = activeDrag.carrier
+                            cache.pose.stretch = activeDrag.stretch
+                            for (i in cache.pose.lift.indices) {
+                                cache.pose.lift[i] = activeDrag.lift.getOrElse(i) { 0f }
+                            }
+                            drawGlass(
+                                cache = cache,
+                                layout = layout,
+                                tabs = tabs,
+                                glyphs = glyphs,
+                                strokeStyles = strokeStyles,
+                                labels = labels,
+                                landed = -1,
+                                settling = 0f,
+                                notchColor = notchColor,
+                            )
+                            return@onDrawBehind
+                        }
                         val t = clock.value
                         val currentHop = hop
                         val currentTarget = target
@@ -386,23 +536,89 @@ fun LiquidGlassNavBar(
                 },
         )
         Column(Modifier.fillMaxWidth()) {
-            Row(Modifier.fillMaxWidth().height(Glass.BAR_H.dp).selectableGroup()) {
+            val densityPx = density.density.coerceAtLeast(1f)
+            val flickThresholdPx = 24f * densityPx
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(resolvedBarHeight)
+                    .pointerInput(layout, densityPx) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val startX = down.position.x
+                            var smoothedStretch = 1f
+                            val dragStart = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
+                                change.consume()
+                            } ?: return@awaitEachGesture
+                            var lastX = dragStart.position.x
+                            val startSelected = currentSelected
+                            val startSlot = layout.slotAt(lastX / densityPx)
+                            var lastHapticIdx = startSlot.roundToInt().coerceIn(0, layout.count - 1)
+                            dragPose = dragGlassPose(startSlot, 1.02f, layout.count)
+                            if (lastHapticIdx != startSelected) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            val completed = horizontalDrag(down.id) { change ->
+                                val x = change.position.x
+                                val dxDp = abs(x - lastX) / densityPx
+                                lastX = x
+                                val targetStretch = 1f + (dxDp / 24f).coerceAtMost(0.05f)
+                                smoothedStretch = smoothedStretch * 0.6f + targetStretch * 0.4f
+                                val s = layout.slotAt(x / densityPx)
+                                dragPose = dragGlassPose(s, smoothedStretch, layout.count)
+                                val hoveredIdx = s.roundToInt().coerceIn(0, layout.count - 1)
+                                if (hoveredIdx != lastHapticIdx) {
+                                    lastHapticIdx = hoveredIdx
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                change.consume()
+                            }
+                            val finalPose = dragPose
+                            if (finalPose != null) {
+                                from = finalPose
+                                dragHandoff = true
+                                dragPose = null
+                                if (completed) {
+                                    val targetTab = resolveSwipeTargetTab(
+                                        startSelected = startSelected,
+                                        startX = startX,
+                                        endX = lastX,
+                                        endSlot = finalPose.carrier,
+                                        tabCount = layout.count,
+                                        isRtl = layout.isRtl,
+                                        flickThresholdPx = flickThresholdPx,
+                                    )
+                                    if (targetTab != currentSelected) {
+                                        currentOnSelect(targetTab)
+                                    } else {
+                                        settleTrigger++
+                                    }
+                                } else {
+                                    settleTrigger++
+                                }
+                            }
+                        }
+                    }
+                    .selectableGroup(),
+            ) {
                 tabs.forEachIndexed { i, tab ->
                     Box(
                         Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .selectable(selected = i == selected, role = Role.Tab, onClick = { onSelect(i) })
+                            .selectable(
+                                selected = i == selected,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.Tab,
+                                onClick = { if (dragPose == null) onSelect(i) },
+                            )
                             .semantics { contentDescription = tab.label },
                     )
                 }
             }
             // The bar runs on under the gesture handle to the screen's edge.
-            Spacer(
-                Modifier.fillMaxWidth().then(
-                    if (gestureInset != null) Modifier.height(gestureInset) else Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars),
-                ),
-            )
+            Spacer(Modifier.fillMaxWidth().height(resolvedBottomInset))
         }
     }
 }
@@ -496,12 +712,13 @@ private class GlassDrawCache(
     val jadeLeft = if (isRtl) w - (jx + 231f) else jx
     val jadeRight = if (isRtl) w - jx else jx + 231f
 
+    private val bottomCorner = Glass.CORNER.coerceAtMost(h * 0.45f)
     val surfacePath = Path().apply {
         addRoundRect(
             RoundRect(
                 0f, 0f, w, h,
                 topLeftCornerRadius = CornerRadius.Zero, topRightCornerRadius = CornerRadius.Zero,
-                bottomLeftCornerRadius = CornerRadius(Glass.CORNER), bottomRightCornerRadius = CornerRadius(Glass.CORNER),
+                bottomLeftCornerRadius = CornerRadius(bottomCorner), bottomRightCornerRadius = CornerRadius(bottomCorner),
             ),
         )
     }
@@ -512,12 +729,13 @@ private class GlassDrawCache(
     val surfaceShadowLightPaint = blurPaint(Color(182, 233, 207).copy(alpha = 0.16f), 2f, u)
 
     // The rim: 0.9 inside the rounded shape.
+    private val rimBottomCorner = (bottomCorner - 0.45f).coerceAtLeast(0f)
     val rimPath = Path().apply {
         addRoundRect(
             RoundRect(
                 0.45f, 0.45f, (w - 0.45f).coerceAtLeast(0.45f), (h - 0.45f).coerceAtLeast(0.45f),
                 topLeftCornerRadius = CornerRadius.Zero, topRightCornerRadius = CornerRadius.Zero,
-                bottomLeftCornerRadius = CornerRadius(Glass.CORNER - 0.45f), bottomRightCornerRadius = CornerRadius(Glass.CORNER - 0.45f),
+                bottomLeftCornerRadius = CornerRadius(rimBottomCorner), bottomRightCornerRadius = CornerRadius(rimBottomCorner),
             ),
         )
     }

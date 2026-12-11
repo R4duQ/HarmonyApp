@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -675,14 +676,11 @@ class OnlineMixCoordinator(
     ): PrepareOutcome? = coroutineScope {
         val preparation = async { preparer.prepare(track, progress) }
         val playbackWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
-            while (true) {
-                busy.first { it }
-                if (busyGraceMs > 0L) {
-                    delay(busyGraceMs)
-                    if (!busy.value) continue
+            busy.collectLatest { isBusy ->
+                if (isBusy) {
+                    if (busyGraceMs > 0L) delay(busyGraceMs)
+                    preparation.cancel(PlaybackBusyCancellation())
                 }
-                preparation.cancel(PlaybackBusyCancellation())
-                break
             }
         }
         val skipWatcher = launch(start = CoroutineStart.UNDISPATCHED) {

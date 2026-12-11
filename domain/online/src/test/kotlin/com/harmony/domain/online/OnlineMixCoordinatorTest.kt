@@ -357,6 +357,48 @@ class OnlineMixCoordinatorTest {
         advanceUntilIdle()
         assertTrue(c.state.value.candidates.none { it.videoId.startsWith("r2") })
     }
+
+    @Test
+    fun busyGraceRequiresContinuousBufferingBeforeCancelling() = runTest {
+        var cancelled = false
+        val blocking = CompletableDeferred<Unit>()
+        val preparer = FakePreparer { track ->
+            if (!cancelled) {
+                try { blocking.await() } finally { cancelled = true }
+            }
+            FakePreparer.ready(track)
+        }
+        val scope = CoroutineScope(StandardTestDispatcher(testScheduler) + SupervisorJob()).also { scopes += it }
+        val c = OnlineMixCoordinator(
+            FakeCatalog({ CatalogResult.Ok(listOf(SEED_SONG)) }, { CatalogResult.Ok(RADIO) }),
+            preparer,
+            LocalCopies.NONE,
+            scope,
+            clock = { testScheduler.currentTime },
+            busyGraceMs = 2_500L,
+        )
+        c.start(key, MixSource.ONLINE, SEED) { emptySet() }
+        runCurrent()
+        assertEquals(CandidateStage.PREPARING, c.state.value.candidates.first().stage)
+
+        // Flicker busy -> idle -> busy across the original 2.5s mark: must NOT cancel
+        // because the playback was not continuously busy for 2.5s.
+        c.setPlaybackBusy(true)
+        advanceTimeBy(500)
+        runCurrent()
+        c.setPlaybackBusy(false)
+        advanceTimeBy(1_800)
+        runCurrent()
+        c.setPlaybackBusy(true)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertFalse("intermittent buffering must not cancel preparation", cancelled)
+
+        // Staying busy for the full 2.5s from the second busy pulse DOES cancel.
+        advanceTimeBy(1_500)
+        runCurrent()
+        assertTrue("continuous buffering for busyGraceMs must cancel preparation", cancelled)
+    }
 }
 
 /** Whatever the platform throws, the online side reports it and the app goes on. */

@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -58,10 +60,20 @@ class OnlineMixPreparer @Inject constructor(
     private val playback: PlaybackController,
 ) : CandidatePreparer {
     private val cache = OnlineCache(File(context.cacheDir, OnlineSongs.CACHE_DIR))
+    private val inFlight = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val engine: SpotiFlacDownloadEngine get() = engineLazy.get()
     private val downloads: MusicDownloadRepository get() = downloadsLazy.get()
 
     override suspend fun prepare(track: CatalogTrack, onProgress: (Float?) -> Unit): PrepareOutcome = withContext(Dispatchers.IO) {
+        inFlight.add(track.videoId)
+        try {
+            prepareInternal(track, onProgress)
+        } finally {
+            inFlight.remove(track.videoId)
+        }
+    }
+
+    private suspend fun prepareInternal(track: CatalogTrack, onProgress: (Float?) -> Unit): PrepareOutcome = withContext(Dispatchers.IO) {
         val target = OnlineSongs.fileFor(context.cacheDir, track.videoId)
         cached(target, track)?.let { return@withContext PrepareOutcome.Ready(it) }
 
@@ -157,9 +169,10 @@ class OnlineMixPreparer @Inject constructor(
     /** Clears cached online mix files not currently in the queue. Call off the main thread. */
     fun clearUnusedCache(): Int = cache.clearUnused(inUse())
 
-    /** The online songs in the queue now: their files are never evicted. */
+    /** The online songs in the queue or currently being prepared: their files are never evicted. */
     private fun inUse(): Set<String> =
         playback.playerState.value.queue.mapNotNullTo(HashSet()) { OnlineSongs.keyOf(it.uri)?.let(OnlineSongs::videoIdOf) }
+            .apply { addAll(inFlight) }
 
     private companion object {
         const val BUSY_RETRY_MS = 60_000L

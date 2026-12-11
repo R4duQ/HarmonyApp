@@ -59,7 +59,7 @@ data class PhoneNowPlaying(
         .put("hasPrevious", hasPrevious)
         .put("hasNext", hasNext)
         .putOpt("library", library?.toJsonObject())
-        .apply { volume?.let { put("volume", it.coerceIn(0f, 1f).toDouble()) } }
+        .apply { volume?.takeIf { it.isFinite() }?.let { put("volume", it.coerceIn(0f, 1f).toDouble()) } }
         .toString()
 
     companion object {
@@ -76,7 +76,7 @@ data class PhoneNowPlaying(
                 hasPrevious = o.optBoolean("hasPrevious", true),
                 hasNext = o.optBoolean("hasNext", true),
                 library = o.optJSONObject("library")?.let { LibraryOffer.fromJson(it) },
-                volume = if (o.has("volume")) o.optDouble("volume").toFloat().coerceIn(0f, 1f) else null,
+                volume = if (!o.isNull("volume")) o.optDouble("volume").takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 1f) else null,
             )
         }.getOrNull()
     }
@@ -108,7 +108,7 @@ data class LinkCommand(
         .putOpt("positionMs", positionMs)
         .apply { if (songIds.isNotEmpty()) put("songs", JSONArray().apply { songIds.forEach { put(it) } }) }
         .putOpt("index", index)
-        .apply { volume?.let { put("volume", it.coerceIn(0f, 1f).toDouble()) } }
+        .apply { volume?.takeIf { it.isFinite() }?.let { put("volume", it.coerceIn(0f, 1f).toDouble()) } }
 
     companion object {
         fun fromJson(o: JSONObject): LinkCommand? = runCatching {
@@ -119,7 +119,7 @@ data class LinkCommand(
                 positionMs = if (o.has("positionMs")) o.getLong("positionMs") else null,
                 songIds = if (songs == null) emptyList() else List(songs.length()) { songs.getLong(it) },
                 index = if (o.has("index")) o.getInt("index") else null,
-                volume = if (o.has("volume")) o.optDouble("volume").toFloat().coerceIn(0f, 1f) else null,
+                volume = if (!o.isNull("volume")) o.optDouble("volume").takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 1f) else null,
             )
         }.getOrNull()
     }

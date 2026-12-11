@@ -88,7 +88,8 @@ internal class OnlineCache(private val dir: File) {
         val files = dir.listFiles { f -> f.isFile && (f.name.endsWith(".flac") || f.name.endsWith(".part")) } ?: return 0
         var removed = 0
         for (f in files) {
-            if (f.nameWithoutExtension in inUse) continue
+            val videoId = f.name.removeSuffix(".part").removeSuffix(".flac")
+            if (videoId in inUse) continue
             if (f.delete()) removed++
         }
         return removed

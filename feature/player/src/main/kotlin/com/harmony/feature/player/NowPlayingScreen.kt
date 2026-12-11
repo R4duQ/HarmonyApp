@@ -262,15 +262,18 @@ fun NowPlayingScreen(
                     com.harmony.domain.playback.VolumeOrigin.PHONE -> "Volum telefon: ${it.percent}% · sincronizat cu ${it.targetName}"
                 }
             }
-            it.seq to text
+            ((connectState.active != null) to it.seq) to text
         }
     }
+    var lastShownVolumeKey by remember { mutableStateOf(activeVolumeText?.first) }
     var shownVolumeBanner by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(activeVolumeText?.first) {
-        val msg = activeVolumeText?.second ?: return@LaunchedEffect
-        shownVolumeBanner = msg
+        val current = activeVolumeText ?: return@LaunchedEffect
+        if (current.first == lastShownVolumeKey) return@LaunchedEffect
+        lastShownVolumeKey = current.first
+        shownVolumeBanner = current.second
         kotlinx.coroutines.delay(2_200L)
-        if (shownVolumeBanner == msg) shownVolumeBanner = null
+        if (shownVolumeBanner == current.second) shownVolumeBanner = null
     }
     val onlineMix by viewModel.onlineMix.collectAsStateWithLifecycle()
     // A handoff that ended unsure asks where the music should be (Universal Queue, stage 10).

@@ -254,6 +254,9 @@ class PhoneLink @Inject constructor(
         lastObservedVolume = readPhoneVolume()
         val volumeReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
+                val stream = intent?.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, AudioManager.STREAM_MUSIC)
+                    ?: AudioManager.STREAM_MUSIC
+                if (stream != AudioManager.STREAM_MUSIC) return
                 val vol = readPhoneVolume()
                 if (kotlin.math.abs(vol - lastObservedVolume) < 0.005f) return
                 lastObservedVolume = vol
@@ -272,7 +275,7 @@ class PhoneLink @Inject constructor(
         }
         val volumeFilter = IntentFilter(VOLUME_CHANGED_ACTION)
         val receiverRegistered = runCatching {
-            ContextCompat.registerReceiver(context, volumeReceiver, volumeFilter, ContextCompat.RECEIVER_EXPORTED)
+            ContextCompat.registerReceiver(context, volumeReceiver, volumeFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
             true
         }.getOrDefault(false)
 
@@ -289,6 +292,7 @@ class PhoneLink @Inject constructor(
             ended.await()
         } finally {
             if (receiverRegistered) runCatching { context.unregisterReceiver(volumeReceiver) }
+            _volumeFeedback.value = null
             watcher.cancel()
             libraryWatch.cancel()
             offer = null
@@ -467,6 +471,7 @@ class PhoneLink @Inject constructor(
         const val MAX_COVER_BYTES = 2_000_000
         const val MAX_COVER_URLS = 48
         const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
+        const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
         const val REMOTE_VOLUME_SUPPRESS_MS = 600L
         val LOSSLESS = setOf("FLAC", "WAV", "ALAC", "AIFF", "APE", "WV")
     }
