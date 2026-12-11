@@ -68,7 +68,12 @@ data class SpotiFlacVerificationChallenge(
     val instructions: String? = null,
     /** Redacted JSON only. Never place provider credentials/cookies/tokens here. */
     val safeDetails: String? = null,
-)
+    /** The check itself failed (source not loaded, no connection): unknown, not ready. */
+    val checkFailed: Boolean = false,
+) {
+    /** Can be used for downloads right now: checked, and signed in or needing no check. */
+    val usable: Boolean get() = !checkFailed && (authenticated || !pending)
+}
 
 
 

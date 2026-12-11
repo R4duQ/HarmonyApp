@@ -100,16 +100,25 @@ class DiscoveryDownloadViewModel @Inject constructor(
                     }
                 }
                 else -> {
-                    providerCheck.value = ProviderCheck.Checking("Checking verification…")
+                    providerCheck.value = ProviderCheck.Checking("Verifying lossless sources…")
                     val batch = repository.state.value.batches.first { it.id == id }
                     val song = batch.songs.firstOrNull { it.key !in batch.uris && it.key !in batch.skipped }
                     if (song != null) spoti.rememberPendingVerificationTrackFor(identifiedDiscoverySong(song), SpotiFlacRequestOwner.DISCOVERY_DOWNLOAD)
-                    val challenge = withTimeout(20_000) { spoti.getVerificationChallenge(batch.verificationProvider ?: "tidal-web") }
-                    when {
-                        challenge.authenticated || !challenge.pending -> ProviderCheck.Ready
-                        challenge.verificationUrl != null -> ProviderCheck.ActionNeeded(
-                            challenge.instructions ?: "The provider needs you to verify in your browser. Come back here afterwards.", challenge.verificationUrl)
-                        else -> ProviderCheck.Failed("The provider asked for verification but gave no link. Try again later.")
+                    val results = withTimeout(20_000) { spoti.verifyAllProviders(forceRefresh = false) }
+                    val pending = results.filter { it.pending && !it.authenticated }
+                        .sortedByDescending { it.verificationUrl != null }
+                    if (results.isEmpty() || results.any { it.usable }) {
+                        ProviderCheck.Ready
+                    } else {
+                        val challenge = pending.first()
+                        if (challenge.verificationUrl != null) {
+                            ProviderCheck.ActionNeeded(
+                                challenge.instructions ?: "All lossless sources need verification in your browser. Come back here afterwards.",
+                                challenge.verificationUrl,
+                            )
+                        } else {
+                            ProviderCheck.Failed("All lossless sources asked for verification but gave no link. Try again later.")
+                        }
                     }
                 }
             }

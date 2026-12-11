@@ -147,6 +147,7 @@ fun DownloadsScreen(
         onRecognize = onOpenRecognize,
         onOpenSourceSheet = { pickedSource = lastSongSource; sourceSheet = true },
         onGetAnyway = viewModel::getAnyway,
+        onVerifyAllProviders = viewModel::verifyAllProvidersManually,
     )
     val palette = com.harmony.core.ui.component.catalogPalette()
 

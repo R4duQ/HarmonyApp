@@ -110,6 +110,7 @@ internal class GetMusicActions(
     val onRecognize: () -> Unit = {},
     val onOpenSourceSheet: () -> Unit = {},
     val onGetAnyway: () -> Unit = {},
+    val onVerifyAllProviders: () -> Unit = {},
 )
 
 /** A provider id ("tidal-hifi") as the listener knows it ("Tidal"). */
@@ -299,6 +300,21 @@ internal fun SpotiFlacSongs(state: DownloadsViewModel.State, actions: GetMusicAc
                 Text(stringResource(R.string.get_save_dolby_body), style = RoomType.bodySmall, color = r.muted)
             }
         }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            RoomButton(
+                stringResource(R.string.get_verify_all_sources),
+                onClick = actions.onVerifyAllProviders,
+                kind = RoomButtonKind.Text,
+                enabled = !state.isCheckingSpotiFlacVerification,
+                loading = state.isCheckingSpotiFlacVerification && state.spotiFlacVerificationProvider == null,
+            )
+            Text(
+                stringResource(R.string.get_verify_all_emergency_note),
+                style = RoomType.bodySmall,
+                color = r.muted,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
     }
 }
 
@@ -317,6 +333,10 @@ private fun ProviderReadiness(state: DownloadsViewModel.State, actions: GetMusic
     val provider = providerName(state.spotiFlacVerificationProvider ?: challenge?.providerId)
     when {
         challenge?.authenticated == true -> Unit
+        state.verifyAllSummary != null && !state.isCheckingSpotiFlacVerification && challenge?.pending != true -> StatusLine(
+            StatusTone.Success,
+            title = state.verifyAllSummary,
+        )
         state.spotiFlacPreflightReady && challenge?.pending != true -> Unit
         state.isCheckingSpotiFlacVerification -> Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(Modifier.size(16.dp), color = Room.muted, strokeWidth = 2.dp)
@@ -403,6 +423,10 @@ internal fun DownloadProblem(state: DownloadsViewModel.State, actions: GetMusicA
                     stringResource(if (state.isCheckingSpotiFlacVerification) R.string.get_checking else R.string.get_check_again),
                     actions.onCheckAndRetry, kind = RoomButtonKind.Text, enabled = !state.isCheckingSpotiFlacVerification,
                 )
+                RoomButton(
+                    stringResource(R.string.get_verify_all_sources),
+                    actions.onVerifyAllProviders, kind = RoomButtonKind.Text, enabled = !state.isCheckingSpotiFlacVerification,
+                )
             }
         } else {
             StatusLine(
@@ -419,6 +443,12 @@ internal fun DownloadProblem(state: DownloadsViewModel.State, actions: GetMusicA
                         stringResource(R.string.get_try_with, state.failedDownloadSource.alternative().displayName),
                         actions.onOtherSource, kind = RoomButtonKind.Text,
                     )
+                    if (state.failedDownloadSource == DownloadSource.SPOTIFLAC) {
+                        RoomButton(
+                            stringResource(R.string.get_verify_all_sources),
+                            actions.onVerifyAllProviders, kind = RoomButtonKind.Text, enabled = !state.isCheckingSpotiFlacVerification,
+                        )
+                    }
                 }
             }
         }

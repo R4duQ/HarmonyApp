@@ -138,6 +138,10 @@ class DownloadsViewModel @Inject constructor(
         val ownedSong: String? = null,
         /** Why the queued song waits; it carries on by itself. */
         val queueWait: QueueWait? = null,
+        /** Confirmation message after running the emergency "Verify all sources" check. */
+        val verifyAllSummary: String? = null,
+        /** How many providers still need browser verification during a manual check. */
+        val verifyAllPendingCount: Int = 0,
     )
 
     private val spotiFlacUiPrefs by lazy {
@@ -186,6 +190,7 @@ class DownloadsViewModel @Inject constructor(
     private var lastSpotiFlacTrack: IdentifiedTrack? = null
     private var pendingDownload: PendingDownload? = null
     private var verificationBrowserWasOpened = false
+    private var manualVerifyQueue: List<SpotiFlacVerificationChallenge> = emptyList()
 
     private sealed interface PendingDownload {
         data class Identified(val track: IdentifiedTrack) : PendingDownload
@@ -342,11 +347,12 @@ class DownloadsViewModel @Inject constructor(
                 handleSpotiFlacVerificationResult(result)
             }
         }
-        // A source (Tidal, usually) asked for a check while another one delivered a
-        // song: show the check, or that source stays unused.
+        // Only show a set-aside verification prompt when no SpotiFLAC provider is ready.
         viewModelScope.launch {
             spotiFlacEngine.setAsideVerification.collect { challenge ->
-                if (challenge != null) applyVerificationChallenge(challenge)
+                if (challenge != null && !_state.value.spotiFlacPreflightReady) {
+                    applyVerificationChallenge(challenge)
+                }
             }
         }
     }
@@ -487,62 +493,65 @@ class DownloadsViewModel @Inject constructor(
     }
 
     /**
-     * SpotiFLAC verification gate. The official v4.9.5
-     * getExtensionPendingAuthJSON path bootstraps the provider signed-session
-     * challenge when one is required. Metadata search is public and remains
-     * available while this check runs; the provider session is required only
-     * when the user starts a download.
+     * Automatic multi-provider warm-up across all Mornye download sources
+     * (Tidal, Qobuz, Deezer, Amazon). As long as at least one source is ready,
+     * downloads proceed silently without forcing per-provider checks. A browser
+     * check is surfaced automatically only if every source is blocked.
      */
     fun prepareSpotiFlacVerification() {
         val current = _state.value
         if (current.preferredDownloadSource != DownloadSource.SPOTIFLAC) return
         if (current.isCheckingSpotiFlacVerification) return
 
-        // Claim the check synchronously so screen recreation + callback routing
-        // cannot start two signed-session preflights at the same time.
         _state.update { state ->
             state.copy(
-                spotiFlacPreflightReady = false,
                 isCheckingSpotiFlacVerification = true,
-                spotiFlacVerificationProvider = SPOTIFLAC_PREFLIGHT_PROVIDER,
                 error = null,
                 errorDetails = null,
                 showErrorDetails = false,
-                message = "Checking ${providerDisplayName(SPOTIFLAC_PREFLIGHT_PROVIDER)} verification for downloading…",
+                verifyAllSummary = null,
+                message = "Verifying lossless sources automatically…",
             )
         }
         viewModelScope.launch {
             try {
-                val challenge = spotiFlacEngine.getVerificationChallenge(SPOTIFLAC_PREFLIGHT_PROVIDER)
-                applyVerificationChallenge(challenge)
-                val ready = challenge.authenticated || !challenge.pending
-                // Tidal needs no check: ask the other sources too, so a check any of them
-                // wants (Qobuz's, Amazon's) is shown before the download, not after it.
-                val other = if (ready) firstOtherCheck() else null
-                if (other != null) {
-                    applyVerificationChallenge(other)
+                val results = spotiFlacEngine.verifyAllProviders(forceRefresh = false)
+                val ready = results.filter { it.usable }
+                val pending = results.filter { it.pending && !it.authenticated }
+                    .sortedByDescending { it.verificationUrl != null }
+
+                if (ready.isNotEmpty() || pending.isEmpty()) {
+                    manualVerifyQueue = emptyList()
                     _state.update { state ->
                         state.copy(
                             spotiFlacPreflightReady = true,
                             isCheckingSpotiFlacVerification = false,
+                            spotiFlacVerificationProvider = null,
+                            spotiFlacVerificationUrl = null,
+                            spotiFlacVerificationChallenge = null,
+                            verifyAllPendingCount = pending.size,
                             error = null,
-                            message = "${providerDisplayName(other.providerId)} wants a check before it can be used. Tidal is ready.",
+                            message = if (state.identifiedTrack == null && state.spotiFlacSearchResults.isEmpty()) {
+                                "Lossless sources ready (${ready.joinToString { providerDisplayName(it.providerId) }})."
+                            } else state.message,
                         )
                     }
-                    return@launch
-                }
-                _state.update { state ->
-                    state.copy(
-                        spotiFlacPreflightReady = ready,
-                        isCheckingSpotiFlacVerification = false,
-                        error = null,
-                        message = when {
-                            challenge.authenticated -> "${providerDisplayName(challenge.providerId)} verification is complete. Downloads are ready."
-                            challenge.pending && challenge.verificationUrl != null -> "${providerDisplayName(challenge.providerId)} verification is still pending for downloads. You can search metadata now."
-                            challenge.pending -> "${providerDisplayName(challenge.providerId)} verification is required only before downloading. Metadata search remains available."
-                            else -> "${providerDisplayName(challenge.providerId)} does not currently require interactive verification. Downloads are ready."
-                        },
-                    )
+                } else {
+                    val first = pending.first()
+                    applyVerificationChallenge(first)
+                    _state.update { state ->
+                        state.copy(
+                            spotiFlacPreflightReady = false,
+                            isCheckingSpotiFlacVerification = false,
+                            verifyAllPendingCount = pending.size,
+                            error = null,
+                            message = if (first.verificationUrl != null) {
+                                "All lossless sources currently require verification (${providerDisplayName(first.providerId)})."
+                            } else {
+                                "All lossless sources are waiting for verification."
+                            },
+                        )
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 _state.update { it.copy(isCheckingSpotiFlacVerification = false) }
@@ -555,22 +564,84 @@ class DownloadsViewModel @Inject constructor(
     }
 
     /**
-     * The first source after Tidal that wants a check, preferring one with a page to
-     * open; null when none does. A source that cannot be asked is skipped.
+     * Emergency manual action: force-verifies every Mornye provider at once
+     * (Tidal, Qobuz, Deezer, Amazon) without waiting for cache TTL, and queues
+     * only the sources that still demand a browser challenge.
      */
-    private suspend fun firstOtherCheck(): SpotiFlacVerificationChallenge? {
-        val pending = spotiFlacEngine.downloadSources()
-            .filterNot { it.equals(SPOTIFLAC_PREFLIGHT_PROVIDER, ignoreCase = true) }
-            .mapNotNull { provider ->
-                try {
-                    spotiFlacEngine.getVerificationChallenge(provider).takeIf { it.pending && !it.authenticated }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
+    fun verifyAllProvidersManually() {
+        if (_state.value.isCheckingSpotiFlacVerification) return
+        _state.update { state ->
+            state.copy(
+                isCheckingSpotiFlacVerification = true,
+                spotiFlacVerificationProvider = null,
+                spotiFlacVerificationUrl = null,
+                spotiFlacVerificationChallenge = null,
+                verifyAllSummary = null,
+                verifyAllPendingCount = 0,
+                error = null,
+                errorDetails = null,
+                showErrorDetails = false,
+                failureNeedsCheck = false,
+                message = "Verifying all lossless sources (Tidal, Qobuz, Deezer, Amazon)…",
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val results = spotiFlacEngine.verifyAllProviders(forceRefresh = true)
+                val ready = results.filter { it.usable }
+                val failed = results.filter { it.checkFailed }
+                val pending = results.filter { it.pending && !it.authenticated }
+                    .sortedByDescending { it.verificationUrl != null }
+
+                if (pending.isEmpty()) {
+                    manualVerifyQueue = emptyList()
+                    val waiting = waitingForCheck()
+                    _state.update { state ->
+                        state.copy(
+                            spotiFlacPreflightReady = true,
+                            isCheckingSpotiFlacVerification = false,
+                            spotiFlacVerificationProvider = null,
+                            spotiFlacVerificationUrl = null,
+                            spotiFlacVerificationChallenge = null,
+                            verifyAllPendingCount = 0,
+                            verifyAllSummary = if (failed.isEmpty()) {
+                                "All ${ready.size} sources verified (${ready.joinToString { providerDisplayName(it.providerId) }})."
+                            } else {
+                                "${ready.size}/${results.size} sources verified (${ready.joinToString { providerDisplayName(it.providerId) }}). " +
+                                    "Could not check ${failed.joinToString { providerDisplayName(it.providerId) }}."
+                            },
+                            message = if (waiting.isNotEmpty()) {
+                                "Sources verified. Resuming pending downloads…"
+                            } else if (failed.isEmpty()) {
+                                "All ${ready.size} sources verified."
+                            } else {
+                                "${ready.size}/${results.size} sources verified."
+                            },
+                        )
+                    }
+                    resumeAfterCheck(waiting)
+                } else {
+                    manualVerifyQueue = pending
+                    val first = pending.first()
+                    applyVerificationChallenge(first)
+                    _state.update { state ->
+                        state.copy(
+                            isCheckingSpotiFlacVerification = false,
+                            spotiFlacPreflightReady = ready.isNotEmpty(),
+                            verifyAllPendingCount = pending.size,
+                            verifyAllSummary = null,
+                            message = "${ready.size}/${results.size} sources ready. Complete browser check for ${pending.joinToString { providerDisplayName(it.providerId) }}.",
+                        )
+                    }
                 }
+            } catch (cancelled: CancellationException) {
+                _state.update { it.copy(isCheckingSpotiFlacVerification = false) }
+                throw cancelled
+            } catch (e: Exception) {
+                _state.update { it.copy(isCheckingSpotiFlacVerification = false) }
+                fail(e, failedSource = DownloadSource.SPOTIFLAC)
             }
-        return pending.firstOrNull { it.verificationUrl != null } ?: pending.firstOrNull()
+        }
     }
 
     fun providerVerificationOpened() {
@@ -636,19 +707,38 @@ class DownloadsViewModel @Inject constructor(
             return
         }
 
+        val wasManualVerify = manualVerifyQueue.isNotEmpty()
+        val completedProvider = result.providerId.ifBlank { _state.value.spotiFlacVerificationProvider.orEmpty() }
+        manualVerifyQueue = manualVerifyQueue.filterNot { it.providerId.equals(completedProvider, ignoreCase = true) }
+        val nextManual = manualVerifyQueue.firstOrNull()
+
+        if (nextManual != null) {
+            _state.update { current ->
+                current.copy(
+                    isCheckingSpotiFlacVerification = false,
+                    spotiFlacPreflightReady = true,
+                    verifyAllPendingCount = manualVerifyQueue.size,
+                    message = "${providerDisplayName(completedProvider)} verified. Next pending source: ${providerDisplayName(nextManual.providerId)}.",
+                )
+            }
+            applyVerificationChallenge(nextManual)
+            val waiting = waitingForCheck()
+            resumeAfterCheck(waiting)
+            return
+        }
+
         _state.update { current ->
-            val provider = result.providerId.ifBlank { current.spotiFlacVerificationProvider.orEmpty() }
             current.copy(
                 isCheckingSpotiFlacVerification = false,
-                spotiFlacVerificationProvider = provider.ifBlank { current.spotiFlacVerificationProvider },
-                spotiFlacPreflightReady = current.spotiFlacPreflightReady ||
-                    provider.equals(SPOTIFLAC_PREFLIGHT_PROVIDER, ignoreCase = true),
-                spotiFlacVerificationChallenge = current.spotiFlacVerificationChallenge?.let { challenge ->
-                    if (challenge.providerId.equals(provider, ignoreCase = true)) {
-                        challenge.copy(authenticated = true, pending = false)
-                    } else {
-                        challenge
-                    }
+                spotiFlacVerificationProvider = null,
+                spotiFlacVerificationUrl = null,
+                spotiFlacVerificationChallenge = null,
+                spotiFlacPreflightReady = true,
+                verifyAllPendingCount = 0,
+                verifyAllSummary = if (wasManualVerify) {
+                    "All sources verified. Downloads are unlocked."
+                } else {
+                    current.verifyAllSummary
                 },
                 message = result.message,
             )
@@ -668,18 +758,6 @@ class DownloadsViewModel @Inject constructor(
                     spotiFlacPreflightReady = true,
                     message = "Provider verification completed. Metadata search is now unlocked.",
                 )
-            }
-            // Another source may want its own check: show it now rather than after a download.
-            viewModelScope.launch {
-                val candidate = try {
-                    firstOtherCheck()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
-                }
-                val next = candidate?.takeUnless { it.providerId.equals(result.providerId, ignoreCase = true) }
-                if (next != null && !_state.value.isSpotiFlacDownloading) applyVerificationChallenge(next)
             }
         }
     }
@@ -728,17 +806,39 @@ class DownloadsViewModel @Inject constructor(
                 applyVerificationChallenge(challenge)
                 _state.update { current -> current.copy(isCheckingSpotiFlacVerification = false) }
                 if (challenge.authenticated || !challenge.pending) {
-                    val preflightProvider = provider.equals(SPOTIFLAC_PREFLIGHT_PROVIDER, ignoreCase = true)
+                    val wasManualVerify = manualVerifyQueue.isNotEmpty()
+                    manualVerifyQueue = manualVerifyQueue.filterNot { it.providerId.equals(provider, ignoreCase = true) }
+                    val nextManual = manualVerifyQueue.firstOrNull()
                     val waiting = waitingForCheck()
-                    _state.update { current ->
-                        current.copy(
-                            spotiFlacPreflightReady = if (preflightProvider) true else current.spotiFlacPreflightReady,
-                            message = if (waiting.isNotEmpty()) {
-                                "Provider verification is ready. Retrying SpotiFLAC…"
-                            } else {
-                                "Provider verification is ready. Downloads are unlocked."
-                            },
-                        )
+                    if (nextManual != null) {
+                        _state.update { current ->
+                            current.copy(
+                                spotiFlacPreflightReady = true,
+                                verifyAllPendingCount = manualVerifyQueue.size,
+                                message = "${providerDisplayName(provider)} verified. Next pending source: ${providerDisplayName(nextManual.providerId)}.",
+                            )
+                        }
+                        applyVerificationChallenge(nextManual)
+                    } else {
+                        _state.update { current ->
+                            current.copy(
+                                spotiFlacPreflightReady = true,
+                                spotiFlacVerificationProvider = null,
+                                spotiFlacVerificationUrl = null,
+                                spotiFlacVerificationChallenge = null,
+                                verifyAllPendingCount = 0,
+                                verifyAllSummary = if (wasManualVerify) {
+                                    "All sources verified. Downloads are unlocked."
+                                } else {
+                                    current.verifyAllSummary
+                                },
+                                message = if (waiting.isNotEmpty()) {
+                                    "Provider verification is ready. Retrying SpotiFLAC…"
+                                } else {
+                                    "Provider verification is ready. Downloads are unlocked."
+                                },
+                            )
+                        }
                     }
                     resumeAfterCheck(waiting)
                 } else {
@@ -1243,8 +1343,6 @@ class DownloadsViewModel @Inject constructor(
                 )
             }
             is SongDownloader.Step.Inspecting -> {
-                // The download started by clearing the last check; one still waiting comes back.
-                spotiFlacEngine.setAsideVerification.value?.let(::applyVerificationChallenge)
                 _state.update {
                     it.copy(
                         isSpotiFlacDownloading = false,
@@ -1316,8 +1414,6 @@ class DownloadsViewModel @Inject constructor(
             else -> song.provider
         }
         val channels = song.atmosChannels?.let { " · $it channels" }.orEmpty()
-        // The download started by clearing the last check; one still waiting comes back.
-        spotiFlacEngine.setAsideVerification.value?.let(::applyVerificationChallenge)
         _state.update {
             it.copy(
                 isSpotiFlacDownloading = false,

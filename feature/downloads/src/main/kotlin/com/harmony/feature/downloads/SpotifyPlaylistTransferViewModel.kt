@@ -710,10 +710,14 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
     }
 
     private suspend fun pauseForSpotiFlacVerificationIfNeeded(): Boolean {
-        _state.update { it.copy(isCheckingVerification = true, message = "Checking SpotiFLAC provider verification…") }
+        _state.update { it.copy(isCheckingVerification = true, message = "Verifying lossless sources automatically…") }
         return try {
-            val challenge = spotiFlacEngine.getVerificationChallenge(SPOTIFLAC_PREFLIGHT_PROVIDER)
-            val mustVerify = challenge.pending && !challenge.authenticated
+            val results = spotiFlacEngine.verifyAllProviders(forceRefresh = false)
+            val anyReady = results.isEmpty() || results.any { it.usable }
+            val challenge = if (anyReady) null else {
+                results.firstOrNull { it.verificationUrl != null } ?: results.firstOrNull()
+            }
+            val mustVerify = !anyReady && challenge != null
             if (mustVerify) {
                 _state.value.tracks
                     .firstOrNull { it.localSongId == null && it.selected }
@@ -731,9 +735,9 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
                     pausedForVerification = mustVerify,
                     verificationChallenge = challenge.takeIf { mustVerify },
                     message = if (mustVerify) {
-                        "Verify the provider once, then Harmony will start the selected playlist tracks."
+                        "All lossless sources need verification once, then Harmony will start the selected playlist tracks."
                     } else {
-                        "SpotiFLAC provider is ready."
+                        "SpotiFLAC sources are ready."
                     },
                 )
             }

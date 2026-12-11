@@ -58,6 +58,8 @@
     <string name="get_open_browser">Open browser</string>
     <string name="get_check_again">I\'ve done it, check again</string>
     <string name="get_checking">Checking…</string>
+    <string name="get_verify_all_sources">Verify all sources</string>
+    <string name="get_verify_all_emergency_note">Sources verify automatically. Use this only if downloads stop responding.</string>
     <string name="get_failed_song">Couldn\'t get “%1$s”.</string>
     <string name="get_failed">Couldn\'t get this song.</string>
     <string name="get_try_again">Try again</string>

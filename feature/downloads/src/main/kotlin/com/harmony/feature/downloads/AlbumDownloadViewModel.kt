@@ -140,9 +140,16 @@ class AlbumDownloadViewModel @Inject constructor(
         spoti.rememberPendingVerificationTrackFor(IdentifiedTrack(track.artist, track.title,
             "${track.artist} - ${track.title}", album.coverUrl, album.title, track.durationMs, metadataId = track.id),
             SpotiFlacRequestOwner.ALBUM_DOWNLOAD)
-        val challenge = spoti.getVerificationChallenge("tidal-web")
-        verificationUrl.value = challenge.verificationUrl
-        message.value = if (challenge.authenticated || !challenge.pending) "Provider ready. Tap Resume." else "Finish verification in your browser, then return and resume."
+        val results = spoti.verifyAllProviders(forceRefresh = true)
+        val pending = results.filter { it.pending && !it.authenticated }
+            .sortedByDescending { it.verificationUrl != null }
+        val challenge = pending.firstOrNull()
+        verificationUrl.value = challenge?.verificationUrl
+        message.value = if (results.any { it.usable } || challenge == null) {
+            "Sources ready. Tap Resume."
+        } else {
+            "Finish verification in your browser, then return and resume."
+        }
     }
 
     fun dismissMessage() { message.value = null }
