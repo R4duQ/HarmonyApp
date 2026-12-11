@@ -9,6 +9,8 @@ import androidx.paging.map as pagingMap
 import com.harmony.core.model.Album
 import com.harmony.core.model.Artist
 import com.harmony.core.model.Song
+import com.harmony.core.ui.component.LetterSectionIndex
+import com.harmony.core.ui.component.buildLetterSectionIndex
 import com.harmony.core.ui.component.crateLetter
 import com.harmony.domain.library.dolby.DolbyKeys
 import com.harmony.domain.library.dolby.DolbyVersion
@@ -93,6 +95,15 @@ class LibraryViewModel @Inject constructor(
     /** Paged: the songs tab must scroll 20k rows without holding them all in memory. */
     val songsPaged: Flow<PagingData<Song>> =
         libraryRepository.observeSongsPaged().cachedIn(viewModelScope)
+
+    internal val songLetterIndex: StateFlow<LetterSectionIndex> =
+        libraryRepository.observeOrderedSongTitles()
+            .map(::buildLetterSectionIndex)
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5_000),
+                LetterSectionIndex(emptySet(), emptyMap(), emptyMap()),
+            )
 
     /** Paged songs with deterministic A-Z crate dividers inserted across page boundaries. */
     internal val songsPagedWithHeaders: Flow<PagingData<SongListItem>> =

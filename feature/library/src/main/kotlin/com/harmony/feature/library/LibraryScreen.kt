@@ -4,6 +4,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.harmony.core.ui.component.crateLetter
 import com.harmony.core.ui.component.CrateDivider
+import com.harmony.core.ui.component.AgendaIndexBar
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -56,8 +57,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -646,9 +650,70 @@ private fun SongsTabContent(
         )
         return
     }
-    // The list is sorted by title, so it is filed like a record crate: a
-    // divider tab where each letter starts, and the letter you are in pinned
-    // over the top while you scroll.
+    // The list is sorted by title, so each letter section also connects to the
+    // top agenda strip (#, A–Z) with live highlight and instant Paging jumps.
+    val songLetterIndex by viewModel.songLetterIndex.collectAsStateWithLifecycle()
+    var pendingScrollLetter by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val expanded = isExpandedWindow()
+    val gridState = rememberLazyGridState()
+    val listState = rememberLazyListState()
+
+    fun findLoadedSongHeaderIndex(letter: String): Int {
+        for (i in 0 until songs.itemCount) {
+            val header = songs.peek(i) as? SongListItem.Header
+            if (header != null && header.letter == letter) return i
+        }
+        return -1
+    }
+
+    suspend fun scrollSongListTo(index: Int) {
+        if (expanded) gridState.scrollToItem(index) else listState.scrollToItem(index)
+    }
+
+    LaunchedEffect(pendingScrollLetter, songs.itemSnapshotList.items.size, expanded) {
+        val targetLetter = pendingScrollLetter ?: return@LaunchedEffect
+        val loadedIdx = findLoadedSongHeaderIndex(targetLetter)
+        if (loadedIdx >= 0) {
+            scrollSongListTo(loadedIdx)
+            pendingScrollLetter = null
+        } else {
+            delay(800)
+            if (pendingScrollLetter == targetLetter) {
+                pendingScrollLetter = null
+            }
+        }
+    }
+
+    val activeLetter by remember(songs, songLetterIndex, expanded) {
+        derivedStateOf {
+            pendingScrollLetter ?: run {
+                val firstVisible = if (expanded) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
+                when (val first = songs.peek(firstVisible)) {
+                    is SongListItem.Header -> first.letter
+                    is SongListItem.Entry -> crateLetter(first.song.title)
+                    null -> songLetterIndex.letters.firstOrNull() ?: "#"
+                }
+            }
+        }
+    }
+
+    val onSelectAgendaLetter: (String) -> Unit = { letter ->
+        val loadedIdx = findLoadedSongHeaderIndex(letter)
+        if (loadedIdx >= 0) {
+            pendingScrollLetter = null
+            scope.launch { scrollSongListTo(loadedIdx) }
+        } else {
+            val rawSongIdx = songLetterIndex.firstItemIndexByLetter[letter]
+            if (rawSongIdx != null) {
+                val headersBefore = songLetterIndex.headerCountBeforeLetter[letter] ?: 0
+                val approxIdx = (rawSongIdx + headersBefore).coerceIn(0, (songs.itemCount - 1).coerceAtLeast(0))
+                pendingScrollLetter = letter
+                scope.launch { scrollSongListTo(approxIdx) }
+            }
+        }
+    }
+
     val keyForIndex: (Int) -> Any = { index ->
         when (val item = songs.peek(index)) {
             is SongListItem.Header -> "header-${item.letter}-${item.firstSongId}"
@@ -663,13 +728,6 @@ private fun SongsTabContent(
             null -> "placeholder"
         }
     }
-    fun pinnedLetterFor(firstIndex: Int, firstOffset: Int): String? =
-        if (firstIndex == 0 && firstOffset == 0) null
-        else when (val first = songs.peek(firstIndex)) {
-            is SongListItem.Header -> first.letter
-            is SongListItem.Entry -> crateLetter(first.song.title)
-            null -> null
-        }
     val renderItem: @Composable (Int, Modifier) -> Unit = { index, itemModifier ->
         when (val item = songs[index]) {
             is SongListItem.Header -> {
@@ -700,16 +758,16 @@ private fun SongsTabContent(
             null -> Unit
         }
     }
-    val expanded = isExpandedWindow()
-    if (expanded) {
-        val gridState = rememberLazyGridState()
-        val pinnedLetter by remember(songs) {
-            derivedStateOf { pinnedLetterFor(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset) }
-        }
-        Box(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize()) {
+        AgendaIndexBar(
+            activeLetter = activeLetter,
+            availableLetters = songLetterIndex.letters,
+            onSelectLetter = onSelectAgendaLetter,
+        )
+        if (expanded) {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
                 state = gridState,
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = LocalFloatingChromeHeight.current),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -725,16 +783,9 @@ private fun SongsTabContent(
                     renderItem(index, Modifier.animateItem())
                 }
             }
-            pinnedLetter?.let { CrateDivider(it, Modifier.align(Alignment.TopStart)) }
-        }
-    } else {
-        val listState = rememberLazyListState()
-        val pinnedLetter by remember(songs) {
-            derivedStateOf { pinnedLetterFor(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) }
-        }
-        Box(Modifier.fillMaxSize()) {
+        } else {
             LazyColumn(
-                Modifier.fillMaxSize(),
+                Modifier.weight(1f).fillMaxWidth(),
                 state = listState,
                 contentPadding = PaddingValues(top = 6.dp, bottom = LocalFloatingChromeHeight.current),
             ) {
@@ -746,7 +797,6 @@ private fun SongsTabContent(
                     renderItem(index, Modifier.animateItem())
                 }
             }
-            pinnedLetter?.let { CrateDivider(it, Modifier.align(Alignment.TopStart)) }
         }
     }
     addToPlaylistSongId?.let { id ->
@@ -804,6 +854,11 @@ private fun buildSongPagedWindow(
     return window
 }
 
+private sealed class AlbumGridRow(val letter: String) {
+    class Header(letter: String, val key: String) : AlbumGridRow(letter)
+    class Entry(letter: String, val album: com.harmony.core.model.Album) : AlbumGridRow(letter)
+}
+
 @Composable
 private fun AlbumsTab(
     albums: List<com.harmony.core.model.Album>,
@@ -814,68 +869,104 @@ private fun AlbumsTab(
         EmptyState("No albums yet", "Albums appear as your library is scanned.")
         return
     }
-    val wide = isWideWindow()
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = if (wide) 176.dp else 160.dp),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = if (wide) 20.dp else 14.dp,
-            end = if (wide) 20.dp else 14.dp,
-            top = 14.dp,
-            bottom = LocalFloatingChromeHeight.current,
-        ),
-    ) {
-        // Filed by name like the songs: a divider tab spanning the row where
-        // each letter starts.
+    val (rows, letterToIndex) = remember(albums) {
+        val list = ArrayList<AlbumGridRow>(albums.size + 28)
+        val map = LinkedHashMap<String, Int>(28)
+        var prevLetter: String? = null
         albums.forEachIndexed { index, album ->
             val letter = crateLetter(album.name)
-            if (index == 0 || crateLetter(albums[index - 1].name) != letter) {
-                item(key = "letter-$letter-$index", span = { GridItemSpan(maxLineSpan) }, contentType = "divider") {
-                    CrateDivider(letter, Modifier.padding(top = if (index == 0) 0.dp else 10.dp, bottom = 2.dp), gutter = 6.dp)
-                }
+            if (letter != prevLetter) {
+                map.putIfAbsent(letter, list.size)
+                list.add(AlbumGridRow.Header(letter, "letter-$letter-$index"))
+                prevLetter = letter
             }
-            item(key = album.id, contentType = "album") {
-            EditorialCard(
-                palette = palette,
-                onClick = { onAlbumClick(album.id) },
-                modifier = Modifier
-                    .padding(6.dp)
-                    .fillMaxWidth()
-                    .animateItem(),
-            ) {
-                Column(Modifier.padding(10.dp)) {
-                    // Aspect follows the sleeve fraction: the block is one
-                    // sleeve tall and a bit wider, so the disc has somewhere
-                    // to peek out without the cell growing.
-                    VinylAlbumCover(
-                        artworkUri = album.artworkUri,
-                        albumName = album.name,
-                        palette = palette,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(1f / 0.76f),
-                    )
-                    Text(
-                        text = album.name,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 10.dp),
-                    )
-                    Text(
-                        text = album.albumArtist ?: "${album.songCount} songs",
-                        fontSize = 12.sp,
-                        color = palette.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            list.add(AlbumGridRow.Entry(letter, album))
+        }
+        list to map
+    }
+    val gridState = rememberLazyGridState()
+    val scope = rememberCoroutineScope()
+    val activeLetter by remember(rows) {
+        derivedStateOf {
+            rows.getOrNull(gridState.firstVisibleItemIndex)?.letter ?: rows.firstOrNull()?.letter ?: "#"
+        }
+    }
+    val wide = isWideWindow()
+    Column(Modifier.fillMaxSize()) {
+        AgendaIndexBar(
+            activeLetter = activeLetter,
+            availableLetters = letterToIndex.keys,
+            onSelectLetter = { letter ->
+                letterToIndex[letter]?.let { idx -> scope.launch { gridState.scrollToItem(idx) } }
+            },
+        )
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = if (wide) 176.dp else 160.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            state = gridState,
+            contentPadding = PaddingValues(
+                start = if (wide) 20.dp else 14.dp,
+                end = if (wide) 20.dp else 14.dp,
+                top = 14.dp,
+                bottom = LocalFloatingChromeHeight.current,
+            ),
+        ) {
+            rows.forEachIndexed { index, row ->
+                when (row) {
+                    is AlbumGridRow.Header -> {
+                        item(key = row.key, span = { GridItemSpan(maxLineSpan) }, contentType = "divider") {
+                            CrateDivider(row.letter, Modifier.padding(top = if (index == 0) 0.dp else 10.dp, bottom = 2.dp), gutter = 6.dp)
+                        }
+                    }
+                    is AlbumGridRow.Entry -> {
+                        val album = row.album
+                        item(key = album.id, contentType = "album") {
+                            EditorialCard(
+                                palette = palette,
+                                onClick = { onAlbumClick(album.id) },
+                                modifier = Modifier
+                                    .padding(6.dp)
+                                    .fillMaxWidth()
+                                    .animateItem(),
+                            ) {
+                                Column(Modifier.padding(10.dp)) {
+                                    VinylAlbumCover(
+                                        artworkUri = album.artworkUri,
+                                        albumName = album.name,
+                                        palette = palette,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f / 0.76f),
+                                    )
+                                    Text(
+                                        text = album.name,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 10.dp),
+                                    )
+                                    Text(
+                                        text = album.albumArtist ?: "${album.songCount} songs",
+                                        fontSize = 12.sp,
+                                        color = palette.muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-            }
     }
+}
+
+private sealed class ArtistRow(val letter: String) {
+    class Header(letter: String, val key: String) : ArtistRow(letter)
+    class Entry(letter: String, val artist: com.harmony.core.model.Artist) : ArtistRow(letter)
 }
 
 @Composable
@@ -888,59 +979,97 @@ private fun ArtistsTab(
         EmptyState("No artists yet", "Artists appear as your library is scanned.")
         return
     }
-    if (isWideWindow()) {
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 280.dp),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = LocalFloatingChromeHeight.current),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            artists.forEachIndexed { index, artist ->
-                val letter = crateLetter(artist.name)
-                if (index == 0 || crateLetter(artists[index - 1].name) != letter) {
-                    item(key = "letter-$letter-$index", span = { GridItemSpan(maxLineSpan) }, contentType = "divider") {
-                        CrateDivider(letter, Modifier.padding(top = if (index == 0) 0.dp else 10.dp, bottom = 2.dp), gutter = 4.dp)
+    val (rows, letterToIndex) = remember(artists) {
+        val list = ArrayList<ArtistRow>(artists.size + 28)
+        val map = LinkedHashMap<String, Int>(28)
+        var prevLetter: String? = null
+        artists.forEachIndexed { index, artist ->
+            val letter = crateLetter(artist.name)
+            if (letter != prevLetter) {
+                map.putIfAbsent(letter, list.size)
+                list.add(ArtistRow.Header(letter, "letter-$letter-$index"))
+                prevLetter = letter
+            }
+            list.add(ArtistRow.Entry(letter, artist))
+        }
+        list to map
+    }
+    val wide = isWideWindow()
+    val gridState = rememberLazyGridState()
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val activeLetter by remember(rows, wide) {
+        derivedStateOf {
+            val firstIdx = if (wide) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
+            rows.getOrNull(firstIdx)?.letter ?: rows.firstOrNull()?.letter ?: "#"
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        AgendaIndexBar(
+            activeLetter = activeLetter,
+            availableLetters = letterToIndex.keys,
+            onSelectLetter = { letter ->
+                letterToIndex[letter]?.let { idx ->
+                    scope.launch {
+                        if (wide) gridState.scrollToItem(idx) else listState.scrollToItem(idx)
                     }
                 }
-                item(key = artist.name, contentType = "artist") {
-                    EditorialCard(
-                        palette = palette,
-                        onClick = { onArtistClick(artist.name) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .animateItem(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    artist.name,
-                                    style = androidx.compose.material3.MaterialTheme.typography.titleLarge,
-                                    color = palette.ink,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    artistCounts(artist.albumCount, artist.songCount),
-                                    fontSize = 12.sp,
-                                    color = palette.muted,
-                                    modifier = Modifier.padding(top = 3.dp),
+            },
+        )
+        if (wide) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 280.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                state = gridState,
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = LocalFloatingChromeHeight.current),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                rows.forEachIndexed { index, row ->
+                    when (row) {
+                        is ArtistRow.Header -> {
+                            item(key = row.key, span = { GridItemSpan(maxLineSpan) }, contentType = "divider") {
+                                CrateDivider(row.letter, Modifier.padding(top = if (index == 0) 0.dp else 10.dp, bottom = 2.dp), gutter = 4.dp)
+                            }
+                        }
+                        is ArtistRow.Entry -> {
+                            val artist = row.artist
+                            item(key = artist.name, contentType = "artist") {
+                                ArtistCard(
+                                    artist = artist,
+                                    palette = palette,
+                                    modifier = Modifier.fillMaxWidth().animateItem(),
+                                    onArtistClick = onArtistClick,
                                 )
                             }
-                            Spacer(Modifier.width(12.dp))
-                            EditorialCircleButton(
-                                onClick = { onArtistClick(artist.name) },
-                                contentDescription = "Open ${artist.name}",
-                                palette = palette,
-                                size = 40.dp,
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.ArrowForward,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(19.dp),
+                        }
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth(),
+                state = listState,
+                contentPadding = PaddingValues(top = 6.dp, bottom = LocalFloatingChromeHeight.current),
+            ) {
+                rows.forEachIndexed { index, row ->
+                    when (row) {
+                        is ArtistRow.Header -> {
+                            item(key = row.key, contentType = "divider") {
+                                CrateDivider(row.letter, Modifier.padding(top = if (index == 0) 0.dp else 10.dp, bottom = 2.dp))
+                            }
+                        }
+                        is ArtistRow.Entry -> {
+                            val artist = row.artist
+                            item(key = artist.name, contentType = "artist") {
+                                ArtistCard(
+                                    artist = artist,
+                                    palette = palette,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp, vertical = 6.dp)
+                                        .animateItem(),
+                                    onArtistClick = onArtistClick,
                                 )
                             }
                         }
@@ -948,69 +1077,54 @@ private fun ArtistsTab(
                 }
             }
         }
-        return
     }
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 6.dp, bottom = LocalFloatingChromeHeight.current),
+}
+
+@Composable
+private fun ArtistCard(
+    artist: com.harmony.core.model.Artist,
+    palette: EditorialPalette,
+    modifier: Modifier,
+    onArtistClick: (String) -> Unit,
+) {
+    EditorialCard(
+        palette = palette,
+        onClick = { onArtistClick(artist.name) },
+        modifier = modifier,
     ) {
-        // Keyed on the name, not the id. GROUP BY names.name in
-        // CollectionDao.observeArtists guarantees one row per name, so the
-        // name is the only value here that cannot collide by construction.
-        artists.forEachIndexed { index, artist ->
-            val letter = crateLetter(artist.name)
-            if (index == 0 || crateLetter(artists[index - 1].name) != letter) {
-                item(key = "letter-$letter-$index", contentType = "divider") {
-                    CrateDivider(letter, Modifier.padding(top = if (index == 0) 0.dp else 10.dp, bottom = 2.dp))
-                }
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    artist.name,
+                    style = androidx.compose.material3.MaterialTheme.typography.titleLarge,
+                    color = palette.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    artistCounts(artist.albumCount, artist.songCount),
+                    fontSize = 12.sp,
+                    color = palette.muted,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
             }
-            item(key = artist.name, contentType = "artist") {
-            EditorialCard(
-                palette = palette,
+            Spacer(Modifier.width(12.dp))
+            EditorialCircleButton(
                 onClick = { onArtistClick(artist.name) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp)
-                    .animateItem(),
+                contentDescription = "Open ${artist.name}",
+                palette = palette,
+                size = 40.dp,
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            artist.name,
-                            style = androidx.compose.material3.MaterialTheme.typography.titleLarge,
-                            color = palette.ink,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            artistCounts(artist.albumCount, artist.songCount),
-                            fontSize = 12.sp,
-                            color = palette.muted,
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    // An arrow, not a play glyph: tapping opens the artist
-                    // page, and a triangle here would promise playback.
-                    EditorialCircleButton(
-                        onClick = { onArtistClick(artist.name) },
-                        contentDescription = "Open ${artist.name}",
-                        palette = palette,
-                        size = 40.dp,
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowForward,
-                            contentDescription = null,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                }
+                Icon(
+                    Icons.AutoMirrored.Rounded.ArrowForward,
+                    contentDescription = null,
+                    modifier = Modifier.size(19.dp),
+                )
             }
         }
-            }
     }
 }
 

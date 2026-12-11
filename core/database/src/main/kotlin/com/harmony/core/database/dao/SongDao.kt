@@ -232,6 +232,10 @@ interface SongDao {
     @Query("SELECT * FROM songs_effective ORDER BY title COLLATE NOCASE")
     fun pagingSource(): androidx.paging.PagingSource<Int, SongEntity>
 
+    /** Lightweight ordered titles matching [pagingSource] for the A-Z agenda bar. */
+    @Query("SELECT title FROM songs_effective ORDER BY title COLLATE NOCASE")
+    fun observeOrderedTitles(): Flow<List<String>>
+
     /** Small random sample for the shuffle fallback path — replaces loading the whole table. */
     @Query("SELECT id FROM songs ORDER BY RANDOM() LIMIT :limit")
     suspend fun randomIds(limit: Int): List<Long>

@@ -4,6 +4,7 @@ import com.harmony.core.model.Album
 import com.harmony.core.model.Artist
 import com.harmony.core.model.Song
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 
 /**
  * Read side of the library. Every observe* method is a cold Room flow that
@@ -31,6 +32,10 @@ interface LibraryRepository {
 
     /** Paged variant for the 20k-song list; observeSongs stays for small consumers. */
     fun observeSongsPaged(): Flow<androidx.paging.PagingData<Song>>
+
+    /** Ordered titles matching [observeSongsPaged], used to build the A–Z agenda index. */
+    fun observeOrderedSongTitles(): Flow<List<String>> =
+        observeSongs().map { songs -> songs.map { it.title } }
 
     /** DB-side random pick honoring an exclusion set; never loads the table. */
     suspend fun randomSongId(exclude: Set<Long>): Long?

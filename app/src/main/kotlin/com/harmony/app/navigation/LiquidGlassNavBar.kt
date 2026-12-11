@@ -95,6 +95,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.harmony.core.ui.theme.Room
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -464,20 +465,38 @@ fun LiquidGlassNavBar(
         var hop by remember { mutableStateOf(hopBetween(0, 1)) }
         var dragPose by remember(layout) { mutableStateOf<GlassPose?>(null) }
         var dragHandoff by remember(layout) { mutableStateOf(false) }
+        var pendingTarget by remember(layout) { mutableStateOf<Int?>(null) }
         var settleTrigger by remember(layout) { mutableIntStateOf(0) }
+        LaunchedEffect(pendingTarget) {
+            if (pendingTarget != null) {
+                delay(120)
+                if (pendingTarget != null) {
+                    pendingTarget = null
+                    settleTrigger++
+                }
+            }
+        }
         LaunchedEffect(selected, layout, settleTrigger) {
             if (dragHandoff) {
-                dragHandoff = false
+                val waitingFor = pendingTarget
+                if (waitingFor != null && selected != waitingFor) {
+                    return@LaunchedEffect
+                }
+                val releasePose = dragPose ?: from
+                from = releasePose
                 val changedTab = selected != target
-                val dist = abs(from.carrier - selected.toFloat())
+                val dist = abs(releasePose.carrier - selected.toFloat())
                 hop = Hop(
-                    duration = (200f + 160f * dist).coerceIn(200f, 450f),
-                    peak = 70f,
-                    leave = 90f,
-                    arrive = 110f,
+                    duration = (160f + 140f * dist).coerceIn(160f, 360f),
+                    peak = 60f,
+                    leave = 80f,
+                    arrive = 90f,
                 )
                 target = selected
                 clock.snapTo(0f)
+                dragHandoff = false
+                pendingTarget = null
+                dragPose = null
                 val end = if (changedTab) hop.duration + SETTLE_MS else hop.duration
                 if (still) clock.snapTo(end)
                 else clock.animateTo(end, tween(end.toInt().coerceAtLeast(0), easing = LinearEasing))
@@ -568,6 +587,8 @@ fun LiquidGlassNavBar(
                             val dragStart = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
                                 change.consume()
                             } ?: return@awaitEachGesture
+                            dragHandoff = false
+                            pendingTarget = null
                             var lastX = dragStart.position.x
                             val startSelected = currentSelected
                             val startSlot = layout.slotAt(lastX / densityPx)
@@ -595,7 +616,6 @@ fun LiquidGlassNavBar(
                             if (finalPose != null) {
                                 from = finalPose
                                 dragHandoff = true
-                                dragPose = null
                                 if (completed) {
                                     val targetTab = resolveSwipeTargetTab(
                                         startSelected = startSelected,
@@ -607,11 +627,14 @@ fun LiquidGlassNavBar(
                                         flickThresholdPx = flickThresholdPx,
                                     )
                                     if (targetTab != currentSelected) {
+                                        pendingTarget = targetTab
                                         currentOnSelect(targetTab)
                                     } else {
+                                        pendingTarget = null
                                         settleTrigger++
                                     }
                                 } else {
+                                    pendingTarget = null
                                     settleTrigger++
                                 }
                             }
@@ -629,7 +652,7 @@ fun LiquidGlassNavBar(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                                 role = Role.Tab,
-                                onClick = { if (dragPose == null) onSelect(i) },
+                                onClick = { if (dragPose == null && !dragHandoff) onSelect(i) },
                             )
                             .semantics { contentDescription = tab.label },
                     )
@@ -1016,21 +1039,40 @@ fun LiquidGlassNavRail(
             var hop by remember(railLayout) { mutableStateOf(hopBetween(0, 1)) }
             var dragPose by remember(railLayout) { mutableStateOf<GlassPose?>(null) }
             var dragHandoff by remember(railLayout) { mutableStateOf(false) }
+            var pendingTarget by remember(railLayout) { mutableStateOf<Int?>(null) }
             var settleTrigger by remember(railLayout) { mutableIntStateOf(0) }
+
+            LaunchedEffect(pendingTarget) {
+                if (pendingTarget != null) {
+                    delay(120)
+                    if (pendingTarget != null) {
+                        pendingTarget = null
+                        settleTrigger++
+                    }
+                }
+            }
 
             LaunchedEffect(selected, railLayout, settleTrigger) {
                 if (dragHandoff) {
-                    dragHandoff = false
+                    val waitingFor = pendingTarget
+                    if (waitingFor != null && selected != waitingFor) {
+                        return@LaunchedEffect
+                    }
+                    val releasePose = dragPose ?: from
+                    from = releasePose
                     val changedTab = selected != target && selected >= 0
-                    val dist = if (selected >= 0) abs(from.carrier - selected.toFloat()) else 0.5f
+                    val dist = if (selected >= 0) abs(releasePose.carrier - selected.toFloat()) else 0.5f
                     hop = Hop(
-                        duration = (200f + 160f * dist).coerceIn(200f, 450f),
-                        peak = 70f,
-                        leave = 90f,
-                        arrive = 110f,
+                        duration = (160f + 140f * dist).coerceIn(160f, 360f),
+                        peak = 60f,
+                        leave = 80f,
+                        arrive = 90f,
                     )
                     target = selected
                     clock.snapTo(0f)
+                    dragHandoff = false
+                    pendingTarget = null
+                    dragPose = null
                     val end = if (changedTab) hop.duration + SETTLE_MS else hop.duration
                     if (still) clock.snapTo(end)
                     else clock.animateTo(end, tween(end.toInt().coerceAtLeast(0), easing = LinearEasing))
@@ -1122,6 +1164,8 @@ fun LiquidGlassNavRail(
                             val dragStart = awaitVerticalTouchSlopOrCancellation(down.id) { change, _ ->
                                 change.consume()
                             } ?: return@awaitEachGesture
+                            dragHandoff = false
+                            pendingTarget = null
                             var lastY = dragStart.position.y
                             // Position coordinates on this Column already omit top verticalPadDp, so add it back for layout.slotAtY.
                             val padPx = verticalPadDp.value * densityPx
@@ -1151,7 +1195,6 @@ fun LiquidGlassNavRail(
                             if (finalPose != null) {
                                 from = finalPose
                                 dragHandoff = true
-                                dragPose = null
                                 if (completed) {
                                     val targetTab = resolveSwipeTargetTab(
                                         startSelected = startSelected,
@@ -1163,11 +1206,14 @@ fun LiquidGlassNavRail(
                                         flickThresholdPx = flickThresholdPx,
                                     )
                                     if (targetTab != currentSelected) {
+                                        pendingTarget = targetTab
                                         currentOnSelect(targetTab)
                                     } else {
+                                        pendingTarget = null
                                         settleTrigger++
                                     }
                                 } else {
+                                    pendingTarget = null
                                     settleTrigger++
                                 }
                             }
@@ -1186,7 +1232,7 @@ fun LiquidGlassNavRail(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                                 role = Role.Tab,
-                                onClick = { if (dragPose == null) onSelect(i) },
+                                onClick = { if (dragPose == null && !dragHandoff) onSelect(i) },
                             )
                             .semantics { contentDescription = tab.label },
                     )

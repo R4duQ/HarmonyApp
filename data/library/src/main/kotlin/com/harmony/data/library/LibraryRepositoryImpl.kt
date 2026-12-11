@@ -61,6 +61,9 @@ class LibraryRepositoryImpl @Inject constructor(
             pagingSourceFactory = { songDao.pagingSource() },
         ).flow.map { pagingData -> pagingData.map { it.toDomain() } }
 
+    override fun observeOrderedSongTitles(): Flow<List<String>> =
+        songDao.observeOrderedTitles()
+
     override suspend fun randomSongId(exclude: Set<Long>): Long? {
         // Two cheap DB-side samples beat materializing 20k rows in RAM.
         repeat(2) {
