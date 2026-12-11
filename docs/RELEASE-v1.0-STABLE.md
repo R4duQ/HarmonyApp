@@ -4,6 +4,15 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 209 — Smoother source verification
+
+Everything from build 208, plus:
+
+- **Source verification (e.g. Tidal) sticks**: once you finish a check in the browser, the old
+  request no longer comes back, and the result returns to the screen that opened it.
+- **Exact A–Z jumps**: the song list drops the letter dividers, so each letter lands right on
+  its first song.
+
 ## Build 208 — A–Z bar in Library
 
 Everything from build 207, plus:
