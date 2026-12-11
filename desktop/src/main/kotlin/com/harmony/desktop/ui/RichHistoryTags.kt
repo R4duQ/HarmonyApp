@@ -1,19 +1,29 @@
 package com.harmony.desktop.ui
 
+import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -25,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -40,6 +51,9 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+private val HISTORY_DAY_FMT = DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ENGLISH)
+private val HISTORY_TIME_FMT = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+
 /**
  * History (Figma "History"): every song listened to, by day, on this computer
  * and on linked phones, with the day's numbers and where you listened.
@@ -47,27 +61,39 @@ import java.util.Locale
 @Composable
 fun HistoryPage(app: DesktopApp, loader: ImageLoader) {
     val c = LocalHarmonyColors.current
-    val nav = LocalNav.current
     val index = LocalIndex.current
     val fx = LocalPlayerFx.current
     val entries by app.history.entries.collectAsState()
     val user by app.user.data.collectAsState()
     val np by app.deck.nowPlaying.collectAsState()
     val days by app.listening.days.collectAsState()
+    val phones = app.pairedPhones()
     var period by remember { mutableStateOf("Last 7 days") }
     var device by remember { mutableStateOf<String?>(null) }
     var filter by remember { mutableStateOf("") }
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now()
-    val byPath = remember(index) { index.tracks.associateBy { it.path } }
+    val byPath = index.trackByPath
     val since = when (period) { "Today" -> today; "Last 7 days" -> today.minusDays(6); "Last 30 days" -> today.minusDays(29); else -> LocalDate.MIN }
     fun dayOf(e: Listened) = Instant.ofEpochMilli(e.at).atZone(zone).toLocalDate()
-    fun deviceOf(e: Listened) = e.phone?.let { app.pairedPhones()[it] ?: "Phone" } ?: "This computer"
-    val devices = entries.map(::deviceOf).distinct()
-    val shown = entries.filter { dayOf(it) >= since && (device == null || deviceOf(it) == device) && (filter.isBlank() || it.title.contains(filter, true) || it.artist.contains(filter, true) || it.album.contains(filter, true)) }
-    RichPage(tag = "history_page") {
-        Column(Modifier.padding(horizontal = RichGutter).padding(top = 34.dp, bottom = 44.dp)) {
-            val first = entries.minOfOrNull { it.at }
+    fun deviceOf(e: Listened) = e.phone?.let { phones[it] ?: "Phone" } ?: "This computer"
+    val devices = remember(entries, phones) { entries.map(::deviceOf).distinct() }
+    val shown = remember(entries, since, device, filter, phones) {
+        entries.filter {
+            dayOf(it) >= since &&
+                (device == null || deviceOf(it) == device) &&
+                (filter.isBlank() || it.title.contains(filter, true) || it.artist.contains(filter, true) || it.album.contains(filter, true))
+        }
+    }
+    val groupedDays = remember(shown) { shown.groupBy(::dayOf).entries.toList() }
+    val todays = remember(entries, today) { entries.filter { dayOf(it) == today } }
+    val split = remember(shown, phones) {
+        shown.groupBy(::deviceOf).mapValues { (_, l) -> l.sumOf { it.durationMs } }.entries.sortedByDescending { it.value }
+    }
+    val listState = rememberLazyListState()
+    Box(Modifier.fillMaxSize().background(c.background).testTag("history_page")) {
+        Column(Modifier.fillMaxSize().padding(horizontal = RichGutter).padding(top = 34.dp)) {
+            val first = remember(entries) { entries.minOfOrNull { it.at } }
             RichTitle("History", "${grouped(entries.size)} songs" + (first?.let { " since ${dateLabel(it, "MMM yyyy")}" } ?: "")) {
                 Body("Save new plays", size = 12.sp, color = c.ink)
                 RToggle(user.flag("saveHistory", true), { app.user.setPref("saveHistory", it) }, tag = "history_save")
@@ -85,25 +111,47 @@ fun HistoryPage(app: DesktopApp, loader: ImageLoader) {
                 RichEmpty(RichIcons.History, "Nothing listened to yet", "Songs show up here once they've played for 30 seconds or half their length, on this computer or a linked phone.")
                 return@Column
             }
-            Row(Modifier.padding(top = 20.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                Column(Modifier.weight(1f)) {
-                    if (shown.isEmpty()) RichEmpty(RichIcons.Search, "No songs match", "Try another period, device or filter.")
-                    shown.groupBy(::dayOf).forEach { (day, list) ->
-                        val label = when (day) { today -> "Today · "; today.minusDays(1) -> "Yesterday · "; else -> "" } + day.format(DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ENGLISH))
-                        Row(Modifier.padding(top = 6.dp, bottom = 8.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Heading(label, 17.sp, Modifier.weight(1f))
-                            MonoText("${list.size} ${if (list.size == 1) "PLAY" else "PLAYS"} · ${longDuration(list.sumOf { it.durationMs }).uppercase()}", size = 9.sp)
+            Row(Modifier.padding(top = 20.dp).weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 44.dp)) {
+                        if (shown.isEmpty()) {
+                            item(key = "empty") { RichEmpty(RichIcons.Search, "No songs match", "Try another period, device or filter.") }
                         }
-                        RCard(Modifier.fillMaxWidth().padding(bottom = 18.dp)) {
-                            Column(Modifier.padding(vertical = 4.dp)) {
-                                list.forEach { e -> HistoryRow(app, loader, e, byPath[e.path], deviceOf(e), np?.title == e.title && np?.artist == e.artist && list.first() == e && day == today) }
+                        groupedDays.forEach { (day, list) ->
+                            item(key = "day_$day") {
+                                val label = when (day) { today -> "Today · "; today.minusDays(1) -> "Yesterday · "; else -> "" } + day.format(HISTORY_DAY_FMT)
+                                Row(Modifier.padding(top = 6.dp, bottom = 8.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Heading(label, 17.sp, Modifier.weight(1f))
+                                    MonoText("${list.size} ${if (list.size == 1) "PLAY" else "PLAYS"} · ${longDuration(list.sumOf { it.durationMs }).uppercase()}", size = 9.sp)
+                                }
+                            }
+                            itemsIndexed(list, key = { idx, e -> "h_${day}_${e.at}_${e.path ?: e.title}_$idx" }) { idx, e ->
+                                val isFirst = idx == 0
+                                val isLast = idx == list.lastIndex
+                                val shape = RoundedCornerShape(
+                                    topStart = if (isFirst) 11.dp else 0.dp,
+                                    topEnd = if (isFirst) 11.dp else 0.dp,
+                                    bottomStart = if (isLast) 11.dp else 0.dp,
+                                    bottomEnd = if (isLast) 11.dp else 0.dp,
+                                )
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = if (isLast) 18.dp else 0.dp)
+                                        .clip(shape)
+                                        .background(c.surface)
+                                        .border(1.dp, c.line, shape)
+                                        .padding(top = if (isFirst) 4.dp else 0.dp, bottom = if (isLast) 4.dp else 0.dp),
+                                ) {
+                                    HistoryRow(app, loader, e, e.path?.let { byPath[it] }, deviceOf(e), idx == 0 && day == today && np?.title == e.title && np?.artist == e.artist)
+                                }
                             }
                         }
                     }
+                    VerticalScrollbar(rememberScrollbarAdapter(listState), Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 4.dp))
                 }
                 // The day's numbers and where you listened.
-                Column(Modifier.width(300.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    val todays = entries.filter { dayOf(it) == today }
+                Column(Modifier.width(300.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 44.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     val log = days[today]
                     RCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(18.dp)) {
@@ -113,7 +161,7 @@ fun HistoryPage(app: DesktopApp, loader: ImageLoader) {
                                 val secs = log?.seconds?.toLong() ?: (todays.sumOf { it.durationMs } / 1000)
                                 Stat("LISTENED", hoursMinutesShort(secs))
                             }
-                            val byHour = IntArray(24).also { h -> todays.forEach { e -> h[Instant.ofEpochMilli(e.at).atZone(zone).hour]++ } }
+                            val byHour = remember(todays) { IntArray(24).also { h -> todays.forEach { e -> h[Instant.ofEpochMilli(e.at).atZone(zone).hour]++ } } }
                             val max = byHour.max().coerceAtLeast(1)
                             Row(Modifier.padding(top = 16.dp).fillMaxWidth().height(54.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
                                 byHour.forEach { n -> Box(Modifier.weight(1f).fillMaxHeight(if (n == 0) 0.03f else 0.15f + 0.85f * n / max).clip(RoundedCornerShape(1.dp)).background(if (n == 0) c.line else c.accentFill)) }
@@ -124,7 +172,6 @@ fun HistoryPage(app: DesktopApp, loader: ImageLoader) {
                     RCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(18.dp)) {
                             Heading("Where you listened", 17.sp)
-                            val split = shown.groupBy(::deviceOf).mapValues { (_, l) -> l.sumOf { it.durationMs } }.entries.sortedByDescending { it.value }
                             val total = split.sumOf { it.value }.coerceAtLeast(1)
                             split.forEach { (d, ms) ->
                                 Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -167,7 +214,7 @@ private fun HistoryRow(app: DesktopApp, loader: ImageLoader, e: Listened, track:
     val nav = LocalNav.current
     val fx = LocalPlayerFx.current
     var menu by remember { mutableStateOf<String?>(null) }
-    val time = Instant.ofEpochMilli(e.at).atZone(ZoneId.systemDefault()).toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm"))
+    val time = Instant.ofEpochMilli(e.at).atZone(ZoneId.systemDefault()).toLocalTime().format(HISTORY_TIME_FMT)
     HoverRow(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 6.dp), selected = menu != null, onClick = { track?.let { app.play(listOf(it)) } }) {
         MonoText(time, Modifier.padding(start = 10.dp).width(44.dp))
         Cover(track?.art() ?: e.artUrl?.let { Art.Url(it) }, loader, 34.dp, radius = 4.dp)
@@ -276,11 +323,14 @@ private fun TagDetail(app: DesktopApp, loader: ImageLoader, tag: TagDef, onRenam
     val user by app.user.data.collectAsState()
     var show by remember(tag.name) { mutableStateOf(0) }
     var menu by remember { mutableStateOf<String?>(null) }
-    val albums = tag.albums.mapNotNull { index.albumByKey[it] }
-    val tracks = tag.tracks.mapNotNull { p -> index.tracks.firstOrNull { it.path == p } }
-    val artists = tag.artists.toList()
-    val all = (albums.flatMap { it.tracks } + tracks + artists.flatMap { index.tracksBy(it) }).distinctBy { it.path }
-    val playlists = user.playlists.count { p -> p.tracks.any { it in all.map { t -> t.path }.toSet() } }
+    val albums = remember(tag.albums, index) { tag.albums.mapNotNull { index.albumByKey[it] } }
+    val tracks = remember(tag.tracks, index) { tag.tracks.mapNotNull { index.trackByPath[it] } }
+    val artists = remember(tag.artists) { tag.artists.toList() }
+    val all = remember(albums, tracks, artists, index) {
+        (albums.flatMap { it.tracks } + tracks + artists.flatMap { index.tracksBy(it) }).distinctBy { it.path }
+    }
+    val allPaths = remember(all) { all.mapTo(HashSet(all.size)) { it.path } }
+    val playlists = remember(user.playlists, allPaths) { user.playlists.count { p -> p.tracks.any { it in allPaths } } }
     RCard(Modifier.fillMaxWidth(), fill = c.headerWash) {
         Row(Modifier.padding(22.dp), verticalAlignment = Alignment.CenterVertically) {
             Collage(albums.ifEmpty { all.mapNotNull { t -> index.albumByKey[albumKey(t.album, t.albumArtist ?: t.artist)] }.distinct() }, loader, 104.dp)
@@ -338,8 +388,9 @@ private fun TagDetail(app: DesktopApp, loader: ImageLoader, tag: TagDef, onRenam
         when (show) {
             0 -> if (albums.isEmpty()) RichEmpty(RichIcons.Disc, "No albums with this tag", "Tag an album from its page or its menu.") else AlbumGrid(app, loader, albums.reversed()) { it.artist }
             1 -> if (tracks.isEmpty()) RichEmpty(RichIcons.Music, "No tracks with this tag", "Tag a song from its menu on an album page or in Tracks.") else Column {
-                tracks.reversed().forEachIndexed { i, t ->
-                    HoverRow(Modifier.fillMaxWidth().height(50.dp), onClick = { app.play(tracks.reversed(), i) }) {
+                val reversedTracks = remember(tracks) { tracks.reversed() }
+                reversedTracks.forEachIndexed { i, t ->
+                    HoverRow(Modifier.fillMaxWidth().height(50.dp), onClick = { app.play(reversedTracks, i) }) {
                         Cover(t.art(), loader, 34.dp, Modifier.padding(start = 8.dp), radius = 4.dp)
                         Column(Modifier.padding(start = 12.dp).weight(1f)) {
                             Body(plainTitle(t.title), size = 13.sp, weight = FontWeight.SemiBold, color = c.ink)

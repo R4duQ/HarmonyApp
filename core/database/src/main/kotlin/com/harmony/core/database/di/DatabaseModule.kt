@@ -22,7 +22,7 @@ object DatabaseModule {
     fun provideDatabase(@ApplicationContext context: Context): HarmonyDatabase =
         Room.databaseBuilder(context, HarmonyDatabase::class.java, "harmony.db")
             // WAL (the default) lets the UI read while the scanner writes.
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
             .build()
 
     /**
@@ -190,6 +190,24 @@ object DatabaseModule {
                 )
                 """.trimIndent()
             )
+        }
+    }
+
+    /**
+     * Adds missing indexes on frequently queried, joined, and sorted library
+     * columns (`songs`, `albums`, `playlists`, `favorites`) so large libraries
+     * avoid full table scans. No table structure or user data changes.
+     */
+    val MIGRATION_6_7 = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_album` ON `songs` (`album`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_albumArtist` ON `songs` (`albumArtist`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_storageVolume` ON `songs` (`storageVolume`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_lastModified` ON `songs` (`lastModified`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_albums_name` ON `albums` (`name`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_albums_albumArtist` ON `albums` (`albumArtist`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_playlists_createdAt` ON `playlists` (`createdAt`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_favorites_addedAt` ON `favorites` (`addedAt`)")
         }
     }
 

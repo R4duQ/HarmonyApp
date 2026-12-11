@@ -8,7 +8,10 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.GZIPInputStream
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -44,17 +47,34 @@ class UrlConnectionTransport(
     private val maxBodyBytes: Int = 4 * 1024 * 1024,
 ) : HttpTransport {
     override suspend fun execute(request: HttpRequest): HttpReply = suspendCancellableCoroutine { cont ->
-        val connection = URL(request.url).openConnection() as HttpURLConnection
-        cont.invokeOnCancellation { runCatching { connection.disconnect() } }
-        executor.execute {
-            try {
-                val reply = exchange(connection, request)
-                cont.resume(reply)
-            } catch (t: Throwable) {
-                if (cont.isActive) cont.resumeWithException(t)
-            } finally {
-                connection.disconnect()
+        val connectionRef = AtomicReference<HttpURLConnection?>()
+        val cancelled = AtomicBoolean(false)
+        cont.invokeOnCancellation {
+            cancelled.set(true)
+            val conn = connectionRef.getAndSet(null)
+            if (conn != null) {
+                runCatching { executor.execute { runCatching { conn.disconnect() } } }
             }
+        }
+        try {
+            executor.execute {
+                if (cancelled.get() || !cont.isActive) return@execute
+                var connection: HttpURLConnection? = null
+                try {
+                    connection = URL(request.url).openConnection() as HttpURLConnection
+                    connectionRef.set(connection)
+                    if (cancelled.get() || !cont.isActive) return@execute
+                    val reply = exchange(connection, request)
+                    if (cont.isActive) cont.resume(reply)
+                } catch (t: Throwable) {
+                    if (cont.isActive) cont.resumeWithException(t)
+                } finally {
+                    connectionRef.set(null)
+                    runCatching { connection?.disconnect() }
+                }
+            }
+        } catch (t: Throwable) {
+            if (cont.isActive) cont.resumeWithException(t)
         }
     }
 
@@ -73,11 +93,17 @@ class UrlConnectionTransport(
         val status = connection.responseCode
         val headers = connection.headerFields.orEmpty()
             .filterKeys { it != null }
-            .mapKeys { it.key.lowercase() }
+            .mapKeys { it.key.lowercase(Locale.ROOT) }
             .mapValues { it.value.lastOrNull().orEmpty() }
         val raw = (if (status >= 400) connection.errorStream else connection.inputStream) ?: return HttpReply(status, headers, "")
-        val stream = if (headers["content-encoding"].equals("gzip", ignoreCase = true)) GZIPInputStream(raw) else raw
-        return HttpReply(status, headers, stream.use { readCapped(it) })
+        val body = raw.use { input ->
+            if (headers["content-encoding"].equals("gzip", ignoreCase = true)) {
+                GZIPInputStream(input).use { readCapped(it) }
+            } else {
+                readCapped(input)
+            }
+        }
+        return HttpReply(status, headers, body)
     }
 
     private fun readCapped(input: InputStream): String {

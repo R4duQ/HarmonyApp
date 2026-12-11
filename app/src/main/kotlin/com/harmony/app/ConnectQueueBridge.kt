@@ -1,5 +1,7 @@
 package com.harmony.app
 
+import android.util.Log
+import com.harmony.core.common.crash.DiagnosticsLog
 import com.harmony.core.model.QueueEntryInfo
 import com.harmony.core.model.QueueOrigin
 import com.harmony.core.model.Song
@@ -18,7 +20,9 @@ import com.harmony.domain.playback.RemoteSongs
 import com.harmony.playback.service.connect.RemoteMedia
 import com.harmony.domain.shuffle.SmartQueueManager
 import com.harmony.playback.service.connect.ConnectSession
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -27,8 +31,10 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -61,11 +67,22 @@ class ConnectQueueBridge @Inject constructor(
     private data class Player(val queue: List<Song>, val index: Int, val playNext: Int, val entries: List<QueueEntryInfo>)
 
     fun start(scope: CoroutineScope) {
-        scope.launch {
+        scope.launch(Dispatchers.Default) {
             // Playing on a computer (Connect), or playing here with a computer linked: the same sharing.
             combine(connect.queueClient, phoneLink.queueClient) { playingThere, linked -> playingThere ?: linked }
                 .distinctUntilChanged()
-                .collectLatest { client -> if (client != null) mirror(client) }
+                .collectLatest { client ->
+                    if (client != null) {
+                        try {
+                            mirror(client)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Queue mirror failed", e)
+                            DiagnosticsLog.error("CONNECT", "queue mirror failed", e)
+                        }
+                    }
+                }
         }
     }
 
@@ -75,10 +92,16 @@ class ConnectQueueBridge @Inject constructor(
         // Bumped by every change of the shared queue as this phone sees it, so the
         // mirror looks again (its first copy arriving, an answer coming back).
         val sharedChanged = MutableStateFlow(0)
+        val linkEnded = MutableStateFlow(false)
         val link = QueueLink(
             client,
             QueueReplica(device),
             onChange = { sharedChanged.update { it + 1 } },
+            onState = { state ->
+                if (state == QueueLink.State.ENDED || state == QueueLink.State.UNSUPPORTED) {
+                    linkEnded.value = true
+                }
+            },
             log = { com.harmony.playback.service.connect.ConnectDiagnostics.log("queue: $it") },
         ).start()
         val follower = QueueFollower(link, QueueMirror(device))
@@ -87,17 +110,28 @@ class ConnectQueueBridge @Inject constructor(
             .map { Player(it.queue, it.queueIndex, it.playNextCount, it.entries) }
             .distinctUntilChanged()
         try {
-            combine(players, sharedChanged) { p, _ -> p }
+            combine(players, sharedChanged, linkEnded) { p, _, ended -> p to ended }
+                .takeWhile { (_, ended) -> !ended && !link.isTerminal() }
+                .map { (p, _) -> p }
                 .debounce(MIRROR_DELAY_MS)
                 .collect { p ->
-                    if (link.state == QueueLink.State.ENDED || link.state == QueueLink.State.UNSUPPORTED) return@collect
+                    if (link.isTerminal()) return@collect
                     // Not in step with the computer yet: its first answer brings us back here.
                     if (link.replica.revision < 0) return@collect
-                    var now = p
-                    // The computer's edits first; once the player shows them, the mirror (at most one more round).
-                    repeat(2) {
-                        if (!follower.step(items(now, device), now.index, player)) return@collect
-                        now = withTimeoutOrNull(EDIT_WAIT_MS) { players.first { it != now } } ?: return@collect
+                    try {
+                        var now = p
+                        // The computer's edits first; once the player shows them, the mirror (at most one more round).
+                        repeat(2) {
+                            if (link.isTerminal()) return@collect
+                            val picks = snapshotPicksIfNeeded(now)
+                            if (!follower.step(items(now, device, picks), now.index, player)) return@collect
+                            now = withTimeoutOrNull(EDIT_WAIT_MS) { players.first { it != now } } ?: return@collect
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Queue mirror step failed", e)
+                        DiagnosticsLog.error("CONNECT", "queue mirror step failed", e)
                     }
                 }
         } finally {
@@ -105,19 +139,35 @@ class ConnectQueueBridge @Inject constructor(
         }
     }
 
+    private fun QueueLink.isTerminal(): Boolean =
+        state == QueueLink.State.ENDED || state == QueueLink.State.UNSUPPORTED
+
+    /** Captures Smart Shuffle pick ids on the main thread only in the rare fallback where entries lack provenance. */
+    private suspend fun snapshotPicksIfNeeded(p: Player): Set<Long> {
+        if (p.entries.size == p.queue.size) return emptySet()
+        return withContext(Dispatchers.Main.immediate) {
+            p.queue.mapNotNullTo(HashSet()) { song -> song.id.takeIf { queueManager.isPick(it) } }
+        }
+    }
+
     /** The phone's player taking the computer's edits, each checked against the song expected there. */
     private fun phonePlayer(client: ConnectClient) = object : QueuePlayer {
         override suspend fun move(from: Int, to: Int, mediaKey: String) =
-            playback.moveQueueItem(from, to, songOf(mediaKey))
+            withContext(Dispatchers.Main.immediate) {
+                playback.moveQueueItem(from, to, songOf(mediaKey))
+            }
 
         override suspend fun remove(index: Int, mediaKey: String) =
-            playback.removeQueueItem(index, songOf(mediaKey))
+            withContext(Dispatchers.Main.immediate) {
+                playback.removeQueueItem(index, songOf(mediaKey))
+            }
 
-        override suspend fun play(index: Int, mediaKey: String): Boolean {
-            if (playback.playerState.value.queue.getOrNull(index)?.id != songOf(mediaKey)) return false
-            queueManager.playQueueItem(index)
-            return true
-        }
+        override suspend fun play(index: Int, mediaKey: String): Boolean =
+            withContext(Dispatchers.Main.immediate) {
+                if (playback.playerState.value.queue.getOrNull(index)?.id != songOf(mediaKey)) return@withContext false
+                queueManager.playQueueItem(index)
+                true
+            }
 
         /**
          * A song of the computer's library put in from there (stage 6): into the
@@ -132,7 +182,9 @@ class ConnectQueueBridge @Inject constructor(
             val token = client.token ?: return false
             remoteMedia.register(media.contentKey, com.harmony.core.remote.Connect.mediaUrl(client.host, client.port, media.localId, token))
             val song = RemoteSongs.song(media.contentKey, media.title, media.artist, media.album, media.durationMs)
-            if (next) playback.addNext(song) else playback.insertQueueItem(at, song)
+            withContext(Dispatchers.Main.immediate) {
+                if (next) playback.addNext(song) else playback.insertQueueItem(at, song)
+            }
             return true
         }
     }
@@ -154,7 +206,7 @@ class ConnectQueueBridge @Inject constructor(
      * (not expected) it is guessed as before: the run as the user's, Smart
      * Shuffle's picks as automatic.
      */
-    private fun items(p: Player, device: String): List<MirrorItem> {
+    private fun items(p: Player, device: String, picks: Set<Long>): List<MirrorItem> {
         val runEnd = p.index + p.playNext
         val known = p.entries.size == p.queue.size
         return p.queue.mapIndexed { i, song ->
@@ -167,7 +219,7 @@ class ConnectQueueBridge @Inject constructor(
                     QueueOrigin.AUTO -> Origin.AUTO
                 }
                 queued -> Origin.MANUAL
-                queueManager.isPick(song.id) -> Origin.AUTO
+                song.id in picks -> Origin.AUTO
                 else -> Origin.LIST
             }
             val remote = RemoteSongs.keyOf(song.uri)

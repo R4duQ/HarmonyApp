@@ -1,24 +1,26 @@
 @echo off
-rem Harmony for Windows - dezinstalare.
-rem Dublu-clic pe acest fisier; Windows cere permisiunea de administrator.
-rem Merge si cand dezinstalarea din Setari se opreste cu o eroare, de exemplu
-rem "Could not set file security ... Config.Msi ... Error: 5" sau "The error code is 2318":
-rem daca Windows Installer nu poate scoate Harmony, scriptul il scoate el
-rem (folderul, scurtaturile si inregistrarea din Windows).
-title Harmony - dezinstalare
+setlocal
+rem Harmony for Windows - uninstaller.
+rem Double-click this file; Windows will prompt for administrator privileges.
+rem Also works when uninstalling from Settings fails with an error such as
+rem "Could not set file security ... Config.Msi ... Error: 5" or "The error code is 2318":
+rem if Windows Installer cannot remove Harmony, this script removes it manually
+rem (program folder, shortcuts, and Windows registration).
+title Harmony - Uninstall
+set "HARMONY_SELF=%~f0"
 net session >nul 2>&1 || (
-    echo Cer drepturi de administrator...
-    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+    echo Requesting administrator privileges...
+    powershell -NoProfile -Command "Start-Process -FilePath $env:HARMONY_SELF -Verb RunAs"
     exit /b
 )
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$s = Get-Content -LiteralPath '%~f0' -Raw; Invoke-Expression ($s.Substring($s.LastIndexOf('#' + 'PS-START')))"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$s = Get-Content -LiteralPath $env:HARMONY_SELF -Raw; Invoke-Expression ($s.Substring($s.LastIndexOf('#' + 'PS-START')))"
 echo.
 pause
 exit /b
 
 #PS-START
 $UpgradeCode = '{6F3D6A7E-6B1E-4C86-9D5E-6A3F4F0E8C21}'
-$log = Join-Path $env:TEMP 'Harmony-dezinstalare.log'
+$log = Join-Path $env:TEMP 'Harmony-uninstall.log'
 
 # Windows Installer keeps codes "packed": each part of the GUID reversed.
 function Pack([string]$guid) {
@@ -69,7 +71,7 @@ $folders = @($candidates | Where-Object { $_ } | Sort-Object -Unique |
     Where-Object { (Test-Path -LiteralPath "$_\Harmony.exe") -and (Test-Path -LiteralPath "$_\app\Harmony.cfg") })
 
 if ($codes.Count -eq 0 -and $folders.Count -eq 0) {
-    Write-Host 'Harmony nu pare instalat pe acest PC.'
+    Write-Host 'Harmony does not appear to be installed on this PC.'
     return
 }
 
@@ -83,6 +85,7 @@ $env:TEMP = $tmp
 $env:TMP = $tmp
 
 $stuck = @()
+$cancelled = $false
 foreach ($code in $codes) {
     # Without its cached copy of the package Windows Installer can't uninstall (error 2318 / 1612)
     # and with a window it even waits for the original .msi: then go straight to removing it here.
@@ -91,28 +94,37 @@ foreach ($code in $codes) {
         (Get-ItemProperty "$($_.PSPath)\Products\$pp\InstallProperties" -ErrorAction SilentlyContinue).LocalPackage
     } | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
     if (-not $cached) {
-        Write-Host "Harmony $code nu mai are pachetul de dezinstalare al Windows; il scot eu."
+        Write-Host "Harmony $code is missing its cached Windows Installer package; removing manually."
         $stuck += $code
         continue
     }
-    Write-Host "Dezinstalez Harmony $code ..."
+    Write-Host "Uninstalling Harmony $code ..."
     $p = Start-Process msiexec.exe -ArgumentList "/x $code /qb /norestart /l*v `"$log`"" -PassThru
     $null = $p.Handle  # keeps the exit code readable after WaitForExit
     if (-not $p.WaitForExit(300000)) {
         Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-        Write-Host 'Windows Installer nu a terminat in 5 minute; il scot eu.'
+        Write-Host 'Windows Installer did not finish within 5 minutes; removing manually.'
         $stuck += $code
         continue
     }
     if ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010) {
-        Write-Host 'Gata: Windows Installer a dezinstalat Harmony.'
+        Write-Host 'Done: Windows Installer uninstalled Harmony.'
+    } elseif ($p.ExitCode -eq 1602) {
+        Write-Host 'Uninstall cancelled by user. No files or registry entries were removed.'
+        $cancelled = $true
+        break
     } elseif ($p.ExitCode -eq 1605) {
-        Write-Host 'Windows Installer nu il mai stie; curat ce a ramas.'
+        Write-Host 'Windows Installer no longer recognizes this product; cleaning up remaining entries.'
         $stuck += $code
     } else {
-        Write-Host "Windows Installer s-a oprit cu codul $($p.ExitCode); il scot eu."
+        Write-Host "Windows Installer stopped with exit code $($p.ExitCode); removing manually."
         $stuck += $code
     }
+}
+
+if ($cancelled) {
+    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    return
 }
 
 foreach ($code in $stuck) {
@@ -164,8 +176,8 @@ foreach ($code in $stuck) {
 foreach ($f in $folders) {
     if (Test-Path -LiteralPath $f) {
         Remove-Item -LiteralPath $f -Recurse -Force -ErrorAction SilentlyContinue
-        if (Test-Path -LiteralPath "$f\Harmony.exe") { Write-Host "Nu am putut sterge $f (reporneste PC-ul si ruleaza din nou)." }
-        else { Write-Host "Sters: $f" }
+        if (Test-Path -LiteralPath "$f\Harmony.exe") { Write-Host "Could not delete $f (restart your PC and run this script again)." }
+        else { Write-Host "Removed: $f" }
     }
 }
 $shell = New-Object -ComObject WScript.Shell
@@ -184,6 +196,6 @@ foreach ($place in $places | Where-Object { $_ -and (Test-Path -LiteralPath $_) 
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host ''
-if ($stuck.Count -gt 0 -or $codes.Count -eq 0) { Write-Host 'Gata: Harmony a fost scos de pe PC. Acum poti instala versiunea noua.' }
-if (Test-Path $log) { Write-Host "Jurnalul Windows Installer: $log" }
-Write-Host "Setarile si biblioteca raman in $env:APPDATA\Harmony; sterge folderul daca nu le mai vrei."
+if ($stuck.Count -gt 0 -or $codes.Count -eq 0) { Write-Host 'Done: Harmony has been removed from this PC. You can now install the new version.' }
+if (Test-Path $log) { Write-Host "Windows Installer log: $log" }
+Write-Host "Settings and library remain in $env:APPDATA\Harmony; delete that folder if you no longer need them."

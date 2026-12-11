@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import java.util.Locale
 
 /**
  * The parts of an InnerTube answer Harmony reads, transcribed from
@@ -68,7 +69,7 @@ internal object YtmParsers {
             }
             if (!hasListItems(shelf)) continue
             // As ytmusicapi: with a filter, a titled shelf of another kind is skipped.
-            if (category != null && !category.lowercase().contains("song")) continue
+            if (category != null && !category.lowercase(Locale.ROOT).contains("song")) continue
             for (item in shelf) {
                 val data = (item as? JsonObject)?.get(MRLIR) as? JsonObject ?: continue
                 songResult(data)?.let(out::add)
@@ -238,8 +239,18 @@ internal object YtmParsers {
         val trimmed = value?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
         val parts = trimmed.split(':')
-        if (parts.any { p -> p.isEmpty() || !p.all(Char::isDigit) }) return null
-        return parts.reversed().zip(listOf(1L, 60L, 3600L)).sumOf { (p, m) -> p.toLong() * m }
+        if (parts.size !in 2..3 || parts.any { p -> p.isEmpty() || !p.all { it in '0'..'9' } }) return null
+        val multipliers = longArrayOf(1L, 60L, 3600L)
+        var total = 0L
+        for ((index, p) in parts.asReversed().withIndex()) {
+            val number = p.toLongOrNull() ?: return null
+            val mult = multipliers[index]
+            if (number > Long.MAX_VALUE / mult) return null
+            val term = number * mult
+            if (total > Long.MAX_VALUE - term) return null
+            total += term
+        }
+        return total
     }
 
     // -- navigation -----------------------------------------------------------------------

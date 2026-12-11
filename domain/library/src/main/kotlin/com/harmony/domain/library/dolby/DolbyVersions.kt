@@ -111,10 +111,13 @@ object DolbyFolders {
     const val MEDIA_STORE_NAME = "Dolby Atmos"
     const val TREE_NAME = "Harmony Dolby Atmos"
 
-    /** Whether [folder] (a relative path or a document id; '/' or ':' separated) is one of them or inside one. */
+    /** Whether [folder] (a relative path or a document id; '/', '\\' or ':' separated) is one of them or inside one. */
     fun contains(folder: String): Boolean {
-        val segments = folder.split('/', ':').filter(String::isNotEmpty)
-        return segments.any { it == TREE_NAME } ||
-            segments.zipWithNext().any { (a, b) -> a == MEDIA_STORE_PARENT && b == MEDIA_STORE_NAME }
+        val segments = folder.split('/', '\\', ':').filter(String::isNotEmpty)
+        return segments.any { it.equals(TREE_NAME, ignoreCase = true) } ||
+            segments.zipWithNext().any { (a, b) ->
+                a.equals(MEDIA_STORE_PARENT, ignoreCase = true) &&
+                    b.equals(MEDIA_STORE_NAME, ignoreCase = true)
+            }
     }
 }

@@ -15,6 +15,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -23,6 +24,7 @@ import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -46,6 +48,7 @@ class SwipeDownToDismissState internal constructor(
     private val minFlingDistancePx: Float,
 ) {
     internal val offset = Animatable(0f)
+    private var dragTargetPx = 0f
 
     /** Current downward travel of the page, in px. */
     val offsetPx: Float get() = offset.value
@@ -77,16 +80,22 @@ class SwipeDownToDismissState internal constructor(
         return true
     }
 
+    internal fun beginDrag() {
+        dragging = true
+        dragTargetPx = offset.value
+    }
+
     internal fun dragBy(deltaPx: Float) {
         if (dismissing) return
-        val next = (offset.value + deltaPx).coerceAtLeast(0f)
-        scope.launch { offset.snapTo(next) }
+        val next = (dragTargetPx + deltaPx).coerceAtLeast(0f)
+        dragTargetPx = next
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { offset.snapTo(next) }
     }
 
     internal fun release(velocityPxPerSec: Float, onDismiss: () -> Unit) {
         dragging = false
         if (dismissing) return
-        val travelled = offset.value
+        val travelled = dragTargetPx
         val commit = travelled >= commitDistancePx ||
             (velocityPxPerSec >= flingVelocityPx && travelled >= minFlingDistancePx)
         if (commit && requestDismiss(onDismiss)) {
@@ -103,6 +112,7 @@ class SwipeDownToDismissState internal constructor(
     }
 
     private fun settle() {
+        dragTargetPx = 0f
         scope.launch {
             offset.animateTo(
                 0f,
@@ -149,7 +159,9 @@ fun Modifier.swipeDownToDismiss(
     state: SwipeDownToDismissState,
     onDismiss: () -> Unit,
     canStart: () -> Boolean = { true },
-): Modifier = this.then(
+): Modifier = composed {
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val currentCanStart by rememberUpdatedState(canStart)
     Modifier.pointerInput(state) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
@@ -175,13 +187,13 @@ fun Modifier.swipeDownToDismiss(
                 dy += delta.y
                 if (abs(dx) > slop || abs(dy) > slop) {
                     val downward = dy > slop && abs(dy) > abs(dx)
-                    if (!downward || !canStart()) return@awaitEachGesture
+                    if (!downward || !currentCanStart()) return@awaitEachGesture
                     change.consume()
                     break
                 }
             }
             // Phase 2: the page is ours until the finger lifts.
-            state.dragging = true
+            state.beginDrag()
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Main)
                 val change = event.changes.firstOrNull { it.id == pointerId }
@@ -193,15 +205,15 @@ fun Modifier.swipeDownToDismiss(
                 tracker.addPointerInputChange(change)
                 if (!change.pressed) {
                     change.consume()
-                    state.release(tracker.calculateVelocity().y, onDismiss)
+                    state.release(tracker.calculateVelocity().y, currentOnDismiss)
                     return@awaitEachGesture
                 }
                 state.dragBy(change.positionChange().y)
                 change.consume()
             }
         }
-    },
-)
+    }
+}
 
 /** Stable holder so [swipeDownToDismiss] can read the latest callback without restarting. */
 @Composable

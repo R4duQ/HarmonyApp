@@ -2,10 +2,13 @@ package com.harmony.core.remote
 
 import org.json.JSONObject
 import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /** Refused by the computer: not paired any more, or a wrong code. */
 class ConnectRefused(message: String) : IOException(message)
@@ -29,6 +32,21 @@ class ConnectClient(
     /** This session's id ([Connect.SESSION_HEADER]); null sends none, as older phones did. */
     val session: String? = null,
 ) {
+    private val activeSockets = ConcurrentHashMap<Socket, Thread>()
+
+    /** Aborts any blocking socket I/O currently running on [thread] through this client. */
+    internal fun cancelThread(thread: Thread) {
+        for ((socket, owner) in activeSockets) {
+            if (owner === thread) runCatching { socket.close() }
+        }
+    }
+
+    /** Aborts all blocking socket I/O currently in flight on this client. */
+    internal fun cancelInFlight() {
+        for (socket in activeSockets.keys) {
+            runCatching { socket.close() }
+        }
+    }
     fun info(): PcInfo = PcInfo.fromJson(call("GET", Connect.PATH_INFO, null, auth = false), host)
         ?: throw IOException("not a Harmony computer")
 
@@ -100,41 +118,56 @@ class ConnectClient(
      */
     private fun call(method: String, path: String, body: String?, auth: Boolean = true, readTimeoutMs: Int = timeoutMs): String {
         val bytes = body?.toByteArray(Charsets.UTF_8)
-        Socket().use { socket ->
-            socket.connect(InetSocketAddress(host, port), timeoutMs)
-            socket.soTimeout = readTimeoutMs
-            val head = StringBuilder()
-                .append(method).append(' ').append(path).append(" HTTP/1.1\r\n")
-                .append("Host: ").append(host).append(':').append(port).append("\r\n")
-                .append("Connection: close\r\n")
-            if (auth) token?.let { head.append(Connect.TOKEN_HEADER).append(": ").append(it).append("\r\n") }
-            if (auth) session?.let { head.append(Connect.SESSION_HEADER).append(": ").append(it).append("\r\n") }
-            if (bytes != null) {
-                head.append("Content-Type: application/json; charset=utf-8\r\n")
-                head.append("Content-Length: ").append(bytes.size).append("\r\n")
-            }
-            head.append("\r\n")
-            val out = socket.getOutputStream()
-            out.write(head.toString().toByteArray(Charsets.ISO_8859_1))
-            if (bytes != null) out.write(bytes)
-            out.flush()
-            val input = BufferedInputStream(socket.getInputStream())
-            val status = readLine(input) ?: throw IOException("no answer")
-            val code = status.split(' ').getOrNull(1)?.toIntOrNull() ?: throw IOException("bad answer: $status")
-            var length = -1
-            while (true) {
-                val line = readLine(input) ?: break
-                if (line.isEmpty()) break
-                val colon = line.indexOf(':')
-                if (colon > 0 && line.substring(0, colon).trim().equals("content-length", ignoreCase = true)) {
-                    length = line.substring(colon + 1).trim().toIntOrNull() ?: -1
+        val socket = Socket()
+        val caller = Thread.currentThread()
+        activeSockets[socket] = caller
+        try {
+            if (caller.isInterrupted) throw IOException("cancelled")
+            socket.use { s ->
+                s.connect(InetSocketAddress(host, port), timeoutMs)
+                s.soTimeout = readTimeoutMs
+                val head = StringBuilder()
+                    .append(method).append(' ').append(path).append(" HTTP/1.1\r\n")
+                    .append("Host: ").append(host).append(':').append(port).append("\r\n")
+                    .append("Connection: close\r\n")
+                if (auth) token?.let { head.append(Connect.TOKEN_HEADER).append(": ").append(it).append("\r\n") }
+                if (auth) session?.let { head.append(Connect.SESSION_HEADER).append(": ").append(it).append("\r\n") }
+                if (bytes != null) {
+                    head.append("Content-Type: application/json; charset=utf-8\r\n")
+                    head.append("Content-Length: ").append(bytes.size).append("\r\n")
                 }
+                head.append("\r\n")
+                val out = s.getOutputStream()
+                out.write(head.toString().toByteArray(Charsets.ISO_8859_1))
+                if (bytes != null) out.write(bytes)
+                out.flush()
+                val input = BufferedInputStream(s.getInputStream())
+                val status = readLine(input) ?: throw IOException("no answer")
+                val code = status.split(' ').getOrNull(1)?.toIntOrNull() ?: throw IOException("bad answer: $status")
+                var length = -1L
+                var totalHeaders = 0
+                while (true) {
+                    val line = readLine(input) ?: break
+                    if (line.isEmpty()) break
+                    totalHeaders += line.length
+                    if (totalHeaders > MAX_HEADER_BYTES) throw IOException("headers too large")
+                    val colon = line.indexOf(':')
+                    if (colon > 0 && line.substring(0, colon).trim().lowercase(Locale.ROOT) == "content-length") {
+                        val parsed = line.substring(colon + 1).trim().toLongOrNull()
+                        if (parsed == null || parsed < 0L) throw IOException("bad content-length")
+                        length = parsed
+                    }
+                }
+                if (length > MAX_ANSWER_BYTES) throw IOException("answer too large")
+                val payload = if (length >= 0L) readExactly(input, length.toInt()) else readBounded(input, MAX_ANSWER_BYTES)
+                val text = String(payload, Charsets.UTF_8)
+                if (code == 403) throw ConnectRefused(text.ifEmpty { "refused" })
+                if (code == Connect.SESSION_ENDED) throw ConnectSessionEnded(text.trim().ifEmpty { "ended" })
+                if (code !in 200..299) throw IOException("HTTP $code: $text")
+                return text
             }
-            val text = String(if (length >= 0) readExactly(input, length) else input.readBytes(), Charsets.UTF_8)
-            if (code == 403) throw ConnectRefused(text.ifEmpty { "refused" })
-            if (code == Connect.SESSION_ENDED) throw ConnectSessionEnded(text.trim().ifEmpty { "ended" })
-            if (code !in 200..299) throw IOException("HTTP $code: $text")
-            return text
+        } finally {
+            activeSockets.remove(socket)
         }
     }
 
@@ -145,6 +178,7 @@ class ConnectClient(
             if (b < 0) return if (sb.isEmpty()) null else sb.toString()
             if (b == '\n'.code) return sb.toString()
             if (b != '\r'.code) sb.append(b.toChar())
+            if (sb.length > MAX_HEADER_BYTES) throw IOException("header too long")
         }
     }
 
@@ -153,9 +187,25 @@ class ConnectClient(
         var read = 0
         while (read < n) {
             val r = input.read(buf, read, n - read)
-            if (r < 0) break
+            if (r < 0) throw IOException("cut short")
             read += r
         }
-        return if (read == n) buf else buf.copyOf(read)
+        return buf
+    }
+
+    private fun readBounded(input: InputStream, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8 * 1024)
+        while (true) {
+            val r = input.read(buf)
+            if (r < 0) return out.toByteArray()
+            if (out.size() + r > maxBytes) throw IOException("answer too large")
+            out.write(buf, 0, r)
+        }
+    }
+
+    private companion object {
+        const val MAX_HEADER_BYTES = 16 * 1024
+        const val MAX_ANSWER_BYTES = 8 * 1024 * 1024
     }
 }

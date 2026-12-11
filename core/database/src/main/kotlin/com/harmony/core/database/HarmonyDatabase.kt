@@ -33,7 +33,7 @@ import com.harmony.core.database.entity.SongFtsEntity
  * control for exactly that purpose.
  */
 @Database(
-    version = 6,
+    version = 7,
     exportSchema = true,
     entities = [
         SongEntity::class,

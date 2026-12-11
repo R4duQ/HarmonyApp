@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
 import android.net.NetworkCapabilities
+import android.os.SystemClock
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -16,6 +17,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -168,9 +170,8 @@ class SoulseekClient @Inject constructor(
     /** Call-backs dropped because the dial budget was already full. */
     private val indirectDialsShed = AtomicInteger(0)
 
-    /** True while a search window is open; peer call-backs are only useful then. */
-    @Volatile
-    private var searchWindowOpen: Boolean = false
+    /** Number of active search windows (including late-result grace periods); peer call-backs are only useful while > 0. */
+    private val activeSearchWindows = AtomicInteger(0)
 
     /**
      * Single logging entry point for the whole Soulseek path.
@@ -419,6 +420,10 @@ class SoulseekClient @Inject constructor(
                 currentPassword = password
                 autoReconnectEnabled = true
             } catch (t: Throwable) {
+                if (t is CancellationException && !currentCoroutineContext().isActive) {
+                    disconnectInternal("Not connected", finalStatus = SoulseekConnectionStatus.DISCONNECTED)
+                    throw t
+                }
                 disconnectInternal("Connection failed")
                 _connectionState.value = SoulseekConnectionState(
                     status = SoulseekConnectionStatus.ERROR,
@@ -579,47 +584,61 @@ class SoulseekClient @Inject constructor(
         indirectConnectFailures.set(0)
         distributedSolicitations.set(0)
         indirectDialsShed.set(0)
-        searchWindowOpen = true
         slsk("SEARCH start mode=$mode query=\"$query\"")
         _searchDiagnostics.value = SoulseekSearchDiagnostics(
             queriesSent = variants.size,
             variants = variants,
         )
 
-        val tokens = variants.map { variant ->
-            val token = nextProtocolToken()
-            activeSearches[token] = session
-            sendServerMessage(
-                SERVER_FILE_SEARCH,
-                SlskWriter().u32(token).string(variant).bytes(),
-            )
-            token
-        }
+        val tokens = mutableListOf<Long>()
+        activeSearchWindows.incrementAndGet()
+        var cleanupScheduled = false
+        try {
+            for (variant in variants) {
+                val token = nextProtocolToken()
+                activeSearches[token] = session
+                tokens += token
+                sendServerMessage(
+                    SERVER_FILE_SEARCH,
+                    SlskWriter().u32(token).string(variant).bytes(),
+                )
+            }
 
-        // Search responses arrive peer-to-peer and there is no protocol-level
-        // "search finished" message. Keep listening until the selected search
-        // profile reaches its maximum window, but stop early once we have a
-        // healthy, diverse set of high-confidence sources.
-        val startedAt = System.currentTimeMillis()
-        while (true) {
-            delay(SEARCH_POLL_INTERVAL_MS)
+            // Search responses arrive peer-to-peer and there is no protocol-level
+            // "search finished" message. Keep listening until the selected search
+            // profile reaches its maximum window, but stop early once we have a
+            // healthy, diverse set of high-confidence sources.
+            val startedAt = SystemClock.elapsedRealtime()
+            while (true) {
+                delay(SEARCH_POLL_INTERVAL_MS)
+                _searchDiagnostics.value = snapshotDiagnostics(session)
+                val elapsed = SystemClock.elapsedRealtime() - startedAt
+                if (elapsed >= profile.maxWindowMs) break
+                if (elapsed >= profile.minWindowMs && hasSufficientResults(session)) break
+            }
+
+            session.acceptIntoUi = false
+            val ranked = selectRecommendations(session)
+            _searchResults.value = ranked
             _searchDiagnostics.value = snapshotDiagnostics(session)
-            val elapsed = System.currentTimeMillis() - startedAt
-            if (elapsed >= profile.maxWindowMs) break
-            if (elapsed >= profile.minWindowMs && hasSufficientResults(session)) break
-        }
 
-        session.acceptIntoUi = false
-        val ranked = selectRecommendations(session)
-        _searchResults.value = ranked
-        _searchDiagnostics.value = snapshotDiagnostics(session)
-
-        scope.launch {
-            delay(LATE_SEARCH_RESULT_GRACE_MS)
-            searchWindowOpen = false
-            tokens.forEach { token -> activeSearches.remove(token, session) }
+            cleanupScheduled = true
+            scope.launch {
+                try {
+                    delay(LATE_SEARCH_RESULT_GRACE_MS)
+                } finally {
+                    activeSearchWindows.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+                    tokens.forEach { token -> activeSearches.remove(token, session) }
+                }
+            }
+            ranked
+        } finally {
+            if (!cleanupScheduled) {
+                session.acceptIntoUi = false
+                activeSearchWindows.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+                tokens.forEach { token -> activeSearches.remove(token, session) }
+            }
         }
-        ranked
     }
 
     suspend fun download(
@@ -881,7 +900,7 @@ class SoulseekClient @Inject constructor(
      * position, and a fresh request lands on that free slot immediately.
      */
     private suspend fun awaitPatientAccept(pending: PendingDownload, peer: PeerConnection) {
-        val startedAt = System.currentTimeMillis()
+        val startedAt = SystemClock.elapsedRealtime()
         var lastKnockAt = startedAt
 
         while (true) {
@@ -895,7 +914,7 @@ class SoulseekClient @Inject constructor(
             }
             if (accepted) return
 
-            val now = System.currentTimeMillis()
+            val now = SystemClock.elapsedRealtime()
             val place = pending.lastQueuePlace ?: 0
 
             if (!ownsTransferLease(pending)) {
@@ -1052,7 +1071,7 @@ class SoulseekClient @Inject constructor(
         val busy = pendingDownloads.values.mapTo(HashSet()) {
             it.candidate.username.lowercase(Locale.US)
         }
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
 
         val evictable = ArrayList<Pair<String, PeerConnection>>()
         for ((username, connection) in peerConnections) {
@@ -1379,7 +1398,7 @@ class SoulseekClient @Inject constructor(
         //
         // "F" is never dropped: that is an upload we asked for, and it is the
         // transfer itself.
-        if (kind == "P" && !searchWindowOpen && !isPeerInUse(username)) {
+        if (kind == "P" && activeSearchWindows.get() <= 0 && !isPeerInUse(username)) {
             indirectDialsShed.incrementAndGet()
             return
         }
@@ -1495,7 +1514,7 @@ class SoulseekClient @Inject constructor(
                 }
                 val code = peer.input.readU32LE().toInt()
                 val payload = peer.input.readExactly(frameLength - 4)
-                peer.lastUsedAt = System.currentTimeMillis()
+                peer.lastUsedAt = SystemClock.elapsedRealtime()
                 handlePeerMessage(peer, code, payload)
             }
         } catch (_: Throwable) {
@@ -1570,14 +1589,15 @@ class SoulseekClient @Inject constructor(
                 val filename = r.string()
                 val place = r.u32().toInt()
                 pendingDownloads[downloadKey(peer.username, filename)]?.let { pending ->
-                    val now = System.currentTimeMillis()
+                    val nowWall = System.currentTimeMillis()
+                    val nowElapsed = SystemClock.elapsedRealtime()
                     if (place > 0 && pending.queueStartPlace == null) {
                         pending.queueStartPlace = place
-                        pending.queueWaitStartedAt = now
+                        pending.queueWaitStartedAt = nowWall
                     }
                     val previous = pending.lastQueuePlace
                     if (previous == null || place < previous) {
-                        pending.lastQueueProgressAt = now
+                        pending.lastQueueProgressAt = nowElapsed
                     }
                     pending.lastQueuePlace = place
                     val start = pending.queueStartPlace
@@ -1592,7 +1612,7 @@ class SoulseekClient @Inject constructor(
                         queuePlace = place,
                         queueStartPlace = start,
                         queueWaitStartedAtMs = pending.queueWaitStartedAt.takeIf { it > 0L },
-                        queueUpdatedAtMs = now,
+                        queueUpdatedAtMs = nowWall,
                     )
 
                     // A queue place is a peer saying "yes, later" — it is not a
@@ -3102,6 +3122,14 @@ class SoulseekClient @Inject constructor(
                             connected = true
                             break
                         } catch (t: Throwable) {
+                            if (t is CancellationException && !currentCoroutineContext().isActive) {
+                                disconnectInternal(
+                                    message = "Not connected",
+                                    finalStatus = SoulseekConnectionStatus.DISCONNECTED,
+                                    preserveTransfers = true,
+                                )
+                                throw t
+                            }
                             lastError = t
                             disconnectInternal(
                                 message = "Retrying on $label…",
@@ -3685,7 +3713,7 @@ class SoulseekClient @Inject constructor(
         @Volatile var queuePollJob: Job? = null,
         @Volatile var queueStartPlace: Int? = null,
         @Volatile var lastQueuePlace: Int? = null,
-        @Volatile var lastQueueProgressAt: Long = System.currentTimeMillis(),
+        @Volatile var lastQueueProgressAt: Long = SystemClock.elapsedRealtime(),
         @Volatile var queueWaitStartedAt: Long = 0L,
         @Volatile var cancelled: Boolean = false,
     )
@@ -3708,7 +3736,7 @@ class SoulseekClient @Inject constructor(
          * grows for the whole session, and isPeerInUse keeps reporting that
          * peer as busy, so its inbound connections are never turned away.
          */
-        val offeredAt: Long = System.currentTimeMillis(),
+        val offeredAt: Long = SystemClock.elapsedRealtime(),
     )
 
     private inner class PeerConnection(
@@ -3722,7 +3750,7 @@ class SoulseekClient @Inject constructor(
 
         /** Last time this connection carried traffic, for idle eviction. */
         @Volatile
-        var lastUsedAt: Long = System.currentTimeMillis()
+        var lastUsedAt: Long = SystemClock.elapsedRealtime()
 
         /**
          * socket.isConnected stays true forever once connected and
@@ -3748,7 +3776,7 @@ class SoulseekClient @Inject constructor(
          * that loop is what delivers search responses from that peer.
          */
         suspend fun send(code: Int, body: ByteArray) {
-            lastUsedAt = System.currentTimeMillis()
+            lastUsedAt = SystemClock.elapsedRealtime()
             try {
                 withTimeout(PEER_WRITE_TIMEOUT_MS) {
                     writeMutex.withLock {

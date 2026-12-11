@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -534,10 +535,11 @@ private fun Modifier.figmaBlur(sigma: Float): Modifier =
     if (sigma <= 0.01f) this else blur(((sigma - 0.5f).coerceAtLeast(0f) / 0.57735f).dp, BlurredEdgeTreatment.Unbounded)
 
 /** CSS box-shadow 0 0 [blur] 0 rgba(166, 255, 204, [alpha]) around the capsule. */
-private fun Modifier.glow(radius: Float, blur: Float, alpha: Float): Modifier = drawBehind {
+private fun Modifier.glow(radius: Float, blur: Float, alpha: Float): Modifier = drawWithCache {
     val sigma = blur / 2f * density
-    if (sigma <= 0f) return@drawBehind
-    drawIntoCanvas { canvas ->
+    if (sigma <= 0f || alpha <= 0f) {
+        onDrawBehind {}
+    } else {
         // The shape itself, blurred: the capsule's own fill then covers its inside, as a spread-0 shadow.
         val paint = android.graphics.Paint().apply {
             isAntiAlias = true
@@ -548,6 +550,10 @@ private fun Modifier.glow(radius: Float, blur: Float, alpha: Float): Modifier = 
             )
         }
         val r = radius * density
-        canvas.nativeCanvas.drawRoundRect(0f, 0f, size.width, size.height, r, r, paint)
+        onDrawBehind {
+            drawIntoCanvas { canvas ->
+                canvas.nativeCanvas.drawRoundRect(0f, 0f, size.width, size.height, r, r, paint)
+            }
+        }
     }
 }

@@ -245,7 +245,18 @@ class PlayerController(
         val perm = q.indices.toMutableList().apply { add(to, removeAt(from)) }
         val newPos = IntArray(q.size).also { a -> perm.forEachIndexed { pos, old -> a[old] = pos } }
         _queue.value = perm.map { q[it] }
-        order = order.map { newPos[it] }
+        order = if (!localShuffle) {
+            _queue.value.indices.toList()
+        } else {
+            val base = if (order.size == q.size) order else makeOrder(q.size, _index.value)
+            val remapped = base.map { newPos[it] }.toMutableList()
+            val fromIdx = remapped.indexOf(newPos[from])
+            val toIdx = remapped.indexOf(newPos[to])
+            if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
+                remapped.add(toIdx, remapped.removeAt(fromIdx))
+            }
+            remapped
+        }
         refreshUpNext()
     }
 
@@ -444,6 +455,8 @@ class PlayerController(
             }
             is RemoteNext -> {
                 if (_phone.value == null) return
+                if (remoteTrack?.id != tag.track.id) recoveries = 0
+                remoteGeneration++
                 remoteTrack = tag.track
                 remoteUpNext = remoteUpNext.drop(1)
                 showRemote(tag.track)
@@ -737,7 +750,7 @@ class PlayerController(
 
     @Synchronized
     override fun control(request: ControlRequest) {
-        logger.info("phone: ${request.action.name.lowercase()}${request.positionMs?.let { " at $it ms" } ?: ""} · engine ${engine.state.value.status}")
+        logger.info("phone: ${request.action.name.lowercase(java.util.Locale.ROOT)}${request.positionMs?.let { " at $it ms" } ?: ""} · engine ${engine.state.value.status}")
         if (_phone.value == null) {
             // The computer's own music took over; play on the phone brings its song back.
             val aside = setAside ?: return

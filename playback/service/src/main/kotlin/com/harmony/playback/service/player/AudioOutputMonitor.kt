@@ -14,6 +14,7 @@ import com.harmony.core.model.OutputForms
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -69,7 +70,7 @@ class AudioOutputMonitor @Inject constructor(
             add(Build.DEVICE)
             add(Build.PRODUCT)
             add(Build.MANUFACTURER)
-        }.filter { it.isNotBlank() }.map { it.trim().lowercase() }.toSet()
+        }.filter { it.isNotBlank() }.map { it.trim().lowercase(Locale.ROOT) }.toSet()
     }
 
     /** Open Android Auto controller connections; see [CarOutput]. */
@@ -104,6 +105,12 @@ class AudioOutputMonitor @Inject constructor(
         _output.value = currentOutput()
     }
 
+    /** Clears stale Android Auto controller counts when the playback service tears down. */
+    fun resetCarConnections() {
+        synchronized(this) { carConnections = 0 }
+        _output.value = currentOutput()
+    }
+
     private fun currentOutput(): AudioOutput = CarOutput.resolve(deviceOutput(), carConnections)
 
     private fun deviceOutput(): AudioOutput {
@@ -118,7 +125,7 @@ class AudioOutputMonitor @Inject constructor(
             ?: return AudioOutput()
 
         val (type, device) = best
-        val name = deviceName(device)
+        val name = deviceName(type, device)
         return AudioOutput(type = type, name = name, form = OutputForms.guess(type, formHint(device), name))
     }
 
@@ -132,18 +139,25 @@ class AudioOutputMonitor @Inject constructor(
     }
 
     /** See the class doc for why this isn't just productName. */
-    private fun deviceName(device: AudioDeviceInfo): String? {
+    private fun deviceName(type: AudioOutputType, device: AudioDeviceInfo): String? {
+        // Built-in speaker should fall back to the localized type label rather than MediaRouter's
+        // localized default route name (e.g. "Phone", "Telefon", "Difuzor").
+        if (type == AudioOutputType.SPEAKER) return null
         selectedRouteName()?.let { return it }
         val product = runCatching { device.productName?.toString() }.getOrNull()
-        return product?.takeIf { it.isNotBlank() && !isLocalName(it) }
+        return product?.takeIf { it.isNotBlank() && !isLocalName(it) && !isGenericName(it) }
     }
 
     private fun selectedRouteName(): String? = runCatching {
         val router = context.getSystemService(Context.MEDIA_ROUTER_SERVICE) as? MediaRouter
-        router?.getSelectedRoute(MediaRouter.ROUTE_TYPE_LIVE_AUDIO)?.name?.toString()
+            ?: return@runCatching null
+        val route = router.getSelectedRoute(MediaRouter.ROUTE_TYPE_LIVE_AUDIO)
+            ?: return@runCatching null
+        if (route == router.defaultRoute) return@runCatching null
+        route.name?.toString()
     }.getOrNull()?.takeIf { it.isNotBlank() && !isLocalName(it) && !isGenericName(it) }
 
-    private fun isLocalName(name: String) = name.trim().lowercase() in localDeviceNames
+    private fun isLocalName(name: String) = name.trim().lowercase(Locale.ROOT) in localDeviceNames
 
     /**
      * MediaRouter names the built-in output something like "Phone" or
@@ -151,7 +165,7 @@ class AudioOutputMonitor @Inject constructor(
      * through would shadow the type label we'd otherwise show.
      */
     private fun isGenericName(name: String) =
-        name.trim().lowercase() in setOf("phone", "speaker", "phone speaker", "default")
+        name.trim().lowercase(Locale.ROOT) in setOf("phone", "speaker", "phone speaker", "default")
 
     private fun classify(device: AudioDeviceInfo): AudioOutputType? = when (device.type) {
         AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,

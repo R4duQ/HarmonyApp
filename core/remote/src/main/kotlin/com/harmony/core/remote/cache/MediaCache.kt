@@ -5,7 +5,11 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.Locale
 
 /** A song wanted in the cache: [priority] 0 is the one playing, 1 the next, then further ahead. */
 data class CacheWant(val key: String, val url: String, val priority: Int)
@@ -59,7 +63,7 @@ class MediaCache(
         var corruptions = 0
         // Not kept on disk:
         var failures = 0
-        var retryAt = 0L
+        var retryAt: Long? = null
         var noRoom = false
     }
 
@@ -67,6 +71,7 @@ class MediaCache(
     private val entries = LinkedHashMap<String, Entry>()
     private var wants: List<CacheWant> = emptyList()
     private var active: Pair<Entry, CacheWant>? = null
+    private var activeResponse: FetchResponse? = null
     @Volatile private var cancelActive = false
     @Volatile private var open = true
     private var dirty = false
@@ -87,17 +92,24 @@ class MediaCache(
      * Replaces the previous wishes: a download no longer wanted stops (its
      * partial file stays, to resume if it is wanted again).
      */
-    fun want(list: List<CacheWant>) = synchronized(lock) {
-        val next = list.filter { it.url.isNotBlank() }.sortedBy { it.priority }.distinctBy { it.key }
-        wants = next
-        // A new wish deserves a new try: "no room" and earlier failures are looked at again.
-        next.forEach { w -> entries[w.key]?.let { it.noRoom = false; it.failures = 0; it.retryAt = 0 } }
-        active?.let { (e, w) ->
-            val still = next.firstOrNull { it.key == e.key }
-            val urgent = next.firstOrNull { it.priority < (still?.priority ?: Int.MAX_VALUE) && !isComplete(it.key) && !blocked(it.key) }
-            if (still == null || urgent != null) cancelActive = true
+    fun want(list: List<CacheWant>) {
+        var toClose: FetchResponse? = null
+        synchronized(lock) {
+            val next = list.filter { it.url.isNotBlank() }.sortedBy { it.priority }.distinctBy { it.key }
+            wants = next
+            // A new wish deserves a new try: "no room" and earlier failures are looked at again.
+            next.forEach { w -> entries[w.key]?.let { it.noRoom = false; it.failures = 0; it.retryAt = null } }
+            active?.let { (e, _) ->
+                val still = next.firstOrNull { it.key == e.key }
+                val urgent = next.firstOrNull { it.priority < (still?.priority ?: Int.MAX_VALUE) && !isComplete(it.key) && !blocked(it.key) }
+                if (still == null || urgent != null) {
+                    cancelActive = true
+                    toClose = activeResponse
+                }
+            }
+            lock.notifyAll()
         }
-        lock.notifyAll()
+        runCatching { toClose?.close() }
     }
 
     /** The complete local copy of [key], or null (then play it from the network). */
@@ -118,17 +130,25 @@ class MediaCache(
      * it goes, and is fetched once more; if that copy fails too, the song is
      * played from the network only.
      */
-    fun corrupt(key: String) = synchronized(lock) {
-        val e = entries[key] ?: return
-        log("cache: copy of $key unplayable (${e.corruptions + 1}), dropped")
-        finalFile(e).delete()
-        partFile(e).delete()
-        e.complete = false
-        e.corruptions++
-        e.total = -1
-        e.etag = null
-        save()
-        lock.notifyAll()
+    fun corrupt(key: String) {
+        var toClose: FetchResponse? = null
+        synchronized(lock) {
+            val e = entries[key] ?: return
+            log("cache: copy of $key unplayable (${e.corruptions + 1}), dropped")
+            if (active?.first === e) {
+                cancelActive = true
+                toClose = activeResponse
+            }
+            finalFile(e).delete()
+            partFile(e).delete()
+            e.complete = false
+            e.corruptions++
+            e.total = -1
+            e.etag = null
+            save()
+            lock.notifyAll()
+        }
+        runCatching { toClose?.close() }
     }
 
     /** Bytes on disk (complete songs and partial ones). */
@@ -145,21 +165,29 @@ class MediaCache(
     }
 
     /** Empties the cache (the user asked); downloads wanted now start over. */
-    fun clear() = synchronized(lock) {
-        cancelActive = active != null
-        entries.values.forEach { finalFile(it).delete(); partFile(it).delete() }
-        entries.clear()
-        save()
-        lock.notifyAll()
+    fun clear() {
+        val toClose: FetchResponse?
+        synchronized(lock) {
+            cancelActive = active != null
+            toClose = activeResponse
+            entries.values.forEach { finalFile(it).delete(); partFile(it).delete() }
+            entries.clear()
+            save()
+            lock.notifyAll()
+        }
+        runCatching { toClose?.close() }
     }
 
     override fun close() {
-        open = false
-        cancelActive = true
+        val toClose: FetchResponse?
         synchronized(lock) {
+            open = false
+            cancelActive = true
+            toClose = activeResponse
             if (dirty) save()
             lock.notifyAll()
         }
+        runCatching { toClose?.close() }
     }
 
     // ---- The download thread -------------------------------------------------------
@@ -168,14 +196,20 @@ class MediaCache(
         while (open) {
             val job = synchronized(lock) {
                 if (dirty) save()
-                val now = clock()
+                val now = monoMs()
                 val ready = wants.firstOrNull { w ->
                     val e = entries[w.key]
-                    e == null || (!e.complete && !e.noRoom && e.corruptions < MAX_CORRUPTIONS && e.retryAt <= now)
+                    e == null || (!e.complete && !e.noRoom && e.corruptions < MAX_CORRUPTIONS && (e.retryAt == null || now - e.retryAt!! >= 0L))
                 }
                 if (ready == null) {
-                    val wake = wants.mapNotNull { entries[it.key]?.retryAt?.takeIf { t -> t > now } }.minOrNull()
-                    lock.wait(((wake ?: (now + IDLE_MS)) - now).coerceIn(10, IDLE_MS))
+                    val waitMs = wants.mapNotNull { w ->
+                        entries[w.key]?.retryAt?.let { t -> (t - now).takeIf { it > 0L } }
+                    }.minOrNull()?.coerceIn(10, IDLE_MS) ?: IDLE_MS
+                    try {
+                        lock.wait(waitMs)
+                    } catch (_: InterruptedException) {
+                        // Waking on close/interrupt.
+                    }
                     return@synchronized null
                 }
                 val e = entries.getOrPut(ready.key) { Entry(ready.key, nameFor(ready.key)).also { dirty = true } }
@@ -188,12 +222,16 @@ class MediaCache(
                 download(entry, want)
             } catch (e: Exception) {
                 synchronized(lock) {
-                    entry.failures++
-                    entry.retryAt = clock() + backoff(entry.failures)
-                    log("cache: ${want.key} failed (${e.message}); retry in ${entry.retryAt - clock()} ms")
+                    if (entries[entry.key] === entry && !cancelActive && open) {
+                        entry.failures++
+                        val delay = backoff(entry.failures)
+                        entry.retryAt = monoMs() + delay
+                        log("cache: ${want.key} failed (${e.message}); retry in $delay ms")
+                    }
                 }
             } finally {
                 synchronized(lock) {
+                    if (entries[entry.key] !== entry) partFile(entry).delete()
                     active = null
                     save()
                 }
@@ -206,82 +244,135 @@ class MediaCache(
         var offset = if (part.isFile) part.length() else 0L
         if (e.total > 0 && offset >= e.total) offset = 0
         val response = fetcher.get(want.url, offset, e.etag.takeIf { offset > 0 })
-        response.use { r ->
-            val etag = r.headers["etag"]
-            when (r.status) {
-                206 -> {
-                    val start = r.headers["content-range"]?.removePrefix("bytes ")?.substringBefore('-')?.toLongOrNull()
-                    if (start != offset) throw IOException("range starts at $start, asked $offset")
+        val abortedBeforeStart = synchronized(lock) {
+            if (cancelActive || !open || entries[e.key] !== e) {
+                true
+            } else {
+                activeResponse = response
+                false
+            }
+        }
+        if (abortedBeforeStart) {
+            runCatching { response.close() }
+            if (synchronized(lock) { entries[e.key] !== e }) part.delete()
+            return
+        }
+        try {
+            response.use { r ->
+                val etag = r.headers["etag"]
+                when (r.status) {
+                    206 -> {
+                        val start = r.headers["content-range"]?.removePrefix("bytes ")?.substringBefore('-')?.toLongOrNull()
+                        if (start != offset) throw IOException("range starts at $start, asked $offset")
+                    }
+                    200 -> offset = 0
+                    416 -> {
+                        // Asked beyond the end: what we have is no use. Start over next time.
+                        part.delete()
+                        synchronized(lock) { e.etag = null; e.total = -1 }
+                        throw IOException("range not satisfiable")
+                    }
+                    else -> throw IOException("HTTP ${r.status}")
                 }
-                200 -> offset = 0
-                416 -> {
-                    // Asked beyond the end: what we have is no use. Start over next time.
+                val total = r.headers["content-range"]?.substringAfter('/')?.toLongOrNull()
+                    ?: r.headers["content-length"]?.toLongOrNull()?.plus(offset)
+                    ?: throw IOException("no length")
+                val ok = synchronized(lock) {
+                    if (cancelActive || !open || entries[e.key] !== e) return
+                    if (offset == 0L) part.delete()
+                    e.etag = etag
+                    e.total = total
+                    makeRoom(total - offset, e, want.priority)
+                }
+                if (!ok) {
+                    synchronized(lock) {
+                        if (entries[e.key] === e) {
+                            // Remembered, so it isn't tried again until it is wanted anew.
+                            e.noRoom = true
+                            dirty = true
+                            log("cache: no room for ${want.key} ($total bytes); it plays from the network")
+                        }
+                        part.delete()
+                    }
+                    return
+                }
+                var paused = false
+                RandomAccessFile(part, "rw").use { out ->
+                    out.setLength(offset)
+                    out.seek(offset)
+                    val buf = ByteArray(BUFFER)
+                    val started = System.nanoTime()
+                    var got = 0L
+                    val throttle = want.priority > 0
+                    while (true) {
+                        if (cancelActive || !open) {
+                            log("cache: ${want.key} paused at ${offset + got}/$total")
+                            paused = true
+                            break
+                        }
+                        val n = try {
+                            r.body.read(buf)
+                        } catch (ex: IOException) {
+                            if (cancelActive || !open) {
+                                log("cache: ${want.key} paused at ${offset + got}/$total")
+                                paused = true
+                                break
+                            }
+                            throw ex
+                        }
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        got += n
+                        downloadedBytes += n
+                        if (throttle) pace(got, started)
+                    }
+                }
+                if (synchronized(lock) { entries[e.key] !== e }) {
                     part.delete()
-                    synchronized(lock) { e.etag = null; e.total = -1 }
-                    throw IOException("range not satisfiable")
+                    return
                 }
-                else -> throw IOException("HTTP ${r.status}")
-            }
-            val total = r.headers["content-range"]?.substringAfter('/')?.toLongOrNull()
-                ?: r.headers["content-length"]?.toLongOrNull()?.plus(offset)
-                ?: throw IOException("no length")
-            val ok = synchronized(lock) {
-                if (offset == 0L) part.delete()
-                e.etag = etag
-                e.total = total
-                makeRoom(total - offset, e, want.priority)
-            }
-            if (!ok) {
+                if (paused) return
+                val size = part.length()
+                if (size != total) throw IOException("cut short at $size of $total")
                 synchronized(lock) {
-                    // Remembered, so it isn't tried again until it is wanted anew.
-                    e.noRoom = true
-                    part.delete()
-                    dirty = true
-                    log("cache: no room for ${want.key} ($total bytes); it plays from the network")
-                }
-                return
-            }
-            RandomAccessFile(part, "rw").use { out ->
-                out.setLength(offset)
-                out.seek(offset)
-                val buf = ByteArray(BUFFER)
-                val started = System.nanoTime()
-                var got = 0L
-                val throttle = want.priority > 0
-                while (true) {
-                    if (cancelActive || !open) {
-                        log("cache: ${want.key} paused at ${offset + got}/$total")
+                    if (cancelActive || !open || entries[e.key] !== e) {
+                        if (entries[e.key] !== e) part.delete()
                         return
                     }
-                    val n = r.body.read(buf)
-                    if (n < 0) break
-                    out.write(buf, 0, n)
-                    got += n
-                    downloadedBytes += n
-                    if (throttle) pace(got, started)
+                    val final = finalFile(e)
+                    final.delete()
+                    if (!part.renameTo(final)) throw IOException("couldn't keep ${want.key}")
+                    e.complete = true
+                    e.failures = 0
+                    e.retryAt = null
+                    e.lastUsed = clock()
+                    log("cache: ${want.key} complete ($total bytes)")
                 }
             }
-            val size = part.length()
-            if (size != total) throw IOException("cut short at $size of $total")
+        } finally {
             synchronized(lock) {
-                val final = finalFile(e)
-                final.delete()
-                if (!part.renameTo(final)) throw IOException("couldn't keep ${want.key}")
-                e.complete = true
-                e.failures = 0
-                e.lastUsed = clock()
-                log("cache: ${want.key} complete ($total bytes)")
+                if (activeResponse === response) activeResponse = null
             }
         }
     }
 
-    /** Sleeps as needed to keep a download ahead of time under the rate limit. */
+    /** Waits as needed to keep a download ahead of time under the rate limit, waking at once on cancel/close. */
     private fun pace(bytes: Long, startedNanos: Long) {
         val rate = limits().prefetchBytesPerSecond
         if (rate <= 0) return
         val due = bytes * 1_000_000_000L / rate
         val ahead = due - (System.nanoTime() - startedNanos)
-        if (ahead > 1_000_000) Thread.sleep(ahead / 1_000_000)
+        if (ahead <= 1_000_000) return
+        val waitMs = ahead / 1_000_000
+        synchronized(lock) {
+            if (!cancelActive && open) {
+                try {
+                    lock.wait(waitMs)
+                } catch (_: InterruptedException) {
+                    // Waking on close/interrupt.
+                }
+            }
+        }
     }
 
     /**
@@ -328,9 +419,11 @@ class MediaCache(
     private fun partFile(e: Entry) = File(dir, e.name + ".part")
 
     private fun nameFor(key: String): String =
-        MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).take(16).joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).take(16).joinToString("") { "%02x".format(Locale.ROOT, it) }
 
     private fun backoff(failures: Int): Long = (1_000L shl (failures - 1).coerceIn(0, 5)).coerceAtMost(30_000)
+
+    private fun monoMs(): Long = System.nanoTime() / 1_000_000L
 
     // ---- The index ---------------------------------------------------------------
 
@@ -339,19 +432,21 @@ class MediaCache(
     private fun load() {
         val known = runCatching {
             val a = JSONObject(indexFile.readText()).getJSONArray("songs")
-            List(a.length()) { a.getJSONObject(it) }
+            List(a.length()) { a.optJSONObject(it) }.filterNotNull()
         }.getOrDefault(emptyList())
         for (o in known) {
-            val e = Entry(o.getString("key"), o.getString("name")).apply {
-                total = o.optLong("total", -1)
-                etag = o.optString("etag").takeIf { it.isNotEmpty() }
-                complete = o.optBoolean("complete")
-                lastUsed = o.optLong("lastUsed")
-                corruptions = o.optInt("corruptions")
-            }
+            val e = runCatching {
+                Entry(o.getString("key"), o.getString("name")).apply {
+                    total = o.optLong("total", -1)
+                    etag = o.optString("etag").takeIf { it.isNotEmpty() }
+                    complete = o.optBoolean("complete")
+                    lastUsed = o.optLong("lastUsed")
+                    corruptions = o.optInt("corruptions")
+                }
+            }.getOrNull() ?: continue
             // Trust the disk, not the index: a complete song must be there, whole.
             if (e.complete && finalFile(e).length() != e.total) e.complete = false
-            if (e.complete || partFile(e).isFile) entries[e.key] = e
+            if (e.complete || partFile(e).isFile || e.corruptions > 0) entries[e.key] = e
         }
         // Anything else in the folder (a crash between writes, an older cache) goes.
         val names = entries.values.flatMap { listOf(finalFile(it).name, partFile(it).name) }.toSet() + indexFile.name
@@ -370,9 +465,12 @@ class MediaCache(
         val tmp = File(dir, "index.json.tmp")
         runCatching {
             tmp.writeText(JSONObject().put("songs", a).toString())
-            if (!tmp.renameTo(indexFile)) {
-                indexFile.delete()
-                tmp.renameTo(indexFile)
+            try {
+                Files.move(tmp.toPath(), indexFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), indexFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: UnsupportedOperationException) {
+                Files.move(tmp.toPath(), indexFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
             dirty = false
         }.onFailure { log("cache: couldn't write the index: ${it.message}") }

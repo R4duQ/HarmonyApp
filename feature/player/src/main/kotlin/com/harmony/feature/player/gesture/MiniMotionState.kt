@@ -25,6 +25,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.exp
@@ -140,23 +141,34 @@ class MiniMotionState internal constructor() {
     }
 
     private fun run(scope: CoroutineScope, mode: MiniMode, track: MiniTrack?, from: Float, command: (() -> Unit)?) {
+        if (!scope.isActive) return
         busy = true
         unpin?.cancel()
         scope.launch {
-            this@MiniMotionState.incoming = track
-            this@MiniMotionState.mode = mode
-            time.snapTo(from)
-            dragging = false
-            val timeline = timelineOf(mode)!!
-            if (command != null) {
-                val handoff = handoffMs(mode)
-                if (time.value < handoff) play(handoff)
-                // Neither capsule is visible: the song changes now, and so does what is shown.
-                if (track != null) pinned = track
-                command()
+            try {
+                this@MiniMotionState.incoming = track
+                this@MiniMotionState.mode = mode
+                time.snapTo(from)
+                dragging = false
+                val timeline = timelineOf(mode)!!
+                if (command != null) {
+                    val handoff = handoffMs(mode)
+                    if (time.value < handoff) play(handoff)
+                    // Neither capsule is visible: the song changes now, and so does what is shown.
+                    if (track != null) pinned = track
+                    command()
+                }
+                play(timeline.durationMs)
+                settle()
+            } finally {
+                if (busy) {
+                    dragging = false
+                    this@MiniMotionState.mode = MiniMode.Rest
+                    this@MiniMotionState.incoming = null
+                    previousRun = false
+                    busy = false
+                }
             }
-            play(timeline.durationMs)
-            settle()
         }
     }
 
@@ -169,36 +181,47 @@ class MiniMotionState internal constructor() {
      * [AUTO_NEXT_GIVE_UP_MS] and the song comes back out.
      */
     internal fun autoNext(scope: CoroutineScope, old: MiniTrack, next: MiniTrack) {
-        if (busy || dragging) return
+        if (busy || dragging || !scope.isActive) return
         busy = true
         released = false
         spin = 0f
         unpin?.cancel()
         pinned = old
         scope.launch {
-            incoming = next
-            mode = MiniMode.AutoNext
-            time.snapTo(0f)
-            play(AUTO_NEXT_HOLD_FROM_MS)
-            var held = 0f
-            while (!released) {
-                play(AUTO_NEXT_HOLD_TO_MS)
-                if (released) break
-                held += AUTO_NEXT_HOLD_TO_MS - AUTO_NEXT_HOLD_FROM_MS
-                if (held >= AUTO_NEXT_GIVE_UP_MS) {
-                    giveUp()
-                    return@launch
+            try {
+                incoming = next
+                mode = MiniMode.AutoNext
+                time.snapTo(0f)
+                play(AUTO_NEXT_HOLD_FROM_MS)
+                var held = 0f
+                while (!released) {
+                    play(AUTO_NEXT_HOLD_TO_MS)
+                    if (released) break
+                    held += AUTO_NEXT_HOLD_TO_MS - AUTO_NEXT_HOLD_FROM_MS
+                    if (held >= AUTO_NEXT_GIVE_UP_MS) {
+                        giveUp()
+                        return@launch
+                    }
+                    // One more cycle: the ring, core and button are back where it began; the orbit turns on.
+                    spin += autoNextLoopSpinDegrees()
+                    time.snapTo(AUTO_NEXT_HOLD_FROM_MS)
                 }
-                // One more cycle: the ring, core and button are back where it began; the orbit turns on.
-                spin += autoNextLoopSpinDegrees()
-                time.snapTo(AUTO_NEXT_HOLD_FROM_MS)
+                val born = MiniMotionData.AUTO_NEXT.hiddenUntil("incoming")
+                if (time.value < born) play(born)
+                pinned = incoming
+                play(MiniMotionData.AUTO_NEXT.durationMs)
+                spin = 0f
+                settle()
+            } finally {
+                if (busy) {
+                    spin = 0f
+                    pinned = null
+                    mode = MiniMode.Rest
+                    incoming = null
+                    previousRun = false
+                    busy = false
+                }
             }
-            val born = MiniMotionData.AUTO_NEXT.hiddenUntil("incoming")
-            if (time.value < born) play(born)
-            pinned = incoming
-            play(MiniMotionData.AUTO_NEXT.durationMs)
-            spin = 0f
-            settle()
         }
     }
 
@@ -320,14 +343,23 @@ class MiniMotionState internal constructor() {
         // The song about to end on its own: start frame 06 so the capsule is in the button as it ends.
         LaunchedEffect(current.key, next?.key, reducedMotion, isPlaying) {
             if (reducedMotion || !isPlaying || next == null || next.key == current.key) return@LaunchedEffect
-            var scheduled = false
+            var autoNextJob: Job? = null
+            var fired = false
             snapshotFlow { durationMs() to positionMs() }.collect { (duration, position) ->
                 val remaining = duration - position
-                if (scheduled || duration <= 0L || remaining !in 1..AUTO_NEXT_WATCH_MS) return@collect
-                scheduled = true
-                scope.launch {
+                if (duration <= 0L || remaining !in 1..AUTO_NEXT_WATCH_MS) {
+                    autoNextJob?.cancel()
+                    autoNextJob = null
+                    if (remaining > AUTO_NEXT_WATCH_MS) fired = false
+                    return@collect
+                }
+                if (fired || autoNextJob?.isActive == true) return@collect
+                autoNextJob = launch {
                     delay((remaining - AUTO_NEXT_LEAD_MS.toLong()).coerceAtLeast(0L))
-                    if (lastKey == current.key) autoNext(scope, shown(current), next)
+                    if (lastKey == current.key) {
+                        fired = true
+                        autoNext(scope, shown(current), next)
+                    }
                 }
             }
         }
@@ -421,38 +453,50 @@ class MiniMotionState internal constructor() {
             val tracker = VelocityTracker()
             var dx = slop.x / dp
             val hasNext = nextTrack() != null
+            var finished = false
             dragging = true
-            fun follow() {
-                // Reduced motion: the finger is followed in the decision only, nothing moves.
-                if (reducedMotion) return
-                val skipping = dx > 0f
-                val wanted = if (skipping) MiniMode.Skip else MiniMode.Replay
-                if (mode != wanted) {
-                    mode = wanted
-                    previousRun = !skipping && leftIsPrevious
-                    incoming = if (skipping) nextTrack() else leftTrack()
+            try {
+                fun follow() {
+                    // Reduced motion: the finger is followed in the decision only, nothing moves.
+                    if (reducedMotion) return
+                    val skipping = dx > 0f
+                    val wanted = if (skipping) MiniMode.Skip else MiniMode.Replay
+                    if (mode != wanted) {
+                        mode = wanted
+                        previousRun = !skipping && leftIsPrevious
+                        incoming = if (skipping) nextTrack() else leftTrack()
+                    }
+                    dragTime = if (reducedMotion) 0f else scrubTime(wanted, g, resisted(wanted, g, abs(dx), hasNext))
                 }
-                dragTime = if (reducedMotion) 0f else scrubTime(wanted, g, resisted(wanted, g, abs(dx), hasNext))
-            }
-            follow()
-            drag(start.id) { change ->
-                tracker.addPosition(change.uptimeMillis, change.position)
-                dx += change.positionChange().x / dp
-                change.consume()
                 follow()
+                drag(start.id) { change ->
+                    tracker.addPosition(change.uptimeMillis, change.position)
+                    dx += change.positionChange().x / dp
+                    change.consume()
+                    follow()
+                }
+                val velocity = tracker.calculateVelocity().x / dp
+                val skipping = dx > 0f
+                val mode = if (skipping) MiniMode.Skip else MiniMode.Replay
+                val reached = resisted(mode, g, abs(dx), hasNext)
+                val flung = abs(velocity) > FLING_DP_S && (velocity > 0f) == skipping && reached > FLING_MIN_DP
+                val commit = (!skipping || hasNext) && (reached >= COMMIT_DP || flung)
+                finished = true
+                when {
+                    commit && skipping -> onSkip()
+                    commit -> onReplay()
+                    else -> scope.launch { back() }
+                }
+            } finally {
+                if (!busy) {
+                    dragging = false
+                    if (!finished) {
+                        mode = MiniMode.Rest
+                        incoming = null
+                        previousRun = false
+                    }
+                }
             }
-            val velocity = tracker.calculateVelocity().x / dp
-            val skipping = dx > 0f
-            val mode = if (skipping) MiniMode.Skip else MiniMode.Replay
-            val reached = resisted(mode, g, abs(dx), hasNext)
-            val flung = abs(velocity) > FLING_DP_S && (velocity > 0f) == skipping && reached > FLING_MIN_DP
-            val commit = (!skipping || hasNext) && (reached >= COMMIT_DP || flung)
-            when {
-                commit && skipping -> onSkip()
-                commit -> onReplay()
-                else -> scope.launch { back() }
-            }
-            if (!commit) dragging = false
         }
     }
 

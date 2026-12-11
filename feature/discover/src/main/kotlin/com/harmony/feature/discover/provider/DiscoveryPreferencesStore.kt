@@ -12,8 +12,10 @@ import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -25,11 +27,11 @@ class DiscoveryPreferencesStore @Inject constructor(@ApplicationContext context:
     private val mutationLock = Mutex()
 
     val states = callbackFlow {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> trySend(read()) }
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> trySend(Unit) }
         preferences.registerOnSharedPreferenceChangeListener(listener)
-        trySend(read())
+        trySend(Unit)
         awaitClose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
-    }.distinctUntilChanged().flowOn(Dispatchers.IO)
+    }.conflate().map { read() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     suspend fun toggleSaved(id: String) = change(SAVED, id, null)
     suspend fun toggleFamiliar(id: String) = change(FAMILIAR, id, null)

@@ -34,6 +34,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.cancel
 import com.harmony.playback.service.player.HarmonyPlayer
 import com.harmony.playback.service.timer.SleepTimer
+import java.util.Locale
 import javax.inject.Inject
 import dagger.hilt.android.scopes.ServiceScoped
 
@@ -134,7 +135,7 @@ class HarmonyMediaLibraryCallback @Inject constructor(
         // offering six the driver has to read.
         val carButtons = ImmutableList.of(
             CommandButton.Builder()
-                .setDisplayName("Favourite")
+                .setDisplayName("Favorite")
                 .setIconResId(com.harmony.playback.service.R.drawable.ic_car_favorite)
                 .setSessionCommand(SessionCommand(CMD_TOGGLE_FAVORITE, Bundle.EMPTY))
                 .build(),
@@ -192,7 +193,7 @@ class HarmonyMediaLibraryCallback @Inject constructor(
                 player?.let { it.player.crossfadeSeconds = args.getInt(ARG_SECONDS, 0) }
             CMD_SET_REPLAYGAIN ->
                 player?.setReplayGainMode(
-                    ReplayGainMode.entries[args.getInt(ARG_MODE, 0)]
+                    ReplayGainMode.entries.getOrNull(args.getInt(ARG_MODE, 0)) ?: ReplayGainMode.OFF
                 )
             CMD_SET_SLEEP_TIMER ->
                 sleepTimer?.set(
@@ -306,7 +307,7 @@ class HarmonyMediaLibraryCallback @Inject constructor(
             is BrowseTree.Node.OneLetter ->
                 library.observeSongs().first()
                     .filter { bucketOf(it.title) == node.letter }
-                    .sortedBy { it.title.lowercase() }
+                    .sortedBy { it.title.lowercase(Locale.ROOT) }
                     .take(MAX_ITEMS)
                     .map { BrowseTree.playable(it) }
 
@@ -365,11 +366,7 @@ class HarmonyMediaLibraryCallback @Inject constructor(
         // meant every browse marshalled the entire list — hundreds of items
         // and their artwork — across the binder at once, which is precisely
         // what makes an older head unit stutter.
-        val items = if (pageSize > 0) {
-            all.drop(page * pageSize).take(pageSize)
-        } else {
-            all.take(MAX_ITEMS)
-        }
+        val items = paginate(all, page, pageSize)
         LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
       }
     }
@@ -410,11 +407,7 @@ class HarmonyMediaLibraryCallback @Inject constructor(
             addAll(hits.albums.map(BrowseTree::albumItem))
             addAll(hits.artists.map(BrowseTree::artistItem))
         }
-        val items = if (pageSize > 0) {
-            all.drop(page * pageSize).take(pageSize)
-        } else {
-            all.take(MAX_ITEMS)
-        }
+        val items = paginate(all, page, pageSize)
         LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
     }
 
@@ -509,7 +502,11 @@ class HarmonyMediaLibraryCallback @Inject constructor(
             if (item.localConfiguration != null) resolved += item
             else resolved += expand(item.mediaId, vinyl = true)
         }
-        val index = if (startIndex == C.INDEX_UNSET) 0 else startIndex
+        val index = when {
+            resolved.isEmpty() -> C.INDEX_UNSET
+            startIndex == C.INDEX_UNSET -> 0
+            else -> startIndex.coerceIn(resolved.indices)
+        }
         MediaSession.MediaItemsWithStartPosition(
             withArtworkBytes(resolved, index),
             index,
@@ -535,7 +532,7 @@ class HarmonyMediaLibraryCallback @Inject constructor(
             is BrowseTree.Node.OneLetter ->
                 library.observeSongs().first()
                     .filter { bucketOf(it.title) == node.letter }
-                    .sortedBy { it.title.lowercase() }
+                    .sortedBy { it.title.lowercase(Locale.ROOT) }
                     .take(MAX_ITEMS)
                     .map { BrowseTree.playable(it, vinyl) }
             BrowseTree.Node.ShuffleAll ->
@@ -588,13 +585,21 @@ class HarmonyMediaLibraryCallback @Inject constructor(
         ),
     )
 
+    private fun paginate(all: List<MediaItem>, page: Int, pageSize: Int): List<MediaItem> {
+        if (pageSize <= 0) return all.take(MAX_ITEMS)
+        val offset = (page.toLong().coerceAtLeast(0L) * pageSize.toLong())
+            .coerceIn(0L, all.size.toLong())
+            .toInt()
+        return all.drop(offset).take(pageSize)
+    }
+
     /**
      * First letter, uppercased, with everything non-alphabetic collected
      * under "#" — so numeric and symbol-led titles get one bucket instead of
      * a scatter of single-entry ones.
      */
     private fun bucketOf(title: String): String {
-        val ch = title.trimStart().firstOrNull()?.uppercaseChar() ?: return "#"
+        val ch = title.trimStart().firstOrNull()?.toString()?.uppercase(Locale.ROOT)?.firstOrNull() ?: return "#"
         return if (ch in 'A'..'Z') ch.toString() else "#"
     }
 

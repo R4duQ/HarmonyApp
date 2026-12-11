@@ -23,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,6 +41,11 @@ import com.harmony.core.ui.component.EditorialSectionLabel
 import com.harmony.core.ui.component.stonePalette
 import com.harmony.core.ui.component.LocalFloatingChromeHeight
 import com.harmony.domain.analysis.model.SpectralReport
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 /**
  * "Check a FLAC": pick a file, see its spectrum, and get a judgement on
@@ -56,26 +62,42 @@ fun FlacCheckScreen(viewModel: FlacCheckViewModel = hiltViewModel()) {
     val context = LocalContext.current
     val palette = stonePalette()
 
+    val scope = rememberCoroutineScope()
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            // Name and size come from the document provider, not the path:
-            // a content:// URI has no filename, and SAF is the only source
-            // that knows either for a file we were just handed.
-            var name = uri.lastPathSegment ?: "audio file"
-            var size = 0L
-            runCatching {
-                context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                    if (c.moveToFirst()) {
-                        val n = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        val s = c.getColumnIndex(OpenableColumns.SIZE)
-                        if (n >= 0) name = c.getString(n) ?: name
-                        if (s >= 0) size = c.getLong(s)
+            scope.launch {
+                // Name and size come from the document provider, not the path:
+                // a content:// URI has no filename, and SAF is the only source
+                // that knows either for a file we were just handed.
+                val (name, size) = withContext(Dispatchers.IO) {
+                    var resolvedName = uri.lastPathSegment ?: "audio file"
+                    var resolvedSize = 0L
+                    try {
+                        context.contentResolver.query(
+                            uri,
+                            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                            null,
+                            null,
+                            null,
+                        )?.use { c ->
+                            if (c.moveToFirst()) {
+                                val n = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                val s = c.getColumnIndex(OpenableColumns.SIZE)
+                                if (n >= 0 && !c.isNull(n)) resolvedName = c.getString(n) ?: resolvedName
+                                if (s >= 0 && !c.isNull(s)) resolvedSize = c.getLong(s)
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Fall back to default name and unknown size.
                     }
+                    resolvedName to resolvedSize
                 }
+                viewModel.inspect(uri.toString(), name, size)
             }
-            viewModel.inspect(uri.toString(), name, size)
         }
     }
 
@@ -198,22 +220,22 @@ fun FlacCheckScreen(viewModel: FlacCheckViewModel = hiltViewModel()) {
                     DetailRow("Bitrate", "${report.bitrateKbps} kbps (average)", palette)
                     DetailRow(
                         "Frequency ceiling",
-                        "%.1f kHz".format(report.sampleRate / 2000f),
+                        "%.1f kHz".format(Locale.US, report.sampleRate / 2000f),
                         palette,
                     )
                     DetailRow(
                         "Content reaches",
-                        "%.1f kHz".format(report.cutoffHz / 1000f),
+                        "%.1f kHz".format(Locale.US, report.cutoffHz / 1000f),
                         palette,
                     )
                     DetailRow(
                         "Cutoff steepness",
-                        "%.0f dB".format(report.cutoffSharpnessDb),
+                        "%.0f dB".format(Locale.US, report.cutoffSharpnessDb),
                         palette,
                     )
                     DetailRow(
                         "Size",
-                        "%.1f MB".format(report.fileSizeBytes / 1_000_000f),
+                        "%.1f MB".format(Locale.US, report.fileSizeBytes / 1_000_000f),
                         palette,
                         last = true,
                     )

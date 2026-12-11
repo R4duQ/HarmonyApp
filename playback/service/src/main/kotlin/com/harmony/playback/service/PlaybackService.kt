@@ -73,7 +73,11 @@ class PlaybackService : MediaLibraryService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaSession: MediaLibrarySession? = null
+    private var sessionPlayer: ConnectPlayer? = null
     private var albumListening: AlbumListeningMonitor? = null
+
+    /** Cached value of [com.harmony.core.datastore.UserSettings.keepPlayingAfterSwipe] to avoid blocking on swipe. */
+    @Volatile private var cachedKeepPlayingAfterSwipe: Boolean? = null
 
     /** Last snapshot actually written, so the periodic save can skip no-ops. */
     private var lastSavedState: Triple<List<Long>, Int, Long>? = null
@@ -85,9 +89,10 @@ class PlaybackService : MediaLibraryService() {
         // The session sees the phone's player through ConnectPlayer, which
         // answers for the computer while the music plays on one (Harmony Connect).
         val player = harmonyPlayer.player
-        val sessionPlayer = ConnectPlayer(player, connect)
-        connect.attach(player, sessionPlayer)
-        val sessionBuilder = MediaLibrarySession.Builder(this, sessionPlayer, callback)
+        val connectPlayer = ConnectPlayer(player, connect)
+        sessionPlayer = connectPlayer
+        connect.attach(player, connectPlayer)
+        val sessionBuilder = MediaLibrarySession.Builder(this, connectPlayer, callback)
             .setId(SESSION_ID)
         packageManager.getLaunchIntentForPackage(packageName)?.let { launchIntent ->
             sessionBuilder.setSessionActivity(
@@ -101,10 +106,13 @@ class PlaybackService : MediaLibraryService() {
         }
         mediaSession = sessionBuilder.build()
         AutoDiagnostics.log("session ready · ${android.os.SystemClock.elapsedRealtime() - createStart} ms (injection + player + session)")
+        serviceScope.launch {
+            settingsRepository.settings.collect { cachedKeepPlayingAfterSwipe = it.keepPlayingAfterSwipe }
+        }
         startPeriodicStateSaving()
-        albumListening = AlbumListeningMonitor(player, albumJourneys).also { it.start() }
+        albumListening = AlbumListeningMonitor(connectPlayer, albumJourneys).also { it.start() }
         // Through the session's player, so it also pauses a computer playing over Connect.
-        sleepTimer.attach(sessionPlayer, serviceScope)
+        sleepTimer.attach(connectPlayer, serviceScope)
         callback.attach(harmonyPlayer, sleepTimer)
     }
 
@@ -142,7 +150,7 @@ class PlaybackService : MediaLibraryService() {
      * main thread (ExoPlayer requirement).
      */
     private fun snapshot(): Triple<List<Long>, Int, Long>? {
-        val player = harmonyPlayer.player
+        val player: Player = sessionPlayer ?: harmonyPlayer.player
         val all = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
         // Only library songs are saved (a computer's songs in the queue are not kept across a
         // restart): the index counts those before the song playing, and a computer's song
@@ -187,7 +195,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val player = harmonyPlayer.player
+        val localPlayer = harmonyPlayer.player
+        val effectivePlayer: Player = sessionPlayer ?: localPlayer
         val snap = snapshot()
         val ids = snap?.first ?: emptyList()
         val index = snap?.second ?: 0
@@ -195,7 +204,7 @@ class PlaybackService : MediaLibraryService() {
         val carConnected = audioOutput.carConnected
         AutoDiagnostics.log("app swiped away · legacy browser bound=${browserBindings.carBrowserBound} · car controller=$carConnected")
         if (browserBindings.onTaskRemoved(carConnected) == TaskRemovedAction.KEEP_SESSION ||
-            keepPlayingAfterSwipe(player)
+            keepPlayingAfterSwipe(effectivePlayer)
         ) {
             // Android Auto is attached. Swiping the app away is a gesture on
             // the PHONE's screen; the car is a separate client of this same
@@ -214,8 +223,8 @@ class PlaybackService : MediaLibraryService() {
             }
             return
         }
-        player.pause()
-        if (ids.isNotEmpty()) {
+        effectivePlayer.pause()
+        if (ids.isNotEmpty() && snap != lastSavedState) {
             // Blocking ON PURPOSE. The original version launched this on
             // serviceScope, but stopSelf() below triggers onDestroy(), which
             // cancels serviceScope — killing the async DataStore write before
@@ -231,6 +240,7 @@ class PlaybackService : MediaLibraryService() {
                     settingsRepository.saveLastPlaybackState(ids, index, position)
                 }
             }
+            lastSavedState = snap
         }
         // pause() alone leaves the player in STATE_READY holding a queue,
         // and Media3 keeps posting the media notification for exactly that
@@ -246,8 +256,8 @@ class PlaybackService : MediaLibraryService() {
         // snapshot was taken and written above — and because snapshot()
         // returns null on an empty queue, so onDestroy's own save below
         // can't come back and overwrite that good state with an empty one.
-        player.stop()
-        player.clearMediaItems()
+        localPlayer.stop()
+        localPlayer.clearMediaItems()
         // Media3's notification manager forgets the session first, so no
         // update still queued for it (the stop and the cleared queue above
         // each post one) can post the notification again after it is gone.
@@ -282,6 +292,7 @@ class PlaybackService : MediaLibraryService() {
         val playing = player.playWhenReady &&
             (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
         if (!playing) return false
+        cachedKeepPlayingAfterSwipe?.let { return it }
         return runCatching {
             runBlocking {
                 withTimeoutOrNull(SETTINGS_TIMEOUT_MS) { settingsRepository.settings.first().keepPlayingAfterSwipe }
@@ -305,21 +316,30 @@ class PlaybackService : MediaLibraryService() {
         AutoDiagnostics.log("service destroyed")
         // Last-chance save for the path where the service is destroyed
         // WITHOUT onTaskRemoved (system reclaiming memory, stopSelf from
-        // elsewhere). Blocking is acceptable here for the same reason as in
-        // onTaskRemoved: the process is going away regardless.
+        // elsewhere). Share a single bounded timeout across state save and
+        // album listening flush so teardown never chains multiple blocking waits.
+        val teardownDeadline = android.os.SystemClock.elapsedRealtime() + SAVE_TIMEOUT_MS
         runCatching {
-            snapshot()?.let { (ids, index, position) ->
-                runBlocking {
-                    withTimeoutOrNull(SAVE_TIMEOUT_MS) {
-                        settingsRepository.saveLastPlaybackState(ids, index, position)
+            val snap = snapshot()
+            if (snap != null && snap != lastSavedState) {
+                val (ids, index, position) = snap
+                val remaining = (teardownDeadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                if (remaining > 0L) {
+                    runBlocking {
+                        withTimeoutOrNull(remaining) {
+                            settingsRepository.saveLastPlaybackState(ids, index, position)
+                        }
                     }
+                    lastSavedState = snap
                 }
             }
         }
-        albumListening?.stop()
+        val flushRemaining = (teardownDeadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        albumListening?.stop(timeoutMs = flushRemaining)
         sleepTimer.detach()
         connect.detach()
         callback.close()
+        audioOutput.resetCarConnections()
         // Teardown order: the player first (it stops feeding the session and
         // the notification), then the session (which takes its notification
         // with it), then what only the player used. Nothing here is left
@@ -332,6 +352,7 @@ class PlaybackService : MediaLibraryService() {
             release()
         }
         mediaSession = null
+        sessionPlayer = null
         // The native EQ engines (C++), the output monitor's AudioDeviceCallback and the analyser.
         harmonyPlayer.release()
         serviceScope.cancel()

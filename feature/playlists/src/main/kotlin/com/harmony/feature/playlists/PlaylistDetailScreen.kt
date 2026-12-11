@@ -27,6 +27,7 @@ import com.harmony.core.ui.component.greenPalette
 import com.harmony.domain.library.repository.PlaylistRepository
 import com.harmony.domain.playback.usecase.PlaySongsUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -196,14 +197,19 @@ fun PlaylistDetailScreen(
             // Off the main thread (it's file I/O through a content provider,
             // possibly a cloud one), and reported: a failed export used to
             // either freeze the UI or fail silently.
-            val ok = runCatching {
+            val ok = try {
                 val m3u = viewModel.exportContent()
                 withContext(Dispatchers.IO) {
                     val out = context.contentResolver.openOutputStream(uri)
                         ?: error("No output stream for $uri")
                     out.use { it.write(m3u.toByteArray()) }
                 }
-            }.isSuccess
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
             Toast.makeText(
                 context,
                 if (ok) "Playlist exported" else "Couldn't export the playlist",

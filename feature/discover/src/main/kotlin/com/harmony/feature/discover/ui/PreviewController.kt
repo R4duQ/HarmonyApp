@@ -19,6 +19,14 @@ data class PreviewState(val songId: String? = null, val loading: Boolean = false
 /** Plays one short clip. Callbacks arrive on the main thread. */
 interface PreviewPlayer {
     fun play(uri: String, fromLibrary: Boolean, onReady: () -> Unit, onEnded: () -> Unit, onError: () -> Unit)
+    fun play(
+        uri: String,
+        fromLibrary: Boolean,
+        onReady: () -> Unit,
+        onEnded: () -> Unit,
+        onError: () -> Unit,
+        onPlayingChanged: (Boolean) -> Unit,
+    ) = play(uri, fromLibrary, onReady, onEnded, onError)
     fun release()
 }
 
@@ -76,19 +84,42 @@ class PreviewController(
                 return@launch
             }
             val (uri, fromLibrary) = source
-            val next = factory.create()
-            player = next
-            next.play(uri, fromLibrary,
-                onReady = {
-                    if (mine == token) {
-                        watchdog?.cancel()
-                        mutable.value = PreviewState(song.key, playing = true,
-                            message = if (fromLibrary) "From your library · 30 seconds" else "${song.provider} preview · up to 30 seconds")
-                    }
-                },
-                onEnded = { if (mine == token) stop() },
-                onError = { if (mine == token) fail(song, "Preview unavailable. Retry, or keep the song without listening.") },
-            )
+            var created: PreviewPlayer? = null
+            try {
+                val next = factory.create()
+                created = next
+                player = next
+                next.play(uri, fromLibrary,
+                    onReady = {
+                        if (mine == token) {
+                            watchdog?.cancel()
+                            mutable.value = PreviewState(song.key, playing = true,
+                                message = if (fromLibrary) "From your library · 30 seconds" else "${song.provider} preview · up to 30 seconds")
+                        }
+                    },
+                    onEnded = { if (mine == token) stop() },
+                    onError = { if (mine == token) fail(song, "Preview unavailable. Retry, or keep the song without listening.") },
+                    onPlayingChanged = { isPlaying ->
+                        if (mine == token) {
+                            val current = mutable.value
+                            if (!current.loading && current.songId == song.key) {
+                                mutable.value = current.copy(playing = isPlaying)
+                            }
+                        }
+                    },
+                )
+            } catch (e: CancellationException) {
+                if (player === created) player = null
+                created?.release()
+                throw e
+            } catch (_: Exception) {
+                if (mine == token) {
+                    fail(song, "Preview unavailable. Retry, or keep the song without listening.")
+                } else {
+                    if (player === created) player = null
+                    created?.release()
+                }
+            }
         }
     }
 

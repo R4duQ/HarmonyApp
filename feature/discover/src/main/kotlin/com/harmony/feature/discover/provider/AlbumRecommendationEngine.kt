@@ -8,12 +8,21 @@ import kotlin.random.Random
 
 /** Local, deterministic matching. No listening history is uploaded. */
 object AlbumRecommendationEngine {
-    fun matchLibrary(albums: List<DiscoverAlbum>, songs: List<Song>): Map<String, AlbumLibraryMatch> {
+    fun matchLibrary(albums: List<DiscoverAlbum>, songs: List<Song>): Map<String, AlbumLibraryMatch> =
+        matchCatalog(albums, emptyList(), songs).first
+
+    internal fun matchCatalog(
+        albums: List<DiscoverAlbum>,
+        tasteSongs: List<TasteSong>,
+        songs: List<Song>,
+    ): Pair<Map<String, AlbumLibraryMatch>, Map<String, Song>> {
         val byArtist = mutableMapOf<String, MutableList<Song>>()
         songs.forEach { song ->
             artistKeys(song).forEach { key -> byArtist.getOrPut(key) { mutableListOf() }.add(song) }
         }
-        return albums.associate { album ->
+        val tasteByAlbum = if (tasteSongs.isEmpty()) emptyMap() else tasteSongs.groupBy { it.album.id }
+        val tasteMatches = if (tasteSongs.isEmpty()) mutableMapOf() else LinkedHashMap<String, Song>(tasteSongs.size)
+        val albumMatches = albums.associate { album ->
             val candidates = (album.artistAliases + album.artist).flatMap { byArtist[key(it)].orEmpty() }
                 .distinctBy { it.id }
             val albumKey = recordingKey(album.title)
@@ -24,14 +33,20 @@ object AlbumRecommendationEngine {
                 .thenBy { it.title }.thenBy { it.id })
                 // Keep the higher-bitrate duplicate without queuing two copies.
                 .groupBy { recordingKey(it.title) }.values.map { copies -> copies.maxBy { it.bitrateKbps ?: 0 } }
-            val entrySong = album.entryTracks.firstNotNullOfOrNull { entry ->
-                (if (album.liveRecording) albumSongs else candidates).filter {
-                    (if (album.liveRecording) liveRecordingKey(it.title) else recordingKey(it.title)) == recordingKey(entry)
-                }
-                    .maxByOrNull { it.bitrateKbps ?: 0 }
+            val pool = if (album.liveRecording) albumSongs else candidates
+            fun bestMatchFor(title: String): Song? {
+                val target = recordingKey(title)
+                return pool.filter {
+                    (if (album.liveRecording) liveRecordingKey(it.title) else recordingKey(it.title)) == target
+                }.maxByOrNull { it.bitrateKbps ?: 0 }
+            }
+            val entrySong = album.entryTracks.firstNotNullOfOrNull(::bestMatchFor)
+            tasteByAlbum[album.id]?.forEach { taste ->
+                bestMatchFor(taste.title)?.let { tasteMatches[taste.id] = it }
             }
             album.id to AlbumLibraryMatch(albumSongs, entrySong, candidates.isNotEmpty())
         }
+        return albumMatches to tasteMatches
     }
 
     fun suggestions(
@@ -89,9 +104,11 @@ object AlbumRecommendationEngine {
     }
 
     private fun key(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}+"), "").lowercase(Locale.ROOT)
-        .replace(Regex("[^\\p{L}\\p{N}]"), "")
+        .replace(diacriticsRegex, "").lowercase(Locale.ROOT)
+        .replace(nonAlnumRegex, "")
 
+    private val diacriticsRegex = Regex("\\p{M}+")
+    private val nonAlnumRegex = Regex("[^\\p{L}\\p{N}]")
     private val artistSeparator = Regex("(?i)\\s*(?:;|,|\\s+feat\\.?\\s+|\\s+ft\\.?\\s+|\\s+featuring\\s+)\\s*")
     private val editionSuffix = Regex(
         "(?i)(?:\\s+[-–—]\\s*|\\s*[\\[(])(?:\\d{4}\\s+)?" +

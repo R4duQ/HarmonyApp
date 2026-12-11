@@ -8,7 +8,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -18,6 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -32,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,12 +43,14 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
@@ -58,7 +64,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import com.harmony.core.ui.theme.Catalog
 import com.harmony.core.ui.theme.CyberGlassColors
 import com.harmony.core.ui.theme.CyberGlassPalette
@@ -603,7 +611,7 @@ fun EditorialTabs(
 
 /** "2hr 15min" / "48min" — the mock's album-length format. */
 fun formatLongDuration(ms: Long): String {
-    val totalMinutes = ms / 60_000
+    val totalMinutes = ms.coerceAtLeast(0L) / 60_000
     val hours = totalMinutes / 60
     val minutes = totalMinutes % 60
     return if (hours > 0) "${hours}hr ${minutes}min" else "${minutes}min"
@@ -637,24 +645,64 @@ fun EditorialSwipeToQueue(
     icon: ImageVector? = null,
     content: @Composable () -> Unit,
 ) {
+    SwipeToQueueRow(
+        onQueue = onQueue,
+        revealBackground = palette.accent,
+        revealContentColor = palette.onAccent,
+        modifier = modifier,
+        revealShape = RoundedCornerShape(EDITORIAL_CARD_RADIUS),
+        revealHorizontalPadding = 22.dp,
+        label = label,
+        labelStyle = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+        icon = icon,
+        iconSize = 18.dp,
+        labelStartPadding = 10.dp,
+        content = content,
+    )
+}
+
+/**
+ * Shared swipe-right-to-queue container used by [EditorialSwipeToQueue],
+ * [GlassSongCard], and [SongRow].
+ *
+ * Only claims horizontal rightward drags (or continuing a drag while already
+ * displaced), leaving vertical scrolls and leftward drags unconsumed for
+ * parent containers such as HorizontalPager.
+ */
+@Composable
+internal fun SwipeToQueueRow(
+    onQueue: () -> Unit,
+    revealBackground: Color,
+    revealContentColor: Color,
+    modifier: Modifier = Modifier,
+    revealShape: Shape = RectangleShape,
+    revealHorizontalPadding: Dp = 20.dp,
+    label: String = "Play next",
+    labelStyle: TextStyle = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+    icon: ImageVector? = Icons.Rounded.QueueMusic,
+    iconSize: Dp = 20.dp,
+    labelStartPadding: Dp = 10.dp,
+    content: @Composable () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
+    val currentOnQueue by rememberUpdatedState(onQueue)
     val offsetX = remember { Animatable(0f) }
-    var width by remember { mutableIntStateOf(1) }
+    var rowWidth by remember { mutableIntStateOf(1) }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .onSizeChanged { width = it.width },
+            .onSizeChanged { rowWidth = it.width },
     ) {
         if (offsetX.value > 1f) {
-            val progress = (offsetX.value / (width * SWIPE_QUEUE_FRACTION)).coerceIn(0f, 1f)
+            val progress = (offsetX.value / (rowWidth * SWIPE_QUEUE_FRACTION)).coerceIn(0f, 1f)
             Row(
                 modifier = Modifier
                     .matchParentSize()
-                    .clip(RoundedCornerShape(EDITORIAL_CARD_RADIUS))
-                    .background(palette.accent)
-                    .padding(horizontal = 22.dp),
+                    .clip(revealShape)
+                    .background(revealBackground)
+                    .padding(horizontal = revealHorizontalPadding),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Start,
             ) {
@@ -662,9 +710,9 @@ fun EditorialSwipeToQueue(
                     Icon(
                         icon,
                         contentDescription = null,
-                        tint = palette.onAccent,
+                        tint = revealContentColor,
                         modifier = Modifier
-                            .size(18.dp)
+                            .size(iconSize)
                             .graphicsLayer {
                                 // Settles in as the threshold approaches, so
                                 // the commit point is legible mid-gesture.
@@ -676,11 +724,10 @@ fun EditorialSwipeToQueue(
                 }
                 Text(
                     label,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.onAccent,
+                    style = labelStyle,
+                    color = revealContentColor,
                     modifier = Modifier
-                        .padding(start = if (icon != null) 10.dp else 0.dp)
+                        .padding(start = if (icon != null) labelStartPadding else 0.dp)
                         .graphicsLayer { alpha = progress },
                 )
             }
@@ -690,36 +737,84 @@ fun EditorialSwipeToQueue(
             modifier = Modifier
                 .graphicsLayer { translationX = offsetX.value }
                 .pointerInput(Unit) {
-                    var total = 0f
-                    var committed = false
-                    detectHorizontalDragGestures(
-                        onDragStart = { total = 0f; committed = false },
-                        onHorizontalDrag = { change, amount ->
-                            change.consume()
-                            total = (total + amount).coerceAtLeast(0f)
-                            scope.launch { offsetX.snapTo(total) }
-                            if (!committed && total >= width * SWIPE_QUEUE_FRACTION) {
-                                committed = true
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val slop = viewConfiguration.touchSlop
+                        var pointerId = down.id
+                        var dx = 0f
+                        var dy = 0f
+
+                        // Wait for touch slop without consuming so vertical scroll and
+                        // leftward drags (HorizontalPager) pass straight through.
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == pointerId }
+                                ?: return@awaitEachGesture
+                            if (!change.pressed || change.isConsumed) return@awaitEachGesture
+                            val delta = change.positionChange()
+                            dx += delta.x
+                            dy += delta.y
+                            if (abs(dx) > slop || abs(dy) > slop) {
+                                val horizontal = abs(dx) > abs(dy)
+                                val rightwardOrOpen = dx > 0f || offsetX.value > 0f
+                                if (!horizontal || !rightwardOrOpen) return@awaitEachGesture
+                                change.consume()
+                                break
                             }
-                        },
-                        onDragEnd = {
-                            val shouldQueue = total >= width * SWIPE_QUEUE_FRACTION
+                        }
+
+                        // Continue from the live offset so re-grabbing mid-bounce never jumps.
+                        var total = (offsetX.value + dx).coerceAtLeast(0f)
+                        var committed = total >= rowWidth * SWIPE_QUEUE_FRACTION
+                        scope.launch(start = CoroutineStart.UNDISPATCHED) { offsetX.snapTo(total) }
+                        if (committed) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+
+                        var cancelled = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == pointerId }
+                                ?: event.changes.firstOrNull { it.pressed }?.also { pointerId = it.id }
+                            if (change == null || change.isConsumed) {
+                                cancelled = true
+                                break
+                            }
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
+                            val amount = change.positionChange().x
+                            if (amount != 0f) {
+                                change.consume()
+                                total = (total + amount).coerceAtLeast(0f)
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) { offsetX.snapTo(total) }
+                                if (!committed && total >= rowWidth * SWIPE_QUEUE_FRACTION) {
+                                    committed = true
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                            }
+                        }
+
+                        if (cancelled) {
+                            scope.launch { offsetX.animateTo(0f) }
+                        } else {
+                            val threshold = rowWidth * SWIPE_QUEUE_FRACTION
+                            val shouldQueue = total >= threshold
                             scope.launch {
                                 if (shouldQueue) {
-                                    onQueue()
+                                    currentOnQueue()
                                     // Brief settle at the threshold so the
                                     // confirmation is visible, then return.
-                                    offsetX.animateTo(width * SWIPE_QUEUE_FRACTION, tween(90))
+                                    offsetX.animateTo(threshold, tween(90))
                                 }
                                 offsetX.animateTo(
                                     0f,
                                     spring(dampingRatio = Spring.DampingRatioMediumBouncy),
                                 )
                             }
-                        },
-                        onDragCancel = { scope.launch { offsetX.animateTo(0f) } },
-                    )
+                        }
+                    }
                 },
         ) { content() }
     }

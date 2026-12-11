@@ -1,22 +1,24 @@
 package com.harmony.core.media.scanner
 
+import android.net.Uri
 import com.harmony.core.common.coroutines.DispatcherProvider
 import com.harmony.core.media.metadata.MetadataExtractor
+import com.harmony.core.media.model.MediaCandidate
 import com.harmony.core.media.watcher.MediaChangeWatcher
 import com.harmony.domain.library.dolby.DolbyFolders
 import com.harmony.domain.library.gateway.MediaScanGateway
 import com.harmony.domain.library.model.ScanEvent
 import com.harmony.domain.library.model.ScanKey
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -51,8 +53,24 @@ class LibraryScanner @Inject constructor(
         // Enumerate completely before pruning. An unavailable provider must never look empty.
         val mountedBefore = mediaStoreSource.mountedAudioPrefixes()
         val trees = safTreeSource.persistedTreeUris()
+        val safCandidates = ArrayList<MediaCandidate>()
+        val scannedTrees = ArrayList<Uri>(trees.size)
+        for (tree in trees) {
+            val treeCandidates = try {
+                safTreeSource.queryAll(listOf(tree))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // An unplugged USB drive or temporarily unavailable DocumentsProvider
+                // must not abort MediaStore or other mounted folders, and must not
+                // enter scannedPrefixes so its tracks stay in the library.
+                continue
+            }
+            safCandidates.addAll(treeCandidates)
+            scannedTrees.add(tree)
+        }
         // Dolby versions are reached through their song, not listed as songs of their own.
-        val allCandidates = (mediaStoreSource.queryAll() + safTreeSource.queryAll(trees))
+        val allCandidates = (mediaStoreSource.queryAll() + safCandidates)
             .filterNot { DolbyFolders.contains(it.folder) }
         val candidates = ScanIdentity.deduplicate(allCandidates, knownByUri.keys)
         val candidateUris = candidates.mapTo(HashSet(candidates.size)) { it.uri }
@@ -60,7 +78,7 @@ class LibraryScanner @Inject constructor(
         // A disconnected SD card is not a deleted library. Only prune sources that were
         // mounted for the entire enumeration, or a tree that was read successfully.
         val scannedPrefixes = (mountedBefore intersect mediaStoreSource.mountedAudioPrefixes()) +
-            trees.map { it.toString().substringBefore("/document/").trimEnd('/') + "/document/" }
+            scannedTrees.map { it.toString().substringBefore("/document/").trimEnd('/') + "/document/" }
         val removedUris = ScanIdentity.missing(knownByUri.keys, candidateUris, scannedPrefixes)
         if (removedUris.isNotEmpty()) send(ScanEvent.TracksRemoved(removedUris))
 
@@ -79,30 +97,41 @@ class LibraryScanner @Inject constructor(
         }
         send(ScanEvent.Started(totalCandidates = toExtract.size))
 
-        // 4. Bounded-parallel extraction, results funneled through a channel
-        //    so event order stays sane while work interleaves.
+        // 4. Fixed worker pool consuming by atomic index, avoiding O(N) Job
+        //    allocations on large libraries while bounding codec binder load.
         val results = Channel<ScanEvent>(capacity = Channel.BUFFERED)
-        val semaphore = Semaphore(EXTRACT_PARALLELISM)
+        val nextIndex = AtomicInteger(0)
+        val workerCount = minOf(EXTRACT_PARALLELISM, toExtract.size)
         val producer = launch {
-            val jobs = toExtract.mapIndexed { index, candidate ->
-                launch {
-                    semaphore.withPermit {
-                        val event = try {
-                            ScanEvent.TrackScanned(
-                                track = extractor.extract(candidate),
-                                index = index,
-                                total = toExtract.size,
-                            )
-                        } catch (e: CancellationException) { throw e }
-                        catch (e: Exception) {
-                            ScanEvent.Failed(candidate.uri, e.message ?: e.javaClass.simpleName)
+            try {
+                if (workerCount > 0) {
+                    coroutineScope {
+                        repeat(workerCount) {
+                            launch {
+                                while (true) {
+                                    val index = nextIndex.getAndIncrement()
+                                    if (index >= toExtract.size) break
+                                    val candidate = toExtract[index]
+                                    val event = try {
+                                        ScanEvent.TrackScanned(
+                                            track = extractor.extract(candidate),
+                                            index = index,
+                                            total = toExtract.size,
+                                        )
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        ScanEvent.Failed(candidate.uri, e.message ?: e.javaClass.simpleName)
+                                    }
+                                    results.send(event)
+                                }
+                            }
                         }
-                        results.send(event)
                     }
                 }
+            } finally {
+                results.close()
             }
-            jobs.forEach { it.join() }
-            results.close()
         }
 
         var added = 0
@@ -120,7 +149,7 @@ class LibraryScanner @Inject constructor(
         producer.join()
 
         send(ScanEvent.Completed(added, updated, removedUris.size, failed))
-    }.buffer(Channel.BUFFERED).flowOn(BackgroundPriorityDispatchers.analysis)
+    }.buffer(Channel.BUFFERED).flowOn(dispatchers.io)
 
     override fun changes(): Flow<Unit> = watcher.changes()
 

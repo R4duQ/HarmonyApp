@@ -29,6 +29,9 @@ class QueueShadow {
 
     /** A whole new queue: [items] with what is known of each (null: a new entry of the list). */
     fun setAll(items: List<Pair<String, QueueEntryInfo?>>) {
+        items.mapNotNull { it.second?.entryId }.maxOrNull()?.let { maxId ->
+            if (maxId >= nextId) nextId = maxId + 1
+        }
         mediaIds = items.map { it.first }
         infos = items.map { it.second ?: fresh(QueueOrigin.LIST) }
     }

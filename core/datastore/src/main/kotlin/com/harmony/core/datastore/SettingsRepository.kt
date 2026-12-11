@@ -1,9 +1,11 @@
 package com.harmony.core.datastore
 
 import android.content.Context
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -86,8 +88,20 @@ data class UserSettings(
     val dolbyDownloads: Boolean = false,
 )
 
+private val Context.settingsStore by preferencesDataStore(
+    name = "harmony_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
+
+private val Context.playbackStateStore by preferencesDataStore(
+    name = "harmony_playback_state",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
+
 /**
- * Preferences DataStore over one file. EQ band gains are packed into a CSV
+ * Preferences DataStore over one file for UI/EQ settings, plus a dedicated
+ * DataStore for the last playback queue so large queues never bloat or
+ * re-serialize every settings edit. EQ band gains are packed into a CSV
  * string — a full serialization framework for one 10-float list is not worth
  * the dependency weight, and the format is versioned by key name.
  */
@@ -95,7 +109,8 @@ data class UserSettings(
 class SettingsRepository @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
-    private val Context.store by preferencesDataStore(name = "harmony_settings")
+    @Volatile
+    private var legacyQueueKeysCleaned = false
 
     private object Keys {
         val THEME = stringPreferencesKey("theme_mode")
@@ -139,7 +154,7 @@ class SettingsRepository @Inject constructor(
         val LAST_POSITION_MS = longPreferencesKey("last_position_ms")
     }
 
-    val settings: Flow<UserSettings> = context.store.data.map { p ->
+    val settings: Flow<UserSettings> = context.settingsStore.data.map { p ->
         UserSettings(
             themeMode = p[Keys.THEME]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
                 ?: ThemeMode.SYSTEM,
@@ -196,7 +211,7 @@ class SettingsRepository @Inject constructor(
         raw?.split(',')?.mapNotNull { it.trim().toFloatOrNull() }?.takeIf { it.size == EqSettings.BAND_COUNT }
 
     /** The kind of device the listener picked for each output, keyed by [OutputForms.key]. */
-    val outputForms: Flow<Map<String, OutputForm>> = context.store.data.map { decodeForms(it[Keys.OUTPUT_FORMS]) }
+    val outputForms: Flow<Map<String, OutputForm>> = context.settingsStore.data.map { decodeForms(it[Keys.OUTPUT_FORMS]) }
 
     /** Saves what kind of device [name] is; null goes back to Harmony's own guess. */
     suspend fun setOutputForm(name: String, form: OutputForm?) = edit { p ->
@@ -282,22 +297,75 @@ class SettingsRepository @Inject constructor(
      * background player: closing stops playback, reopening restores exactly
      * where you were without auto-resuming.
      */
-    suspend fun saveLastPlaybackState(songIds: List<Long>, index: Int, positionMs: Long) = edit {
-        it[Keys.LAST_QUEUE_IDS] = songIds.joinToString(",")
-        it[Keys.LAST_QUEUE_INDEX] = index
-        it[Keys.LAST_POSITION_MS] = positionMs
+    suspend fun saveLastPlaybackState(songIds: List<Long>, index: Int, positionMs: Long) {
+        val safeIndex = if (songIds.isEmpty()) 0 else index.coerceIn(0, songIds.lastIndex)
+        val safePositionMs = positionMs.coerceAtLeast(0L)
+        context.playbackStateStore.edit {
+            it[Keys.LAST_QUEUE_IDS] = songIds.joinToString(",")
+            it[Keys.LAST_QUEUE_INDEX] = safeIndex
+            it[Keys.LAST_POSITION_MS] = safePositionMs
+        }
+        clearLegacyPlaybackStateIfPresent()
     }
 
     suspend fun getLastPlaybackState(): LastPlaybackState? {
-        val prefs = context.store.data.first()
-        val ids = prefs[Keys.LAST_QUEUE_IDS]?.split(",")?.mapNotNull { it.toLongOrNull() }
-            ?: return null
+        val playbackPrefs = context.playbackStateStore.data.first()
+        val rawIds = playbackPrefs[Keys.LAST_QUEUE_IDS]
+        if (rawIds != null) {
+            return parseLastPlaybackState(
+                rawIds = rawIds,
+                rawIndex = playbackPrefs[Keys.LAST_QUEUE_INDEX],
+                rawPositionMs = playbackPrefs[Keys.LAST_POSITION_MS],
+            )
+        }
+        // One-time migration from older versions that stored queue keys in harmony_settings.
+        val legacyPrefs = context.settingsStore.data.first()
+        val legacyRawIds = legacyPrefs[Keys.LAST_QUEUE_IDS] ?: return null
+        val state = parseLastPlaybackState(
+            rawIds = legacyRawIds,
+            rawIndex = legacyPrefs[Keys.LAST_QUEUE_INDEX],
+            rawPositionMs = legacyPrefs[Keys.LAST_POSITION_MS],
+        )
+        if (state != null) {
+            context.playbackStateStore.edit {
+                it[Keys.LAST_QUEUE_IDS] = state.songIds.joinToString(",")
+                it[Keys.LAST_QUEUE_INDEX] = state.index
+                it[Keys.LAST_POSITION_MS] = state.positionMs
+            }
+        }
+        clearLegacyPlaybackStateIfPresent()
+        return state
+    }
+
+    private fun parseLastPlaybackState(
+        rawIds: String,
+        rawIndex: Int?,
+        rawPositionMs: Long?,
+    ): LastPlaybackState? {
+        val ids = rawIds.split(",").mapNotNull { it.toLongOrNull() }
         if (ids.isEmpty()) return null
         return LastPlaybackState(
             songIds = ids,
-            index = prefs[Keys.LAST_QUEUE_INDEX] ?: 0,
-            positionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L,
+            index = (rawIndex ?: 0).coerceIn(0, ids.lastIndex),
+            positionMs = (rawPositionMs ?: 0L).coerceAtLeast(0L),
         )
+    }
+
+    private suspend fun clearLegacyPlaybackStateIfPresent() {
+        if (legacyQueueKeysCleaned) return
+        val prefs = context.settingsStore.data.first()
+        if (
+            prefs.contains(Keys.LAST_QUEUE_IDS) ||
+            prefs.contains(Keys.LAST_QUEUE_INDEX) ||
+            prefs.contains(Keys.LAST_POSITION_MS)
+        ) {
+            context.settingsStore.edit {
+                it.remove(Keys.LAST_QUEUE_IDS)
+                it.remove(Keys.LAST_QUEUE_INDEX)
+                it.remove(Keys.LAST_POSITION_MS)
+            }
+        }
+        legacyQueueKeysCleaned = true
     }
 
     suspend fun setEq(eq: EqSettings) = edit {
@@ -315,6 +383,6 @@ class SettingsRepository @Inject constructor(
     private suspend inline fun edit(
         crossinline block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit,
     ) {
-        context.store.edit { block(it) }
+        context.settingsStore.edit { block(it) }
     }
 }

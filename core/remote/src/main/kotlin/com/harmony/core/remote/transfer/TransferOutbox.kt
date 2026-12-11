@@ -7,7 +7,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -69,11 +73,13 @@ class TransferOutbox(
         val stamps: MutableMap<String, Pair<Long, Long>> = HashMap(),
         val served: MutableMap<String, Long> = HashMap(),
         var preparing: Boolean = true,
+        var prepareGen: Long = 0L,
         var error: String? = null,
         val rehashing: MutableSet<String> = HashSet(),
     )
 
     private val lock = Any()
+    private val ioLock = Any()
     private val entries = LinkedHashMap<String, Entry>()
     private val hasher: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "harmony-transfer-hash").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
@@ -123,37 +129,67 @@ class TransferOutbox(
             token, phoneName,
             paths = items.zip(files).associate { (item, f) -> item.id to f.path },
         )
-        synchronized(lock) { entries[id] = entry }
+        val gen = synchronized(lock) {
+            entry.prepareGen = 1L
+            entries[id] = entry
+            entry.prepareGen
+        }
         changed(save = false)
-        hasher.execute { prepare(id) }
+        hasher.execute { prepare(id, gen) }
         return id
     }
 
-    private fun prepare(offerId: String) {
+    private fun prepare(offerId: String, gen: Long) {
         val entry = synchronized(lock) { entries[offerId] } ?: return
-        for (item in entry.offer.items) {
-            if (synchronized(lock) { entry.offer.cancelled || entries[offerId] == null }) return
-            val path = entry.paths.getValue(item.id)
-            val result = runCatching { hash(File(path)) }
-            val hashed = result.getOrNull()
-            if (hashed == null) {
-                synchronized(lock) {
-                    entry.error = "${File(path).name}: ${result.exceptionOrNull()?.message ?: "can't be read"}"
-                    entry.offer = entry.offer.withStatus(item.id) { s -> s.copy(state = ItemState.FAILED, reason = FailReason.SOURCE_MISSING, message = "The file can't be read on the computer.") }
-                    entry.stamps[item.id] = -1L to -1L
+        var finished = false
+        try {
+            val items = synchronized(lock) { entry.offer.items }
+            for (item in items) {
+                val skip = synchronized(lock) {
+                    if (entry.offer.cancelled || entries[offerId] !== entry || entry.prepareGen != gen) return
+                    val st = entry.stamps[item.id]
+                    val currentItem = entry.offer.items.firstOrNull { it.id == item.id }
+                    st != null && st.first >= 0L && currentItem != null && currentItem.sha256.isNotEmpty()
                 }
+                if (skip) continue
+                val path = entry.paths.getValue(item.id)
+                val result = runCatching { hash(File(path)) }
+                val hashed = result.getOrNull()
+                if (hashed == null) {
+                    val active = synchronized(lock) {
+                        if (entry.offer.cancelled || entries[offerId] !== entry || entry.prepareGen != gen) return
+                        entry.error = "${File(path).name}: ${result.exceptionOrNull()?.message ?: "can't be read"}"
+                        entry.offer = entry.offer.withStatus(item.id) { s -> s.copy(state = ItemState.FAILED, reason = FailReason.SOURCE_MISSING, message = "The file can't be read on the computer.") }
+                        entry.stamps[item.id] = -1L to -1L
+                        true
+                    }
+                    if (active) changed()
+                    continue
+                }
+                synchronized(lock) {
+                    if (entry.offer.cancelled || entries[offerId] !== entry || entry.prepareGen != gen) return
+                    entry.offer = entry.offer.withItem(item.id) { it.copy(sha256 = hashed.sha256, libraryHash = hashed.partial, sizeBytes = hashed.size) }
+                    entry.stamps[item.id] = hashed.size to hashed.modified
+                }
+                changed(save = false)
+            }
+            finished = true
+        } finally {
+            val shouldNotify = synchronized(lock) {
+                if (entries[offerId] === entry && entry.prepareGen == gen) {
+                    entry.preparing = false
+                    true
+                } else {
+                    false
+                }
+            }
+            if (finished && shouldNotify) {
+                log("transfer ${offerId.take(8)}: ${entry.offer.items.size} file(s) ready for ${entry.phoneName}")
                 changed()
-                continue
+            } else if (shouldNotify) {
+                changed()
             }
-            synchronized(lock) {
-                entry.offer = entry.offer.withItem(item.id) { it.copy(sha256 = hashed.sha256, libraryHash = hashed.partial, sizeBytes = hashed.size) }
-                entry.stamps[item.id] = hashed.size to hashed.modified
-            }
-            changed(save = false)
         }
-        synchronized(lock) { entry.preparing = false }
-        log("transfer ${offerId.take(8)}: ${entry.offer.items.size} file(s) ready for ${entry.phoneName}")
-        changed()
     }
 
     private class Hashed(val sha256: String, val partial: String, val size: Long, val modified: Long)
@@ -175,7 +211,7 @@ class TransferOutbox(
             }
         }
         val partial = PartialHash.of(head.toByteArray().inputStream(), size)
-        return Hashed(full.digest().joinToString("") { "%02x".format(it) }, partial, size, modified)
+        return Hashed(full.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }, partial, size, modified)
     }
 
     // ---- What the phone asks ------------------------------------------------------
@@ -284,21 +320,39 @@ class TransferOutbox(
             e.offer = e.offer.copy(cancelled = true).let { o ->
                 o.copy(status = o.items.associate { i -> i.id to o.statusOf(i.id).let { s -> if (s.state.final) s else s.copy(state = ItemState.CANCELLED, reason = null) } })
             }
+            e.preparing = false
+            e.prepareGen++
         }
         changed()
     }
 
     /** Sends the items that failed, were interrupted or cancelled once more (a new attempt each). */
     fun retry(offerId: String) {
-        synchronized(lock) {
+        val prepareGen = synchronized(lock) {
             val e = entries[offerId] ?: return
             val retried = e.offer.status.mapValues { (_, s) ->
                 if (s.state == ItemState.FAILED || s.state == ItemState.CANCELLED || s.state == ItemState.INTERRUPTED) ItemStatus(attempt = s.attempt + 1) else s
             }
             e.offer = e.offer.copy(cancelled = false, status = retried)
             e.error = null
+            val unhashed = e.offer.items.any { item ->
+                val st = e.stamps[item.id]
+                st == null || st.first < 0L || item.sha256.isEmpty()
+            }
+            if (unhashed) {
+                e.preparing = true
+                ++e.prepareGen
+            } else {
+                e.preparing = false
+                null
+            }
         }
-        changed()
+        if (prepareGen != null) {
+            changed(save = false)
+            hasher.execute { prepare(offerId, prepareGen) }
+        } else {
+            changed()
+        }
     }
 
     /** Forgets a send (its files stay where they are, here and on the phone). */
@@ -316,23 +370,31 @@ class TransferOutbox(
 
     private fun save() {
         val f = store ?: return
-        val text = synchronized(lock) {
-            JSONObject().put("offers", JSONArray().apply {
-                entries.values.filter { !it.preparing }.forEach { e ->
-                    put(
-                        JSONObject().put("offer", e.offer.toJson()).put("token", e.token).put("phone", e.phoneName)
-                            .put("paths", JSONObject(e.paths as Map<*, *>))
-                            .put("stamps", JSONObject().apply { e.stamps.forEach { (k, v) -> put(k, JSONArray().put(v.first).put(v.second)) } }),
-                    )
+        synchronized(ioLock) {
+            val text = synchronized(lock) {
+                JSONObject().put("offers", JSONArray().apply {
+                    entries.values.filter { !it.preparing }.forEach { e ->
+                        put(
+                            JSONObject().put("offer", e.offer.toJson()).put("token", e.token).put("phone", e.phoneName)
+                                .put("paths", JSONObject(e.paths as Map<*, *>))
+                                .put("stamps", JSONObject().apply { e.stamps.forEach { (k, v) -> put(k, JSONArray().put(v.first).put(v.second)) } }),
+                        )
+                    }
+                }).toString()
+            }
+            runCatching {
+                f.parentFile?.mkdirs()
+                val tmp = File(f.parentFile, f.name + ".tmp")
+                tmp.writeText(text)
+                try {
+                    Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                } catch (_: UnsupportedOperationException) {
+                    Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING)
                 }
-            }).toString()
+            }.onFailure { log("transfer: couldn't save the sends (${it.message})") }
         }
-        runCatching {
-            f.parentFile?.mkdirs()
-            val tmp = File(f.parentFile, f.name + ".tmp")
-            tmp.writeText(text)
-            if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
-        }.onFailure { log("transfer: couldn't save the sends (${it.message})") }
     }
 
     private fun load() {
@@ -371,7 +433,7 @@ class TransferOutbox(
             var n = 2
             val ext = name.substringAfterLast('.', "")
             val base = if (ext.isEmpty()) name else name.removeSuffix(".$ext")
-            while (!taken.add(candidate.lowercase())) {
+            while (!taken.add(candidate.lowercase(Locale.ROOT))) {
                 candidate = "$base ($n)" + if (ext.isEmpty()) "" else ".$ext"
                 n++
             }

@@ -7,8 +7,9 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.Executors
 
@@ -27,7 +28,8 @@ object ConnectDiagnostics {
     private const val TAG = "HarmonyConnect"
     private const val MAX_BYTES = 512 * 1024L
     private val writer = Executors.newSingleThreadExecutor { r -> Thread(r, "harmony-connect-log").apply { isDaemon = true } }
-    private val clock = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+    private val clock: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+    private val fileClock: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US)
     @Volatile private var file: File? = null
     @Volatile private var context: Context? = null
 
@@ -42,9 +44,11 @@ object ConnectDiagnostics {
     fun log(message: String) {
         Log.i(TAG, message)
         val target = file ?: return
-        val line = "${clock.format(Date())} $message\n"
+        val now = Instant.now()
         writer.execute {
             runCatching {
+                val stamp = clock.format(now.atZone(ZoneId.systemDefault()))
+                val line = "$stamp $message\n"
                 if (target.length() > MAX_BYTES) target.writeText(target.readText().takeLast((MAX_BYTES / 2).toInt()))
                 target.appendText(line)
             }
@@ -74,7 +78,7 @@ object ConnectDiagnostics {
                 append(runCatching { auto.readText() }.getOrDefault(""))
             }
         }
-        val name = "harmony-connect-log-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".txt"
+        val name = "harmony-connect-log-" + fileClock.format(Instant.now().atZone(ZoneId.systemDefault())) + ".txt"
         return runCatching {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)

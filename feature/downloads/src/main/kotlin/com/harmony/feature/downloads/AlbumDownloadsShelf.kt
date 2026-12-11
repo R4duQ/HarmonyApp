@@ -16,6 +16,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,9 +43,17 @@ fun AlbumDownloadsShelf(
     var showAll by rememberSaveable { mutableStateOf(false) }
     if (batches.isEmpty()) return
     val r = com.harmony.core.ui.theme.Room
-    val ordered = batches.sortedWith(compareBy<AlbumBatch> { rank(it.state) })
-    val shown = if (showAll) ordered else ordered.filter { it.active || it.state == AlbumBatchState.PAUSED || it.failed > 0 } +
-        ordered.filterNot { it.active || it.state == AlbumBatchState.PAUSED || it.failed > 0 }.take(RECENT_FINISHED)
+    val ordered = remember(batches) {
+        batches.sortedWith(compareBy<AlbumBatch> { rank(it.state) })
+    }
+    val shown = remember(ordered, showAll) {
+        if (showAll) {
+            ordered
+        } else {
+            ordered.filter { it.active || it.state == AlbumBatchState.PAUSED || it.failed > 0 } +
+                ordered.filterNot { it.active || it.state == AlbumBatchState.PAUSED || it.failed > 0 }.take(RECENT_FINISHED)
+        }
+    }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         com.harmony.core.ui.room.RoomSectionTitle(androidx.compose.ui.res.stringResource(R.string.albums_on_the_way))

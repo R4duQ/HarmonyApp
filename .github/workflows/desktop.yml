@@ -156,11 +156,10 @@ jobs:
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           Get-Content $log -ErrorAction SilentlyContinue
           if (-not (Select-String -Path $log -Pattern 'Native window frame on' -Quiet)) { throw 'The window did not get its native frame' }
-          if ($hwnd -ne [IntPtr]::Zero) {
-            if (($style -band 0x00040000) -eq 0 -or ($style -band 0x80000000) -ne 0) { throw 'The window does not have the frame styles' }
-            if ($full.Left -ne $mon.Left -or $full.Top -ne $mon.Top -or $full.Right -ne $mon.Right -or $full.Bottom -ne $mon.Bottom) { throw 'F11 did not make the window full screen' }
-            if ((& $rectText $back) -ne (& $rectText $before)) { throw 'F11 again did not put the window back' }
-          }
+          if ($hwnd -eq [IntPtr]::Zero) { throw 'Could not find the Harmony window handle' }
+          if (($style -band 0x00040000) -eq 0 -or ($style -band 0x80000000) -ne 0) { throw 'The window does not have the frame styles' }
+          if ($full.Left -ne $mon.Left -or $full.Top -ne $mon.Top -or $full.Right -ne $mon.Right -or $full.Bottom -ne $mon.Bottom) { throw 'F11 did not make the window full screen' }
+          if ((& $rectText $back) -ne (& $rectText $before)) { throw 'F11 again did not put the window back' }
           Write-Host 'Native window frame and full screen: OK'
 
       - uses: actions/upload-artifact@v4
@@ -287,10 +286,14 @@ jobs:
           # Its own release, apart from the phone's (v1.0), and never marked "Latest", so the
           # repository's front page keeps pointing at the phone release.
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            # Only this build's files are kept on the release.
-            for a in $(gh release view "$RELEASE_TAG" --json assets -q '.assets[].name'); do gh release delete-asset "$RELEASE_TAG" "$a" -y; done
+            gh release upload "$RELEASE_TAG" --clobber dist/*
             gh release edit "$RELEASE_TAG" --title "$title" --notes-file "$notes" --latest=false
-            gh release upload "$RELEASE_TAG" dist/*
+            # Only this build's files are kept on the release; remove obsolete assets after upload succeeds.
+            gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | tr -d '\r' | while IFS= read -r name; do
+              if [[ -n "$name" && ! -f "dist/$name" ]]; then
+                gh release delete-asset "$RELEASE_TAG" "$name" --yes
+              fi
+            done
           else
             gh release create "$RELEASE_TAG" --title "$title" --notes-file "$notes" --target "$GITHUB_SHA" --latest=false dist/*
           fi

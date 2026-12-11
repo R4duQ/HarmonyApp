@@ -39,6 +39,7 @@ import com.harmony.domain.playback.ClarityTelemetrySource
 import com.harmony.domain.playback.EqLive
 import com.harmony.domain.playback.EqOutput
 import com.harmony.domain.playback.DspTelemetrySource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -75,6 +76,7 @@ import kotlinx.coroutines.launch
 @OptIn(UnstableApi::class)
 class HarmonyPlayer(
     private val context: Context,
+    @Suppress("UNUSED_PARAMETER")
     private val artworkCache: ArtworkCache,
     /** A computer's songs in the queue (Universal Queue, stage 6): read from the phone's copy or the computer. */
     private val remoteMedia: com.harmony.playback.service.connect.RemoteMedia? = null,
@@ -242,7 +244,14 @@ class HarmonyPlayer(
             dolbyRefused[ownUri] = failedDolby.uri
             if (isMissingDolbyFile(error)) {
                 dolby?.let { repo ->
-                    scope.launch(Dispatchers.IO) { runCatching { repo.forget(failedDolby.uri) } }
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            repo.forget(failedDolby.uri)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                        }
+                    }
                 }
             }
             Log.w(TAG, "The Dolby version of item $index did not play; playing its own file.")
@@ -487,28 +496,49 @@ class HarmonyPlayer(
             repository.playable.drop(1).collect { playableMap ->
                 // Switching Dolby playback off clears the session refusal list so re-enabling can retry.
                 if (playableMap.isEmpty()) dolbyRefused.clear()
-                val index = player.currentMediaItemIndex
-                val current = player.currentMediaItem ?: return@collect
-                val ownUri = current.localConfiguration?.uri?.toString() ?: return@collect
-                if (index < 0 || index >= player.mediaItemCount) return@collect
-                val wanted = playableMap[DolbyKeys.song(ownUri)]?.takeIf { it.uri != ownUri }
-                // Never interrupt playback to retry the exact Dolby file that already failed this session.
-                if (wanted != null && dolbyRefused[ownUri] == wanted.uri) return@collect
-                val active = dolbyInUse[ownUri]
-                if (wanted?.uri == active?.uri) return@collect
-
-                val position = player.currentPosition.coerceAtLeast(0L)
-                val wasPlaying = player.playWhenReady
-                if (wanted != null) {
-                    dolbyRefused.remove(ownUri)
-                } else {
-                    dolbyInUse.remove(ownUri)
+                val count = player.mediaItemCount
+                if (count <= 0) {
+                    dolbyInUse.clear()
+                    return@collect
                 }
-                val cacheKey = if (wanted != null) "harmony:dolby:${wanted.uri}" else OWN_FILE_KEY
-                player.replaceMediaItem(index, current.buildUpon().setCustomCacheKey(cacheKey).build())
-                player.seekTo(index, position)
-                player.playWhenReady = wasPlaying
-                player.prepare()
+                val currentIndex = player.currentMediaItemIndex
+                val position = if (currentIndex in 0 until count) player.currentPosition.coerceAtLeast(0L) else 0L
+                val wasPlaying = player.playWhenReady
+
+                // Snapshot current usage before replacing items so duplicate URIs in the queue are all updated.
+                val previousInUse = dolbyInUse.toMap()
+                val queuedUris = HashSet<String>(count)
+                for (i in 0 until count) {
+                    player.getMediaItemAt(i).localConfiguration?.uri?.toString()?.let(queuedUris::add)
+                }
+                dolbyInUse.keys.retainAll(queuedUris)
+
+                var currentReplaced = false
+                for (i in 0 until count) {
+                    val item = player.getMediaItemAt(i)
+                    val ownUri = item.localConfiguration?.uri?.toString() ?: continue
+                    val wanted = playableMap[DolbyKeys.song(ownUri)]?.takeIf { it.uri != ownUri }
+                    // Never interrupt playback to retry the exact Dolby file that already failed this session.
+                    if (wanted != null && dolbyRefused[ownUri] == wanted.uri) continue
+                    val active = previousInUse[ownUri]
+                    if (wanted?.uri == active?.uri) continue
+
+                    if (wanted != null) {
+                        dolbyRefused.remove(ownUri)
+                    } else {
+                        dolbyInUse.remove(ownUri)
+                    }
+                    val cacheKey = if (wanted != null) "harmony:dolby:${wanted.uri}" else OWN_FILE_KEY
+                    player.replaceMediaItem(i, item.buildUpon().setCustomCacheKey(cacheKey).build())
+                    if (i == currentIndex) currentReplaced = true
+                }
+
+                if (currentReplaced) {
+                    player.seekTo(currentIndex, position)
+                    player.playWhenReady = wasPlaying
+                    player.prepare()
+                }
+                applyReplayGainForCurrentItem()
             }
         }
     }
@@ -570,9 +600,11 @@ class HarmonyPlayer(
             while (true) {
                 delay(WATCHDOG_EVERY_MS)
                 val state = player.playbackState
+                // Only nudge STATE_READY where decoded audio should be advancing; leave STATE_BUFFERING
+                // to ExoPlayer and RemoteMediaDataSource's own timeouts (e.g. 30 s HTTP 503 transcode waits).
                 val shouldPlay = player.playWhenReady &&
                     player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
-                    (state == Player.STATE_READY || state == Player.STATE_BUFFERING) &&
+                    state == Player.STATE_READY &&
                     player.mediaItemCount > 0
                 val index = player.currentMediaItemIndex
                 val position = player.currentPosition
@@ -592,10 +624,7 @@ class HarmonyPlayer(
                     player.seekTo(index, target)
                 }
                 nudgesForCurrentItem++
-                EqDebug.playbackStall(
-                    if (state == Player.STATE_BUFFERING) "buffering" else "ready, not advancing",
-                    position, stillSinceMs, target,
-                )
+                EqDebug.playbackStall("ready, not advancing", position, stillSinceMs, target)
                 stillSinceMs = 0L
             }
         }
@@ -663,11 +692,8 @@ class HarmonyPlayer(
                 .setArtist(artist)
                 .setAlbumTitle(album)
                 .setAlbumArtist(albumArtist)
+                .setDurationMs(durationMs.takeIf { it > 0 })
                 .setArtworkUri(outOfProcessArtworkUri(this))
-                .setArtworkData(
-                    artworkUri?.let { artworkCache.bytes(id, userArtwork = it.endsWith("-user.img")) },
-                    MediaMetadata.PICTURE_TYPE_FRONT_COVER,
-                )
                 .setTrackNumber(trackNumber)
                 .setDiscNumber(discNumber)
                 .build(),

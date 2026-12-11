@@ -7,6 +7,7 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Media3 [androidx.media3.common.audio.AudioProcessor] running Harmony's
@@ -38,7 +39,10 @@ import java.nio.ByteOrder
 @UnstableApi
 class CustomEqAudioProcessor : BaseAudioProcessor() {
 
-    private var handle: Long = MobileEqNative.nativeCreate()
+    // High bit marks release started/completed; lower 63 bits track active JNI calls
+    // so release() waits for in-flight native calls to drain before nativeDestroy().
+    private val handleGate = AtomicLong(0L)
+    @Volatile private var handle: Long = MobileEqNative.nativeCreate()
 
     /**
      * Bit-perfect USB mode (see [AudioOutputMonitor.setBitPerfectUsbMode]): the
@@ -67,16 +71,18 @@ class CustomEqAudioProcessor : BaseAudioProcessor() {
     // ---- Controls ------------------------------------------------------------------------
 
     /** Gain of one band, -12..+12 dB. Bands: 31, 62, 125, 250, 500 Hz, 1, 2, 4, 8, 16 kHz. */
-    fun setBandGain(band: Int, gainDb: Float) = MobileEqNative.nativeSetBandGain(checkedHandle(), band, gainDb)
+    fun setBandGain(band: Int, gainDb: Float) =
+        withHandleUnit { MobileEqNative.nativeSetBandGain(it, band, gainDb) }
 
     /** All ten band gains at once (dB, -12..+12). */
     fun setBandGains(gainsDb: FloatArray) {
         require(gainsDb.size >= BAND_COUNT) { "Expected $BAND_COUNT gains" }
-        MobileEqNative.nativeSetBandGains(checkedHandle(), gainsDb)
+        withHandleUnit { MobileEqNative.nativeSetBandGains(it, gainsDb) }
     }
 
     /** EQ on, or flat. The high-pass, saturator and limiter protect the output either way. */
-    fun setEqEnabled(enabled: Boolean) = MobileEqNative.nativeSetEqEnabled(checkedHandle(), enabled)
+    fun setEqEnabled(enabled: Boolean) =
+        withHandleUnit { MobileEqNative.nativeSetEqEnabled(it, enabled) }
 
     /**
      * Auto: live spectral auto-calibration. The engine's analysis bank measures
@@ -84,26 +90,31 @@ class CustomEqAudioProcessor : BaseAudioProcessor() {
      * curve, and live offsets of up to ±4.5 dB lift thin sub-bass and air and
      * take out mud and harshness, on top of the sliders. Never from tags.
      */
-    fun setAutoMode(enabled: Boolean) = MobileEqNative.nativeSetAutoMode(checkedHandle(), enabled)
+    fun setAutoMode(enabled: Boolean) =
+        withHandleUnit { MobileEqNative.nativeSetAutoMode(it, enabled) }
 
     /** A manual preamp on top of the live automatic headroom, -24..+12 dB. */
-    fun setPreampDb(preampDb: Float) = MobileEqNative.nativeSetUserPreamp(checkedHandle(), preampDb)
+    fun setPreampDb(preampDb: Float) =
+        withHandleUnit { MobileEqNative.nativeSetUserPreamp(it, preampDb) }
 
     /**
      * Loudness levelling for the track (ReplayGain), -30..+15 dB. Applies with
      * the EQ off too; the limiter keeps a lift from clipping.
      */
-    fun setLevelGainDb(gainDb: Float) = MobileEqNative.nativeSetLevelGain(checkedHandle(), gainDb)
+    fun setLevelGainDb(gainDb: Float) =
+        withHandleUnit { MobileEqNative.nativeSetLevelGain(it, gainDb) }
 
     /** Where the sound goes; [AudioOutputMonitor] calls this on every routing change. */
     fun setOutputDeviceType(device: OutputDeviceType) =
-        MobileEqNative.nativeSetOutputDeviceType(checkedHandle(), device.engineCode)
+        withHandleUnit { MobileEqNative.nativeSetOutputDeviceType(it, device.engineCode) }
 
     /** Stop feeding the spectrum analyzer while nothing shows it. */
-    fun setAnalyzerEnabled(enabled: Boolean) = MobileEqNative.nativeSetAnalyzerEnabled(checkedHandle(), enabled)
+    fun setAnalyzerEnabled(enabled: Boolean) =
+        withHandleUnit { MobileEqNative.nativeSetAnalyzerEnabled(it, enabled) }
 
     /** 8..64 logarithmic bars between 20 Hz and 20 kHz. */
-    fun setSpectrumBarCount(bars: Int) = MobileEqNative.nativeSetSpectrumBarCount(checkedHandle(), bars)
+    fun setSpectrumBarCount(bars: Int) =
+        withHandleUnit { MobileEqNative.nativeSetSpectrumBarCount(it, bars) }
 
     /**
      * The one call a 60 fps UI makes, garbage-free: fills [effectiveGains]
@@ -113,7 +124,7 @@ class CustomEqAudioProcessor : BaseAudioProcessor() {
      * the listener's preamp). Never blocks the audio thread.
      */
     fun pollDspTelemetry(effectiveGains: FloatArray?, bars: FloatArray?, peaks: FloatArray?): Float =
-        MobileEqNative.nativePollDspTelemetry(checkedHandle(), effectiveGains, bars, peaks)
+        withHandle(0f) { MobileEqNative.nativePollDspTelemetry(it, effectiveGains, bars, peaks) }
 
     /**
      * Clarity Live: 24 perceptual bands that each set themselves, live, from
@@ -125,10 +136,11 @@ class CustomEqAudioProcessor : BaseAudioProcessor() {
      * (bring out more). Adds no latency.
      */
     fun setClarity(enabled: Boolean, intensity: Float, balance: Float) =
-        MobileEqNative.nativeSetClarity(checkedHandle(), enabled, intensity, balance)
+        withHandleUnit { MobileEqNative.nativeSetClarity(it, enabled, intensity, balance) }
 
     /** A new song starts on this engine: Clarity forgets the last one's balance. */
-    fun clarityNewTrack() = MobileEqNative.nativeClarityNewTrack(checkedHandle())
+    fun clarityNewTrack() =
+        withHandleUnit { MobileEqNative.nativeClarityNewTrack(it) }
 
     /**
      * Clarity's live view, garbage-free: per band (24, ERB-spaced from 40 Hz to 16 kHz: EqClarity.CENTERS_HZ)
@@ -137,16 +149,19 @@ class CustomEqAudioProcessor : BaseAudioProcessor() {
      * match in dB, NaN while Clarity is off and flat.
      */
     fun clarityTelemetry(response: FloatArray?, levels: FloatArray?, masks: FloatArray?): Float =
-        MobileEqNative.nativeClarityTelemetry(checkedHandle(), response, levels, masks)
+        withHandle(Float.NaN) { MobileEqNative.nativeClarityTelemetry(it, response, levels, masks) }
 
     /** Auto's live offset for each band right now, dB, into [out] (10 long). */
-    fun liveAutoOffsets(out: FloatArray) = MobileEqNative.nativeLiveAutoOffsets(checkedHandle(), out)
+    fun liveAutoOffsets(out: FloatArray) =
+        withHandleUnit { MobileEqNative.nativeLiveAutoOffsets(it, out) }
 
     /** How far the harshness tamer is pulling the 4/8 kHz boost down right now, in dB. */
-    fun currentHarshDuckDb(): Float = MobileEqNative.nativeHarshDuckDb(checkedHandle())
+    fun currentHarshDuckDb(): Float =
+        withHandle(0f) { MobileEqNative.nativeHarshDuckDb(it) }
 
     /** Whether Auto's tonal adaptation is frozen (the music is below -42 dBFS). */
-    fun tonalFrozen(): Boolean = MobileEqNative.nativeTonalFrozen(checkedHandle())
+    fun tonalFrozen(): Boolean =
+        withHandle(false) { MobileEqNative.nativeTonalFrozen(it) }
 
     /** The rate the engine runs at (the source's own; 0 before the first track). */
     val sampleRate: Int get() = configuredRate
@@ -157,18 +172,28 @@ class CustomEqAudioProcessor : BaseAudioProcessor() {
      * returns the number of bars. Garbage-free; never blocks the audio thread.
      */
     fun pollSpectrum(bars: FloatArray, peaks: FloatArray?): Int =
-        MobileEqNative.nativePollSpectrum(checkedHandle(), bars, peaks)
+        withHandle(0) { MobileEqNative.nativePollSpectrum(it, bars, peaks) }
 
     /** The whole preamp being applied, in dB: live headroom, Bluetooth pad, the listener's and ReplayGain. */
-    fun currentPreampDb(): Float = MobileEqNative.nativeTargetPreampDb(checkedHandle())
+    fun currentPreampDb(): Float =
+        withHandle(0f) { MobileEqNative.nativeTargetPreampDb(it) }
 
     /** How far the dynamic bass is pulling the 31/62 Hz boost down right now, in dB. */
-    fun currentBassDuckDb(): Float = MobileEqNative.nativeBassDuckDb(checkedHandle())
+    fun currentBassDuckDb(): Float =
+        withHandle(0f) { MobileEqNative.nativeBassDuckDb(it) }
 
     /** Frees the native engine. Call once the player is released; the processor is unusable after. */
     fun release() {
+        while (true) {
+            val state = handleGate.get()
+            if ((state and RELEASED_BIT) != 0L) return
+            if (handleGate.compareAndSet(state, state or RELEASED_BIT)) break
+        }
+        while ((handleGate.get() and ACTIVE_MASK) != 0L) {
+            Thread.yield()
+        }
         val engine = handle
-        handle = 0
+        handle = 0L
         if (engine != 0L) MobileEqNative.nativeDestroy(engine)
     }
 
@@ -197,20 +222,26 @@ class CustomEqAudioProcessor : BaseAudioProcessor() {
         val format = inputAudioFormat
         formatCode = engineFormatOf(format.encoding)
         if (format.channelCount != configuredChannels) {
-            check(MobileEqNative.nativeConfigure(checkedHandle(), format.sampleRate, format.channelCount)) {
-                "MobileEqEngine rejected $format"
+            withHandleUnit { engine ->
+                check(MobileEqNative.nativeConfigure(engine, format.sampleRate, format.channelCount)) {
+                    "MobileEqEngine rejected $format"
+                }
+                configuredRate = format.sampleRate
+                configuredChannels = format.channelCount
             }
-            configuredRate = format.sampleRate
-            configuredChannels = format.channelCount
         } else if (format.sampleRate != configuredRate) {
             // A USB DAC moving to 96 or 192 kHz, or the next file at its own rate.
-            check(MobileEqNative.nativeSetSampleRate(checkedHandle(), format.sampleRate)) {
-                "MobileEqEngine rejected $format"
+            withHandleUnit { engine ->
+                check(MobileEqNative.nativeSetSampleRate(engine, format.sampleRate)) {
+                    "MobileEqEngine rejected $format"
+                }
+                configuredRate = format.sampleRate
+                configuredChannels = format.channelCount
             }
-            configuredRate = format.sampleRate
-            configuredChannels = format.channelCount
         } else {
-            MobileEqNative.nativeReset(checkedHandle())
+            withHandleUnit { engine ->
+                MobileEqNative.nativeReset(engine)
+            }
         }
         tailWritten = false
         carryLength = 0  // a partial frame from before a seek belongs nowhere
@@ -272,9 +303,11 @@ class CustomEqAudioProcessor : BaseAudioProcessor() {
         }
 
         val output = replaceOutputBuffer(frames * outputAudioFormat.bytesPerFrame)
-        val produced = MobileEqNative.nativeProcess(
-            checkedHandle(), source, sourceOffset, frames, formatCode, output, 0,
-        )
+        val produced = withHandle(0) { engine ->
+            MobileEqNative.nativeProcess(
+                engine, source, sourceOffset, frames, formatCode, output, 0,
+            )
+        }
         // Consume what was processed, then carry the rest (less than one frame).
         inputBuffer.position(inputBuffer.position() + fromInput)
         carryLength = inputBuffer.remaining()
@@ -290,17 +323,17 @@ class CustomEqAudioProcessor : BaseAudioProcessor() {
 
     /** Tells Logcat (EQ_DEBUG) when the engine repaired input or healed itself since the last buffer. */
     private fun reportEngineHealth() {
-        val engine = handle
-        if (engine == 0L) return
-        val heals = MobileEqNative.nativeHealCount(engine)
-        val repaired = MobileEqNative.nativeSanitizedSamples(engine)
-        if (heals != lastHealCount) {
-            EqDebug.nanHealed(heals - lastHealCount, framesIn, inputAudioFormat.sampleRate)
-            lastHealCount = heals
-        }
-        if (repaired != lastSanitizedSamples) {
-            EqDebug.corruptInput(repaired - lastSanitizedSamples, framesIn, inputAudioFormat.sampleRate)
-            lastSanitizedSamples = repaired
+        withHandleUnit { engine ->
+            val heals = MobileEqNative.nativeHealCount(engine)
+            val repaired = MobileEqNative.nativeSanitizedSamples(engine)
+            if (heals != lastHealCount) {
+                EqDebug.nanHealed(heals - lastHealCount, framesIn, inputAudioFormat.sampleRate)
+                lastHealCount = heals
+            }
+            if (repaired != lastSanitizedSamples) {
+                EqDebug.corruptInput(repaired - lastSanitizedSamples, framesIn, inputAudioFormat.sampleRate)
+                lastSanitizedSamples = repaired
+            }
         }
     }
 
@@ -309,12 +342,14 @@ class CustomEqAudioProcessor : BaseAudioProcessor() {
         // limiter's lookahead still holds: the stream's final 2 ms.
         if (super.isEnded() && !tailWritten) {
             tailWritten = true
-            val latency = MobileEqNative.nativeLatencyFrames(checkedHandle())
-            if (latency > 0) {
-                val output = replaceOutputBuffer(latency * outputAudioFormat.bytesPerFrame)
-                val produced = MobileEqNative.nativeDrain(checkedHandle(), output, 0, latency)
-                output.position(produced * outputAudioFormat.bytesPerFrame)
-                output.flip()
+            withHandleUnit { engine ->
+                val latency = MobileEqNative.nativeLatencyFrames(engine)
+                if (latency > 0) {
+                    val output = replaceOutputBuffer(latency * outputAudioFormat.bytesPerFrame)
+                    val produced = MobileEqNative.nativeDrain(engine, output, 0, latency)
+                    output.position(produced.coerceIn(0, latency) * outputAudioFormat.bytesPerFrame)
+                    output.flip()
+                }
             }
         }
         return super.getOutput()
@@ -332,13 +367,48 @@ class CustomEqAudioProcessor : BaseAudioProcessor() {
         framesIn = 0
     }
 
-    private fun checkedHandle(): Long {
-        val engine = handle
-        check(engine != 0L) { "CustomEqAudioProcessor was released" }
-        return engine
+    private fun acquireHandle(): Long {
+        while (true) {
+            val state = handleGate.get()
+            if ((state and RELEASED_BIT) != 0L) return 0L
+            if (handleGate.compareAndSet(state, state + 1L)) {
+                val engine = handle
+                if (engine == 0L) {
+                    handleGate.decrementAndGet()
+                    return 0L
+                }
+                return engine
+            }
+        }
+    }
+
+    private fun releaseHandle() {
+        handleGate.decrementAndGet()
+    }
+
+    private inline fun <T> withHandle(default: T, block: (Long) -> T): T {
+        val engine = acquireHandle()
+        if (engine == 0L) return default
+        return try {
+            block(engine)
+        } finally {
+            releaseHandle()
+        }
+    }
+
+    private inline fun withHandleUnit(block: (Long) -> Unit) {
+        val engine = acquireHandle()
+        if (engine == 0L) return
+        try {
+            block(engine)
+        } finally {
+            releaseHandle()
+        }
     }
 
     companion object {
+        private const val RELEASED_BIT = Long.MIN_VALUE
+        private const val ACTIVE_MASK = Long.MAX_VALUE
         const val BAND_COUNT = MobileEqNative.BAND_COUNT
         const val MAX_BARS = MobileEqNative.MAX_BARS
         const val MIN_SAMPLE_RATE = 8_000

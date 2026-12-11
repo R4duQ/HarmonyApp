@@ -183,6 +183,9 @@ data class DesktopSettings(
  * slider never waits on the disk.
  */
 class SettingsStore(private val file: File = AppDirs.settings) {
+    private val saveLock = Any()
+    private var lastSaved: DesktopSettings? = null
+
     @Volatile var current: DesktopSettings = load()
         private set
 
@@ -192,8 +195,9 @@ class SettingsStore(private val file: File = AppDirs.settings) {
     private var pendingWrite: java.util.concurrent.ScheduledFuture<*>? = null
 
     private fun load(): DesktopSettings {
-        val s = if (file.isFile) DesktopSettings.fromJson(file.readText()) else DesktopSettings()
-        if (!file.isFile) save(s)
+        val exists = file.isFile
+        val s = if (exists) DesktopSettings.fromJson(file.readText()) else DesktopSettings()
+        if (!exists) save(s) else synchronized(saveLock) { lastSaved = s }
         return s
     }
 
@@ -207,20 +211,44 @@ class SettingsStore(private val file: File = AppDirs.settings) {
     }
 
     /** Writes what's pending now (the app is closing). */
-    @Synchronized
     fun flush() {
-        if (pendingWrite?.cancel(false) == true) save(current)
+        val hadPending = synchronized(this) {
+            val cancelled = pendingWrite?.cancel(false) == true
+            pendingWrite = null
+            cancelled
+        }
+        // Wait for any in-flight scheduled save on the daemon thread to finish before returning.
+        runCatching { writer.submit {}.get() }
+        val snap = current
+        if (hadPending || synchronized(saveLock) { lastSaved !== snap }) {
+            save(snap)
+        }
     }
 
-    private fun save(s: DesktopSettings) {
+    private fun save(s: DesktopSettings) = synchronized(saveLock) {
         runCatching {
             file.parentFile?.mkdirs()
-            // Written beside it, then swapped in, so a crash mid-write never loses the settings.
-            val tmp = File(file.path + ".tmp")
-            tmp.writeText(s.toJson())
-            if (!tmp.renameTo(file)) {
-                file.delete()
-                tmp.renameTo(file)
+            // Written beside it, then swapped in atomically, so a crash mid-write never loses the settings.
+            val tmp = File(file.parentFile, "${file.name}.${UUID.randomUUID()}.tmp")
+            try {
+                tmp.writeText(s.toJson())
+                try {
+                    java.nio.file.Files.move(
+                        tmp.toPath(),
+                        file.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    )
+                } catch (_: Exception) {
+                    java.nio.file.Files.move(
+                        tmp.toPath(),
+                        file.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    )
+                }
+                lastSaved = s
+            } finally {
+                if (tmp.exists()) tmp.delete()
             }
         }
     }

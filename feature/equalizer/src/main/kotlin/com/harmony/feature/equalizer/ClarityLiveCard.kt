@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
@@ -39,12 +40,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.harmony.core.model.EqClarity
 import com.harmony.core.model.EqSettings
 import com.harmony.core.ui.component.EditorialPalette
 import com.harmony.core.ui.component.EditorialSwitch
 import com.harmony.domain.playback.ClarityLive
 import com.harmony.domain.playback.EqStatus
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private val Recover = Color(0xFF4FD1C5)
@@ -95,7 +100,7 @@ internal fun ClarityLiveCard(
             ClarityLiveView(palette, Modifier.padding(top = 14.dp).fillMaxWidth().height(170.dp))
             LabeledSlider(
                 label = "Intensity",
-                valueText = "${(eq.clarityIntensity * 100).roundToInt()} %",
+                formatValue = { "${(it * 100).roundToInt()} %" },
                 value = eq.clarityIntensity,
                 range = 0f..1f,
                 onChange = onIntensity,
@@ -103,10 +108,12 @@ internal fun ClarityLiveCard(
             )
             LabeledSlider(
                 label = "Balance",
-                valueText = when {
-                    eq.clarityBalance < -0.05f -> "Smoother"
-                    eq.clarityBalance > 0.05f -> "More detail"
-                    else -> "Even"
+                formatValue = {
+                    when {
+                        it < -0.05f -> "Smoother"
+                        it > 0.05f -> "More detail"
+                        else -> "Even"
+                    }
                 },
                 value = eq.clarityBalance,
                 range = -1f..1f,
@@ -146,7 +153,7 @@ internal fun ClarityLiveCard(
 @Composable
 private fun LabeledSlider(
     label: String,
-    valueText: String,
+    formatValue: (Float) -> String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     onChange: (Float) -> Unit,
@@ -157,7 +164,7 @@ private fun LabeledSlider(
     val shown = if (dragging.isNaN()) value else dragging
     Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.ink, modifier = Modifier.weight(1f))
-        Text(valueText, fontSize = 12.sp, color = palette.muted)
+        Text(formatValue(shown), fontSize = 12.sp, color = palette.muted)
     }
     Slider(
         value = shown,
@@ -175,6 +182,11 @@ private fun LabeledSlider(
     )
 }
 
+private class ClarityCaptionCache {
+    var lastTenths: Int = Int.MIN_VALUE
+    var layout: TextLayoutResult? = null
+}
+
 /** The live view, drawn every frame from the engine's telemetry into arrays allocated once. */
 @Composable
 private fun ClarityLiveView(palette: EditorialPalette, modifier: Modifier) {
@@ -182,19 +194,27 @@ private fun ClarityLiveView(palette: EditorialPalette, modifier: Modifier) {
     val response = remember { FloatArray(n) }
     val levels = remember { FloatArray(n) }
     val masks = remember { FloatArray(n) }
+    val mask = remember { Path() }
     var frame by remember { mutableLongStateOf(0L) }
     var outputDb by remember { mutableFloatStateOf(Float.NaN) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            withFrameNanos { now ->
-                outputDb = ClarityLive.poll(response, levels, masks)
-                frame = now
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                withFrameNanos { now ->
+                    outputDb = ClarityLive.poll(response, levels, masks)
+                    frame = now
+                }
             }
         }
     }
     val measurer = rememberTextMeasurer()
     val labelStyle = remember(palette) { TextStyle(fontSize = 9.sp, fontFamily = FontFamily.Monospace, color = palette.muted) }
-    val labels = remember { List(n) { EqClarity.label(it) } }
+    val labelLayouts = remember(measurer, labelStyle) {
+        List(n) { k -> if (k % 4 == 0) measurer.measure(EqClarity.label(k), labelStyle) else null }
+    }
+    val waitingLayout = remember(measurer, labelStyle) { measurer.measure("waiting for music", labelStyle) }
+    val captionCache = remember(measurer, labelStyle) { ClarityCaptionCache() }
     Canvas(modifier.clip(RoundedCornerShape(12.dp)).background(palette.ink.copy(alpha = 0.05f))) {
         frame // redraw on every polled frame
         val labelSpace = 14.dp.toPx()
@@ -224,7 +244,7 @@ private fun ClarityLiveView(palette: EditorialPalette, modifier: Modifier) {
             val t = ((db + 72f) / 72f).coerceIn(0f, 1f)
             return barsBottom - t * (barsBottom - barsTop)
         }
-        val mask = Path()
+        mask.reset()
         for (k in 0 until n) {
             val level = if (playing) levels[k] else -200f
             val covered = playing && level < masks[k]
@@ -244,9 +264,18 @@ private fun ClarityLiveView(palette: EditorialPalette, modifier: Modifier) {
         if (playing) drawPath(mask, palette.ink.copy(alpha = 0.7f), style = Stroke(width = 1.5.dp.toPx()))
 
         for (k in 0 until n step 4) {
-            drawText(measurer, labels[k], Offset(k * column + 1.dp.toPx(), barsBottom + 2.dp.toPx()), labelStyle)
+            labelLayouts[k]?.let { drawText(it, topLeft = Offset(k * column + 1.dp.toPx(), barsBottom + 2.dp.toPx())) }
         }
-        val caption = if (playing) "level ${"%+.1f".format(outputDb)} dB" else "waiting for music"
-        drawText(measurer, caption, Offset(4.dp.toPx(), 2.dp.toPx()), labelStyle)
+        val captionLayout = if (playing) {
+            val tenths = if (outputDb.isFinite()) (outputDb * 10f).roundToInt() else 0
+            if (captionCache.layout == null || captionCache.lastTenths != tenths) {
+                captionCache.lastTenths = tenths
+                captionCache.layout = measurer.measure("level ${"%+.1f".format(Locale.US, outputDb)} dB", labelStyle)
+            }
+            captionCache.layout!!
+        } else {
+            waitingLayout
+        }
+        drawText(captionLayout, topLeft = Offset(4.dp.toPx(), 2.dp.toPx()))
     }
 }

@@ -45,6 +45,7 @@ import com.harmony.core.ui.room.StatusLine
 import com.harmony.core.ui.room.StatusTone
 import com.harmony.core.ui.theme.Room
 import com.harmony.core.ui.theme.RoomType
+import java.util.Locale
 
 /** What the Soulseek part of the page can do; every one is a DownloadsViewModel call. */
 internal class SoulseekActions(
@@ -154,10 +155,10 @@ internal fun SoulseekSongs(
                 )
                 state.soulseekResults.forEach { c ->
                     val quality = listOfNotNull(
-                        c.extension.uppercase(),
+                        c.extension.uppercase(Locale.ROOT),
                         c.bitDepth?.takeIf { it > 0 }?.let { d -> c.sampleRate?.takeIf { it > 0 }?.let { "$d/${it / 1000}" } },
                         c.bitrateKbps?.takeIf { it > 0 && !c.isLossless }?.let { "$it kbps" },
-                        "%.0f MB".format(c.sizeBytes / 1_048_576.0),
+                        "%.0f MB".format(Locale.ROOT, c.sizeBytes / 1_048_576.0),
                     ).joinToString(" ")
                     val availability = if (c.freeUploadSlot) stringResource(R.string.slsk_free_now)
                     else stringResource(R.string.slsk_in_queue, c.queueLength)

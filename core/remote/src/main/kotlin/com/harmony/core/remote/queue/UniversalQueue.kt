@@ -207,9 +207,10 @@ fun QueueState.apply(op: QueueOp): ApplyResult {
         }
         is QueueOp.StartList -> {
             val listIds = op.entries.map { it.id }
-            if (listIds.toSet().size != listIds.size || op.entries.none { it.id == op.startId }) return no(Refusal.BAD_REQUEST)
+            val listIdSet = listIds.toHashSet()
+            if (listIdSet.size != listIds.size || op.startId !in listIdSet) return no(Refusal.BAD_REQUEST)
             val kept = upcoming.filter { it.isProtected }
-            if (kept.any { it.id in listIds }) return no(Refusal.DUPLICATE_ID)
+            if (kept.any { it.id in listIdSet }) return no(Refusal.DUPLICATE_ID)
             val list = op.entries.map { it.copy(origin = Origin.LIST, pinned = false, priority = false) }
             val start = list.indexOfFirst { it.id == op.startId }
             // The kept entries play right after the new song; the rest of the list follows.
@@ -409,7 +410,17 @@ private fun <T> List<T>.inserted(at: Int, items: List<T>): List<T> =
 private fun QueueState.shuffled(order: List<String>?): QueueState {
     val free = freeUpcoming
     val freeIds = free.map { it.id }
-    val wanted = (order.orEmpty().filter { it in freeIds }.distinct()).let { it + freeIds.filter { id -> id !in it } }
+    val freeSet = freeIds.toHashSet()
+    val seen = HashSet<String>(freeIds.size)
+    val wanted = ArrayList<String>(freeIds.size)
+    if (order != null) {
+        for (id in order) {
+            if (id in freeSet && seen.add(id)) wanted += id
+        }
+    }
+    for (id in freeIds) {
+        if (seen.add(id)) wanted += id
+    }
     val before = if (shuffle) unshuffled else freeIds
     return copy(entries = refill(wanted), shuffle = true, unshuffled = before)
 }
@@ -419,9 +430,10 @@ private fun QueueState.unshuffledState(): QueueState {
     if (!shuffle) return this
     val known = unshuffled.orEmpty()
     val freeIds = freeUpcoming.map { it.id }
-    val rank = known.withIndex().associate { (i, id) -> id to i }
+    val rank = HashMap<String, Int>(known.size * 2)
+    for (i in known.indices) rank[known[i]] = i
     // Known ones in their old order; ones that arrived while shuffling keep theirs, after them.
-    val restored = freeIds.sortedWith(compareBy({ rank[it] ?: Int.MAX_VALUE }, { freeIds.indexOf(it) }))
+    val restored = freeIds.sortedBy { rank[it] ?: Int.MAX_VALUE }
     return copy(entries = refill(restored), shuffle = false, unshuffled = null)
 }
 

@@ -53,9 +53,9 @@ private const val UP_NEXT_COUNT = 8
  * back into place from above, with a little bounce, its record spinning in.
  *
  * The last song is kept while it sinks, so the exit animation has something
- * to show; and because only "has there ever been a song" decides visibility,
- * the frame or two without a current song during a skip doesn't make the
- * whole card drop out and come back.
+ * to show; visibility follows live playback state (including keeping the card
+ * up while the queue is non-empty across a brief skip handoff) so it sinks
+ * away when the queue is cleared.
  *
  * [palette] is accepted so the call site stays the same; the card has its
  * own colours, set against the page's light or dark background.
@@ -85,8 +85,10 @@ fun MiniPlayer(
     }
     val intoPlayer = !shown || hiddenByPlayer
 
+    val hasActiveTrack = state.currentSong != null || (lastSong != null && state.queue.isNotEmpty())
+
     AnimatedVisibility(
-        visible = song != null && shown,
+        visible = hasActiveTrack && shown,
         enter = if (intoPlayer) {
             // Back from Now Playing: dropping in from above, following the player down.
             slideInVertically(spring(dampingRatio = 0.6f, stiffness = 260f)) { -it / 2 } +

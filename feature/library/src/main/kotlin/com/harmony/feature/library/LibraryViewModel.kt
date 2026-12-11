@@ -4,9 +4,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
+import androidx.paging.insertSeparators
+import androidx.paging.map as pagingMap
 import com.harmony.core.model.Album
 import com.harmony.core.model.Artist
 import com.harmony.core.model.Song
+import com.harmony.core.ui.component.crateLetter
 import com.harmony.domain.library.dolby.DolbyKeys
 import com.harmony.domain.library.dolby.DolbyVersion
 import com.harmony.domain.library.repository.LibraryRepository
@@ -49,23 +52,32 @@ class LibraryViewModel @Inject constructor(
     /** Songs that play from their Dolby version on this phone, by DolbyKeys.song. */
     val dolbyPlayable: StateFlow<Map<String, DolbyVersion>> = dolby.playable
 
+    /** Count of recorded Dolby versions for the chip badge without loading the full songs table. */
+    val dolbyVersionCount: StateFlow<Int> = dolby.versions
+        .map { it.size }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), dolby.versions.value.size)
+
     /** Dedicated Dolby Atmos / Dolby Digital Plus library view: every local song with a recorded Dolby version. */
-    val dolbySongs: StateFlow<List<DolbyLibrarySong>> = combine(
-        libraryRepository.observeSongs(),
-        dolby.versions,
-        dolby.playable,
-    ) { songs, allVersions, playableVersions ->
-        if (allVersions.isEmpty()) return@combine emptyList()
-        songs.mapNotNull { song ->
-            val key = DolbyKeys.song(song.uri)
-            val version = allVersions[key] ?: return@mapNotNull null
-            DolbyLibrarySong(
-                song = song,
-                version = version,
-                playableOnPhone = key in playableVersions,
-            )
-        }.sortedByDescending { it.version.addedAt }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val dolbySongs: StateFlow<List<DolbyLibrarySong>> = dolby.versions
+        .flatMapLatest { allVersions ->
+            if (allVersions.isEmpty()) {
+                flowOf(emptyList())
+            } else {
+                combine(libraryRepository.observeSongs(), dolby.playable) { songs, playableVersions ->
+                    songs.mapNotNull { song ->
+                        val key = DolbyKeys.song(song.uri)
+                        val version = allVersions[key] ?: return@mapNotNull null
+                        DolbyLibrarySong(
+                            song = song,
+                            version = version,
+                            playableOnPhone = key in playableVersions,
+                        )
+                    }.sortedByDescending { it.version.addedAt }
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     fun deleteSong(song: Song) { fileActions.requestDelete(listOf(song)) }
 
@@ -81,6 +93,25 @@ class LibraryViewModel @Inject constructor(
     /** Paged: the songs tab must scroll 20k rows without holding them all in memory. */
     val songsPaged: Flow<PagingData<Song>> =
         libraryRepository.observeSongsPaged().cachedIn(viewModelScope)
+
+    /** Paged songs with deterministic A-Z crate dividers inserted across page boundaries. */
+    internal val songsPagedWithHeaders: Flow<PagingData<SongListItem>> =
+        libraryRepository.observeSongsPaged()
+            .map { pagingData ->
+                pagingData
+                    .pagingMap { song -> SongListItem.Entry(song) }
+                    .insertSeparators<SongListItem.Entry, SongListItem> { before, after ->
+                        val next = after ?: return@insertSeparators null
+                        val nextLetter = crateLetter(next.song.title)
+                        val prevLetter = before?.let { crateLetter(it.song.title) }
+                        if (prevLetter == null || prevLetter != nextLetter) {
+                            SongListItem.Header(nextLetter, next.song.id)
+                        } else {
+                            null
+                        }
+                    }
+            }
+            .cachedIn(viewModelScope)
 
     val albums: StateFlow<List<Album>> = libraryRepository.observeAlbums()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -148,6 +179,19 @@ class LibraryViewModel @Inject constructor(
     }
 
     /**
+     * Plays a song tapped in the paged list using the already-loaded nearby
+     * window from Paging 3, avoiding a full unpaged table read.
+     */
+    fun onPagedSongClick(song: Song, nearbySongs: List<Song>) {
+        if (nearbySongs.isEmpty()) {
+            onPagedSongClick(song)
+            return
+        }
+        val window = nearbySongs.take(QUEUE_WINDOW)
+        viewModelScope.launch { playSongs(window, 0) }
+    }
+
+    /**
      * Tap in the PAGED all-songs list: we don't have the full 20k list in
      * memory and don't want it. Queue a window around the tapped song
      * (it + the next QUEUE_WINDOW alphabetical successors from the DB);
@@ -182,3 +226,8 @@ data class DolbyLibrarySong(
     val version: DolbyVersion,
     val playableOnPhone: Boolean,
 )
+
+internal sealed interface SongListItem {
+    data class Header(val letter: String, val firstSongId: Long) : SongListItem
+    data class Entry(val song: Song) : SongListItem
+}

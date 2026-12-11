@@ -33,6 +33,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -44,6 +45,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
@@ -54,7 +56,7 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
@@ -70,6 +72,7 @@ import com.harmony.core.model.EqSettings
 import com.harmony.domain.playback.AudioLevels
 import com.harmony.domain.playback.EqOutput
 import com.harmony.domain.playback.EqStatus
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -237,6 +240,12 @@ fun rememberLiveDspTelemetry(): LiveDspTelemetry {
     return telemetry
 }
 
+private class PreampTextCache {
+    var lastLive: Boolean = false
+    var lastTenths: Int = Int.MIN_VALUE
+    var layout: TextLayoutResult? = null
+}
+
 /** The live preamp, drawn (not composed) so it follows the engine at 60 fps. */
 @Composable
 private fun PreampReadout(telemetry: LiveDspTelemetry, modifier: Modifier) {
@@ -244,6 +253,7 @@ private fun PreampReadout(telemetry: LiveDspTelemetry, modifier: Modifier) {
     val style = remember {
         TextStyle(fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = Skin.Lcd)
     }
+    val cache = remember(measurer, style) { PreampTextCache() }
     Canvas(
         modifier
             .clip(RoundedCornerShape(5.dp))
@@ -252,8 +262,16 @@ private fun PreampReadout(telemetry: LiveDspTelemetry, modifier: Modifier) {
             .semantics { contentDescription = "Live preamp" },
     ) {
         telemetry.frameTick.longValue // redraw every frame
-        val text = if (telemetry.live) "PREAMP ${fmtDb(telemetry.preampDb)}" else "PREAMP --"
-        val layout = measurer.measure(text, style)
+        val live = telemetry.live
+        val tenths = if (live && telemetry.preampDb.isFinite()) (telemetry.preampDb * 10f).roundToInt() else Int.MIN_VALUE
+        val layout = if (cache.layout == null || cache.lastLive != live || (live && cache.lastTenths != tenths)) {
+            val text = if (live) "PREAMP ${fmtDb(telemetry.preampDb)}" else "PREAMP --"
+            cache.lastLive = live
+            cache.lastTenths = tenths
+            measurer.measure(text, style).also { cache.layout = it }
+        } else {
+            cache.layout!!
+        }
         drawText(layout, topLeft = Offset(8.dp.toPx(), (size.height - layout.size.height) / 2f))
     }
 }
@@ -261,6 +279,8 @@ private fun PreampReadout(telemetry: LiveDspTelemetry, modifier: Modifier) {
 // ---------------------------------------------------------------------------
 // The live canvas
 // ---------------------------------------------------------------------------
+
+private val GRID_DBS = floatArrayOf(12f, 6f, 0f, -6f, -12f)
 
 @Composable
 private fun LiveCanvas(
@@ -276,55 +296,120 @@ private fun LiveCanvas(
         TextStyle(fontSize = 9.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = Skin.Text)
     }
     val scaleStyle = remember { TextStyle(fontSize = 8.sp, fontFamily = FontFamily.Monospace, color = Skin.GridText) }
+    val gridLayouts = remember(measurer, scaleStyle) {
+        List(GRID_DBS.size) { idx ->
+            val db = GRID_DBS[idx]
+            measurer.measure(if (db > 0f) "+${db.toInt()}" else "${db.toInt()}", scaleStyle)
+        }
+    }
+    val bandLayouts = remember(measurer, labelStyle) {
+        List(EqSettings.BAND_COUNT) { i -> measurer.measure(EqSettings.BAND_LABELS[i], labelStyle) }
+    }
     val change by rememberUpdatedState(onBand)
     val user = remember(userGains) { FloatArray(EqSettings.BAND_COUNT) { userGains.getOrElse(it) { 0f } } }
-    val shape = RoundedCornerShape(10.dp)
-    androidx.compose.foundation.layout.Box(modifier) {
-    Canvas(
+    val currentUser by rememberUpdatedState(user)
+    val currentOn by rememberUpdatedState(on)
+    val currentAuto by rememberUpdatedState(auto)
+    val liveGains = remember { FloatArray(EqSettings.BAND_COUNT) }
+    val curveYs = remember { FloatArray(EqSettings.BAND_COUNT) }
+    val curvePath = remember { Path() }
+    val shape = remember { RoundedCornerShape(10.dp) }
+    Box(modifier) {
+    Spacer(
         Modifier
             .matchParentSize()
             .clip(shape)
             .background(Skin.Display)
             .border(BorderStroke(1.dp, Skin.BevelDark), shape)
             .clearAndSetSemantics {}
-            .pointerInput(Unit) { sliderGestures { band, db -> change(band, db) } },
-    ) {
-        telemetry.frameTick.longValue // the only state read: a new frame redraws, nothing recomposes
-        val geometry = Geometry(size.width, size.height, density)
-        drawGrid(geometry, measurer, scaleStyle)
-        drawSpectrum(geometry, telemetry)
-        // What plays: the engine's live gains when it answers, else the sliders as set.
-        val live = FloatArray(EqSettings.BAND_COUNT) { i ->
-            when {
-                telemetry.live -> telemetry.effectiveGains[i]
-                on -> user[i]
-                else -> 0f
-            }
-        }
-        drawCurve(geometry, user, color = Skin.Text.copy(alpha = if (on) 0.75f else 0.3f), dashed = true, glow = false)
-        drawCurve(geometry, live, color = if (auto) Neon.Cyan else Neon.Amber, dashed = false, glow = on)
-        for (i in 0 until EqSettings.BAND_COUNT) drawSlider(geometry, i, user[i], live[i], on)
-        for (i in 0 until EqSettings.BAND_COUNT) {
-            val layout = measurer.measure(EqSettings.BAND_LABELS[i], labelStyle)
-            drawText(
-                layout,
-                topLeft = Offset(geometry.columnX(i) - layout.size.width / 2f, size.height - geometry.labelHeight + 2f),
-            )
-        }
-    }
+            .pointerInput(Unit) { sliderGestures { band, db -> change(band, db) } }
+            .drawWithCache {
+                val geometry = Geometry(size.width, size.height, density)
+                val columnXs = FloatArray(EqSettings.BAND_COUNT) { geometry.columnX(it) }
+                val spectrumBrush = Brush.verticalGradient(
+                    listOf(Skin.Red.copy(alpha = 0.55f), Skin.Yellow.copy(alpha = 0.45f), Skin.Green.copy(alpha = 0.40f)),
+                    startY = geometry.top,
+                    endY = geometry.bottom,
+                )
+                val thumbBrush = Brush.verticalGradient(
+                    listOf(Skin.ThumbTop, Skin.ThumbBottom),
+                    startY = 0f,
+                    endY = geometry.thumbHalf * 2f,
+                )
+                val dashedStroke = Stroke(
+                    width = 1.5f * density,
+                    cap = StrokeCap.Round,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f * density, 5f * density)),
+                )
+                val solidStroke = Stroke(width = 2.6f * density, cap = StrokeCap.Round)
+                val glowOuterStroke = Stroke(width = 14f * density, cap = StrokeCap.Round)
+                val glowInnerStroke = Stroke(width = 8f * density, cap = StrokeCap.Round)
+                onDrawBehind {
+                    telemetry.frameTick.longValue // the only state read: a new frame redraws, nothing recomposes
+                    val isOn = currentOn
+                    val isAuto = currentAuto
+                    val u = currentUser
+                    drawGrid(geometry, gridLayouts)
+                    drawSpectrum(geometry, telemetry, spectrumBrush)
+                    // What plays: the engine's live gains when it answers, else the sliders as set.
+                    for (i in 0 until EqSettings.BAND_COUNT) {
+                        liveGains[i] = when {
+                            telemetry.live -> telemetry.effectiveGains[i]
+                            isOn -> u[i]
+                            else -> 0f
+                        }
+                    }
+                    drawCurve(
+                        g = geometry,
+                        xs = columnXs,
+                        ys = curveYs,
+                        path = curvePath,
+                        gains = u,
+                        color = Skin.Text.copy(alpha = if (isOn) 0.75f else 0.3f),
+                        stroke = dashedStroke,
+                        glow = false,
+                        glowOuterStroke = glowOuterStroke,
+                        glowInnerStroke = glowInnerStroke,
+                    )
+                    drawCurve(
+                        g = geometry,
+                        xs = columnXs,
+                        ys = curveYs,
+                        path = curvePath,
+                        gains = liveGains,
+                        color = if (isAuto) Neon.Cyan else Neon.Amber,
+                        stroke = solidStroke,
+                        glow = isOn,
+                        glowOuterStroke = glowOuterStroke,
+                        glowInnerStroke = glowInnerStroke,
+                    )
+                    for (i in 0 until EqSettings.BAND_COUNT) {
+                        drawSlider(geometry, i, u[i], liveGains[i], isOn, thumbBrush)
+                    }
+                    val labelTop = size.height - geometry.labelHeight + 2f
+                    for (i in 0 until EqSettings.BAND_COUNT) {
+                        val layout = bandLayouts[i]
+                        drawText(
+                            layout,
+                            topLeft = Offset(columnXs[i] - layout.size.width / 2f, labelTop),
+                        )
+                    }
+                }
+            },
+    )
     // The sliders are drawn, so TalkBack gets ten real ones laid over the
     // same columns (accessibility A21): each is named by its frequency, says
     // its gain, and moves one decibel per step. Invisible, and they take no
     // touches, so the screen looks and works exactly as before.
-    androidx.compose.foundation.layout.Row(
+    Row(
         Modifier.matchParentSize().padding(start = 26.dp, end = 6.dp).semantics { isTraversalGroup = true },
     ) {
         for (i in 0 until EqSettings.BAND_COUNT) {
             val db = user[i]
-            androidx.compose.foundation.layout.Box(
+            Box(
                 Modifier.weight(1f).fillMaxHeight().semantics {
                     contentDescription = bandName(EqSettings.BAND_LABELS[i])
-                    stateDescription = "${if (db > 0f) "plus " else if (db < 0f) "minus " else ""}${"%.0f".format(kotlin.math.abs(db))} decibels"
+                    stateDescription = "${if (db > 0f) "plus " else if (db < 0f) "minus " else ""}${"%.0f".format(Locale.US, abs(db))} decibels"
                     progressBarRangeInfo = androidx.compose.ui.semantics.ProgressBarRangeInfo(db, -MAX_DB..MAX_DB, steps = (2 * MAX_DB).toInt() - 1)
                     setProgress { target ->
                         change(i, kotlin.math.round(target).coerceIn(-MAX_DB, MAX_DB))
@@ -362,29 +447,26 @@ private class Geometry(val width: Float, val height: Float, density: Float) {
     fun columnAt(x: Float) = ((x - left) / columnWidth).toInt().coerceIn(0, EqSettings.BAND_COUNT - 1)
 }
 
-private fun DrawScope.drawGrid(g: Geometry, measurer: TextMeasurer, style: TextStyle) {
-    for (db in listOf(12f, 6f, 0f, -6f, -12f)) {
+private fun DrawScope.drawGrid(g: Geometry, gridLayouts: List<TextLayoutResult>) {
+    for (idx in GRID_DBS.indices) {
+        val db = GRID_DBS[idx]
         val y = g.yFor(db)
         drawLine(
             if (db == 0f) Skin.Grid else Skin.Grid.copy(alpha = 0.55f),
             Offset(g.left, y), Offset(g.width - g.right, y),
             strokeWidth = if (db == 0f) 1.5f else 1f,
         )
-        val label = measurer.measure(if (db > 0) "+${db.toInt()}" else "${db.toInt()}", style)
+        val label = gridLayouts[idx]
         drawText(label, topLeft = Offset(2f, y - label.size.height / 2f))
     }
 }
 
 /** The 32-bar spectrum in the background, green to red by height, with peak-hold dots. */
-private fun DrawScope.drawSpectrum(g: Geometry, t: LiveDspTelemetry) {
+private fun DrawScope.drawSpectrum(g: Geometry, t: LiveDspTelemetry, brush: Brush) {
     val bars = t.bars.size
     val gap = 1.5f * density
     val w = (g.width - g.left - g.right - gap * (bars - 1)) / bars
     val span = g.bottom - g.top
-    val brush = Brush.verticalGradient(
-        listOf(Skin.Red.copy(alpha = 0.55f), Skin.Yellow.copy(alpha = 0.45f), Skin.Green.copy(alpha = 0.40f)),
-        startY = g.top, endY = g.bottom,
-    )
     for (i in 0 until bars) {
         val x = g.left + i * (w + gap)
         val h = t.bars[i].coerceIn(0f, 1f) * span
@@ -400,39 +482,42 @@ private fun DrawScope.drawSpectrum(g: Geometry, t: LiveDspTelemetry) {
  * A smooth curve through the ten band points: Catmull-Rom turned into cubic
  * Béziers, so it passes through every point without overshooting corners.
  */
-private fun DrawScope.drawCurve(g: Geometry, gains: FloatArray, color: Color, dashed: Boolean, glow: Boolean) {
-    val xs = FloatArray(gains.size) { g.columnX(it) }
-    val ys = FloatArray(gains.size) { g.yFor(gains[it]) }
-    val path = Path().apply {
-        moveTo(xs[0], ys[0])
-        for (i in 0 until gains.size - 1) {
-            val i0 = (i - 1).coerceAtLeast(0)
-            val i3 = (i + 2).coerceAtMost(gains.size - 1)
-            cubicTo(
-                xs[i] + (xs[i + 1] - xs[i0]) / 6f, ys[i] + (ys[i + 1] - ys[i0]) / 6f,
-                xs[i + 1] - (xs[i3] - xs[i]) / 6f, ys[i + 1] - (ys[i3] - ys[i]) / 6f,
-                xs[i + 1], ys[i + 1],
-            )
-        }
+private fun DrawScope.drawCurve(
+    g: Geometry,
+    xs: FloatArray,
+    ys: FloatArray,
+    path: Path,
+    gains: FloatArray,
+    color: Color,
+    stroke: Stroke,
+    glow: Boolean,
+    glowOuterStroke: Stroke,
+    glowInnerStroke: Stroke,
+) {
+    for (i in gains.indices) {
+        ys[i] = g.yFor(gains[i])
+    }
+    path.reset()
+    path.moveTo(xs[0], ys[0])
+    for (i in 0 until gains.size - 1) {
+        val i0 = (i - 1).coerceAtLeast(0)
+        val i3 = (i + 2).coerceAtMost(gains.size - 1)
+        path.cubicTo(
+            xs[i] + (xs[i + 1] - xs[i0]) / 6f, ys[i] + (ys[i + 1] - ys[i0]) / 6f,
+            xs[i + 1] - (xs[i3] - xs[i]) / 6f, ys[i + 1] - (ys[i3] - ys[i]) / 6f,
+            xs[i + 1], ys[i + 1],
+        )
     }
     if (glow) {
         // Neon: wide soft strokes under a bright core, cyan into amber.
-        drawPath(path, Neon.Amber.copy(alpha = 0.10f), style = Stroke(14f * density, cap = StrokeCap.Round))
-        drawPath(path, color.copy(alpha = 0.22f), style = Stroke(8f * density, cap = StrokeCap.Round))
+        drawPath(path, Neon.Amber.copy(alpha = 0.10f), style = glowOuterStroke)
+        drawPath(path, color.copy(alpha = 0.22f), style = glowInnerStroke)
     }
-    drawPath(
-        path,
-        color,
-        style = Stroke(
-            width = (if (dashed) 1.5f else 2.6f) * density,
-            cap = StrokeCap.Round,
-            pathEffect = if (dashed) PathEffect.dashPathEffect(floatArrayOf(6f * density, 5f * density)) else null,
-        ),
-    )
+    drawPath(path, color, style = stroke)
 }
 
 /** One slider: groove, the delta bar, the listener's thumb and the glowing ghost thumb at the live gain. */
-private fun DrawScope.drawSlider(g: Geometry, i: Int, user: Float, live: Float, on: Boolean) {
+private fun DrawScope.drawSlider(g: Geometry, i: Int, user: Float, live: Float, on: Boolean, thumbBrush: Brush) {
     val cx = g.columnX(i)
     val groove = (g.columnWidth * 0.16f).coerceIn(3f * density, 6f * density)
     drawRoundRect(
@@ -469,13 +554,15 @@ private fun DrawScope.drawSlider(g: Geometry, i: Int, user: Float, live: Float, 
         )
     }
     // The listener's thumb: bevelled metal.
-    drawRoundRect(
-        Brush.verticalGradient(listOf(Skin.ThumbTop, Skin.ThumbBottom), startY = userY - g.thumbHalf, endY = userY + g.thumbHalf),
-        topLeft = Offset(cx - thumbW / 2, userY - g.thumbHalf),
-        size = Size(thumbW, g.thumbHalf * 2),
-        cornerRadius = CornerRadius(3f * density),
-        alpha = if (on) 1f else 0.45f,
-    )
+    translate(left = cx - thumbW / 2, top = userY - g.thumbHalf) {
+        drawRoundRect(
+            thumbBrush,
+            topLeft = Offset.Zero,
+            size = Size(thumbW, g.thumbHalf * 2),
+            cornerRadius = CornerRadius(3f * density),
+            alpha = if (on) 1f else 0.45f,
+        )
+    }
     drawLine(Color.Black.copy(alpha = 0.45f), Offset(cx - thumbW / 2 + 3f, userY), Offset(cx + thumbW / 2 - 3f, userY), strokeWidth = 1.5f)
 }
 
@@ -522,8 +609,8 @@ private fun snap(db: Float): Float =
 
 private fun fmtDb(v: Float): String = when {
     abs(v) < 0.05f -> "0.0 dB"
-    v > 0 -> "+${"%.1f".format(v)} dB"
-    else -> "−${"%.1f".format(-v)} dB"
+    v > 0 -> "+${"%.1f".format(Locale.US, v)} dB"
+    else -> "−${"%.1f".format(Locale.US, -v)} dB"
 }
 
 private const val MAX_DB = EqSettings.MAX_GAIN_DB

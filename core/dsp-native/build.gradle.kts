@@ -15,6 +15,10 @@ android {
     namespace = "com.harmony.core.dsp"
     // The NDK's clang links the Rust libraries.
     ndkVersion = "29.0.14206865"
+
+    defaultConfig {
+        consumerProguardFiles("consumer-rules.pro")
+    }
 }
 
 // NativeShuffleEngineTest runs the real engine on the JVM: CI builds the host

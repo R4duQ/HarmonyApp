@@ -524,12 +524,17 @@ jni_fn!(Java_com_harmony_core_dsp_SmartShuffleNative_nativeExtractorProcess(env,
         return;
     }
     let Ok(length) = env.get_array_length(&samples) else { return };
-    let n = (count as usize).min(length.max(0) as usize);
-    let mut chunk = vec![0.0f32; n];
-    if n > 0 && env.get_float_array_region(&samples, 0, &mut chunk).is_err() {
-        return;
+    let total = (count as usize).min(length.max(0) as usize);
+    let mut chunk = [0.0f32; 4096];
+    let mut offset = 0usize;
+    while offset < total {
+        let take = chunk.len().min(total - offset);
+        if env.get_float_array_region(&samples, offset as jint, &mut chunk[..take]).is_err() {
+            return;
+        }
+        extractor.process(&chunk[..take]);
+        offset += take;
     }
-    extractor.process(&chunk);
 });
 
 jni_fn!(Java_com_harmony_core_dsp_SmartShuffleNative_nativeExtractorFinish(env, handle: jlong, out: JFloatArray) -> jboolean = JNI_FALSE; {

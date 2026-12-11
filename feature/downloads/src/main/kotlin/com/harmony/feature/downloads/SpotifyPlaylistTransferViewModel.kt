@@ -20,6 +20,8 @@ import com.harmony.feature.downloads.queue.SpotifyImportGroups
 import com.harmony.feature.downloads.queue.toIdentifiedTrack
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -217,6 +219,28 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
         _state.update { it.copy(error = failure.message, message = null) }
     }.getOrNull()
 
+    /** Offloads synchronous SharedPreferences.commit() in Spotify OAuth state setup onto Dispatchers.IO. */
+    internal suspend fun prepareSpotifyAuthorizationUri(): Uri? = try {
+        val clientId = _state.value.clientId
+        val (uri, savedId) = withContext(Dispatchers.IO) {
+            spotify.createAuthorizationUri(clientId) to spotify.savedClientId()
+        }
+        _state.update {
+            it.copy(
+                clientId = savedId,
+                error = null,
+                message = "Finish signing in with Spotify in your browser. " +
+                    "If Spotify shows an error, return here and tap Connection help.",
+            )
+        }
+        uri
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        _state.update { it.copy(error = failure.message, message = null) }
+        null
+    }
+
     fun showSpotifyConnectionHelp() {
         spotify.cancelAuthorization()
         _state.update {
@@ -241,29 +265,31 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
         if (_state.value.isLoadingPlaylists) return
         _state.update { it.copy(isLoadingPlaylists = true, error = null) }
         viewModelScope.launch {
-            runCatching { spotify.loadPlaylists() }
-                .onSuccess { playlists ->
-                    _state.update {
-                        it.copy(
-                            connected = true,
-                            isLoadingPlaylists = false,
-                            playlists = playlists,
-                            message = if (playlists.isEmpty()) {
-                                "Spotify returned no playlists for this account."
-                            } else {
-                                "Choose one of your Spotify playlists."
-                            },
-                        )
-                    }
+            try {
+                val playlists = spotify.loadPlaylists()
+                _state.update {
+                    it.copy(
+                        connected = true,
+                        isLoadingPlaylists = false,
+                        playlists = playlists,
+                        message = if (playlists.isEmpty()) {
+                            "Spotify returned no playlists for this account."
+                        } else {
+                            "Choose one of your Spotify playlists."
+                        },
+                    )
                 }
-                .onFailure { failure ->
-                    _state.update {
-                        it.copy(
-                            isLoadingPlaylists = false,
-                            error = failure.message ?: "Spotify playlists could not be loaded.",
-                        )
-                    }
+            } catch (cancelled: CancellationException) {
+                _state.update { it.copy(isLoadingPlaylists = false) }
+                throw cancelled
+            } catch (failure: Exception) {
+                _state.update {
+                    it.copy(
+                        isLoadingPlaylists = false,
+                        error = failure.message ?: "Spotify playlists could not be loaded.",
+                    )
                 }
+            }
         }
     }
 
@@ -323,27 +349,27 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
             )
         }
         viewModelScope.launch {
-            runCatching {
+            try {
                 val (summary, remoteTracks) = spotify.loadPlaylist(playlistId)
                 val library = libraryRepository.observeSongs().first()
-                val matches = SpotifyPlaylistMatcher.matchAll(remoteTracks, library)
-                val matched = remoteTracks.mapIndexed { index, remote ->
-                    val match = matches[index]
-                    if (match == null) {
-                        PlaylistTransferTrack(remote = remote)
-                    } else {
-                        PlaylistTransferTrack(
-                            remote = remote,
-                            localSongId = match.song.id,
-                            confidence = match.confidence,
-                            status = PlaylistTransferTrackStatus.IN_LIBRARY,
-                            selected = false,
-                            detail = match.confidence.label,
-                        )
+                val tracks = withContext(Dispatchers.Default) {
+                    val matches = SpotifyPlaylistMatcher.matchAll(remoteTracks, library)
+                    remoteTracks.mapIndexed { index, remote ->
+                        val match = matches[index]
+                        if (match == null) {
+                            PlaylistTransferTrack(remote = remote)
+                        } else {
+                            PlaylistTransferTrack(
+                                remote = remote,
+                                localSongId = match.song.id,
+                                confidence = match.confidence,
+                                status = PlaylistTransferTrackStatus.IN_LIBRARY,
+                                selected = false,
+                                detail = match.confidence.label,
+                            )
+                        }
                     }
                 }
-                summary to matched
-            }.onSuccess { (summary, tracks) ->
                 _state.update {
                     it.copy(
                         isImportingPlaylist = false,
@@ -358,7 +384,10 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
                 }
                 // The playlist downloading in the queue: its rows show where its songs are.
                 latest?.let(::applyGroup)
-            }.onFailure { failure ->
+            } catch (cancelled: CancellationException) {
+                _state.update { it.copy(isImportingPlaylist = false) }
+                throw cancelled
+            } catch (failure: Exception) {
                 _state.update {
                     it.copy(
                         isImportingPlaylist = false,
@@ -709,7 +738,10 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
                 )
             }
             mustVerify
-        } catch (failure: Throwable) {
+        } catch (cancelled: CancellationException) {
+            _state.update { it.copy(isCheckingVerification = false) }
+            throw cancelled
+        } catch (failure: Exception) {
             _state.update {
                 it.copy(
                     isCheckingVerification = false,
@@ -759,7 +791,10 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
                         )
                     }
                 }
-            } catch (failure: Throwable) {
+            } catch (cancelled: CancellationException) {
+                _state.update { it.copy(isCheckingVerification = false) }
+                throw cancelled
+            } catch (failure: Exception) {
                 _state.update {
                     it.copy(
                         isCheckingVerification = false,

@@ -47,13 +47,22 @@ object AutoDiagnostics {
     fun log(message: String) {
         Log.i(TAG, message)
         val target = file ?: return
-        val line = "${clock.format(Date())} $message\n"
+        val timestamp = Date()
         writer.execute {
             runCatching {
+                val line = "${clock.format(timestamp)} $message\n"
                 if (target.length() > MAX_BYTES) {
-                    // Keep the newer half: the drive that just happened matters most.
-                    val kept = target.readText().takeLast((MAX_BYTES / 2).toInt())
-                    target.writeText(kept)
+                    // Keep the newer half without loading an arbitrarily large file into heap.
+                    val keepBytes = (MAX_BYTES / 2).toInt()
+                    val tail = java.io.RandomAccessFile(target, "r").use { raf ->
+                        val len = raf.length()
+                        val start = (len - keepBytes).coerceAtLeast(0L)
+                        raf.seek(start)
+                        val buf = ByteArray((len - start).toInt())
+                        raf.readFully(buf)
+                        buf
+                    }
+                    target.writeBytes(tail)
                 }
                 target.appendText(line)
             }

@@ -77,8 +77,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -119,18 +124,24 @@ fun SpotifyPlaylistTransferScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     LaunchedEffect(verificationReturnSignal) {
         if (verificationReturnSignal > 0 && state.pausedForVerification) viewModel.resumeAfterProviderVerification()
     }
     val copiedText = stringResource(R.string.sp_copied)
-    SpotifyTransferContent(
-        state = state,
-        actions = SpotifyTransferActions(
-            onBack = onBack,
+    val latestOnBack by rememberUpdatedState(onBack)
+    val latestOnOpenDownloads by rememberUpdatedState(onOpenDownloads)
+    val latestOnOpenPlaylist by rememberUpdatedState(onOpenPlaylist)
+    val latestVerificationUrl by rememberUpdatedState(state.verificationChallenge?.verificationUrl)
+    val actions = remember(viewModel, context, copiedText, scope) {
+        SpotifyTransferActions(
+            onBack = { latestOnBack() },
             onClientId = viewModel::setClientId,
             onConnect = {
-                viewModel.createSpotifyAuthorizationUri()?.let { uri ->
-                    if (!openExternalUri(context, uri.toString())) viewModel.spotifyBrowserLaunchFailed()
+                scope.launch {
+                    viewModel.prepareSpotifyAuthorizationUri()?.let { uri ->
+                        if (!openExternalUri(context, uri.toString())) viewModel.spotifyBrowserLaunchFailed()
+                    }
                 }
             },
             onOpenDashboard = { openExternalUri(context, SPOTIFY_DASHBOARD_URL) },
@@ -148,22 +159,27 @@ fun SpotifyPlaylistTransferScreen(
             onChooseAnother = viewModel::clearSelectedPlaylist,
             onSource = viewModel::selectSource,
             onFormat = viewModel::setSpotiFlacOutputFormat,
-            onOpenDownloads = onOpenDownloads,
-            onVerify = { state.verificationChallenge?.verificationUrl?.let { openExternalUri(context, it) } },
+            onOpenDownloads = { latestOnOpenDownloads() },
+            onVerify = { latestVerificationUrl?.let { openExternalUri(context, it) } },
             onCheckVerification = viewModel::resumeAfterProviderVerification,
             onCancel = viewModel::cancelTransfer,
-            onOpenPlaylist = onOpenPlaylist,
+            onOpenPlaylist = { latestOnOpenPlaylist(it) },
             onOpenBackground = viewModel::openBackgroundImport,
             onAll = { viewModel.selectAllMissing(true) },
             onNone = { viewModel.selectAllMissing(false) },
             onRetry = viewModel::retryFailedTracks,
             onTransfer = viewModel::requestTransfer,
             onToggle = viewModel::toggleTrack,
-        ),
+        )
+    }
+    SpotifyTransferContent(
+        state = state,
+        actions = actions,
     )
 }
 
-internal class SpotifyTransferActions(
+@Immutable
+internal data class SpotifyTransferActions(
     val onBack: () -> Unit = {},
     val onClientId: (String) -> Unit = {},
     val onConnect: () -> Unit = {},

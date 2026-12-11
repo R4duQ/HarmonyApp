@@ -22,13 +22,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,6 +47,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.Icon
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import com.harmony.core.datastore.SettingsRepository
 import com.harmony.core.datastore.ThemeMode
@@ -60,13 +68,16 @@ import com.harmony.core.ui.component.LocalFloatingChromeHeight
 import com.harmony.domain.library.model.ScanEvent
 import com.harmony.domain.library.usecase.ScanLibraryUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
+import kotlin.math.roundToInt
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
@@ -181,6 +192,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val palette = com.harmony.core.ui.component.catalogPalette()
 
+    var refreshKey by remember { mutableIntStateOf(0) }
     val folderPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
@@ -190,6 +202,7 @@ fun SettingsScreen(
                     uri,
                     android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
+                refreshKey++
             } catch (_: SecurityException) {
                 android.widget.Toast.makeText(context, "This folder did not grant lasting read access. Choose another folder.", android.widget.Toast.LENGTH_LONG).show()
             }
@@ -198,7 +211,6 @@ fun SettingsScreen(
 
     val rescanStatus by viewModel.rescan.collectAsStateWithLifecycle()
     var showDiagnostics by remember { mutableStateOf(false) }
-    var refreshKey by remember { mutableIntStateOf(0) }
     // Granted folders, with removal; refreshKey re-reads them after a grant or revoke.
     val grantedTrees = remember(refreshKey) {
         context.contentResolver.persistedUriPermissions.filter { it.isReadPermission }.map { it.uri }
@@ -232,10 +244,15 @@ fun SettingsScreen(
                 state.crossfadeSeconds > 0,
             ) { on -> viewModel.setCrossfade(if (on) 5 else 0) }
             if (state.crossfadeSeconds > 0) {
-                SettingSlider(
-                    stringResource(R.string.settings_crossfade_length), "1 s", "12 s",
-                    state.crossfadeSeconds.toFloat(), { viewModel.setCrossfade(it.toInt().coerceAtLeast(1)) },
-                    valueRange = 1f..12f, steps = 10, spoken = "${state.crossfadeSeconds} s",
+                DeferredSettingSlider(
+                    title = stringResource(R.string.settings_crossfade_length),
+                    low = "1 s",
+                    high = "12 s",
+                    value = state.crossfadeSeconds.toFloat(),
+                    onCommit = { viewModel.setCrossfade(it.roundToInt().coerceIn(1, 12)) },
+                    valueRange = 1f..12f,
+                    steps = 10,
+                    spoken = { "${it.roundToInt().coerceIn(1, 12)} s" },
                 )
             }
             SettingChoice(
@@ -257,11 +274,11 @@ fun SettingsScreen(
         }
 
         SettingsSection(stringResource(R.string.settings_mixes)) {
-            SettingSlider(stringResource(R.string.settings_familiar), stringResource(R.string.settings_familiar_low), stringResource(R.string.settings_familiar_high),
+            DeferredSettingSlider(stringResource(R.string.settings_familiar), stringResource(R.string.settings_familiar_low), stringResource(R.string.settings_familiar_high),
                 state.smartShuffleFamiliarity, viewModel::setSmartFamiliarity)
-            SettingSlider(stringResource(R.string.settings_discovery), stringResource(R.string.settings_discovery_low), stringResource(R.string.settings_discovery_high),
+            DeferredSettingSlider(stringResource(R.string.settings_discovery), stringResource(R.string.settings_discovery_low), stringResource(R.string.settings_discovery_high),
                 state.smartShuffleDiscovery, viewModel::setSmartDiscovery)
-            SettingSlider(stringResource(R.string.settings_variety), stringResource(R.string.settings_variety_low), stringResource(R.string.settings_variety_high),
+            DeferredSettingSlider(stringResource(R.string.settings_variety), stringResource(R.string.settings_variety_low), stringResource(R.string.settings_variety_high),
                 state.smartShuffleVariety, viewModel::setSmartVariety)
             SettingSwitch(stringResource(R.string.settings_online), stringResource(R.string.settings_online_body), state.onlineMixEnabled, viewModel::setOnlineMixEnabled)
             if (state.onlineMixEnabled) {
@@ -288,7 +305,11 @@ fun SettingsScreen(
             grantedTrees.forEach { treeUri ->
                 SettingLink(treeUri.lastPathSegment ?: treeUri.toString(), stringResource(R.string.settings_included_folder), {}) {
                     com.harmony.core.ui.room.RoomButton(stringResource(R.string.settings_remove), {
-                        context.contentResolver.releasePersistableUriPermission(treeUri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        try {
+                            context.contentResolver.releasePersistableUriPermission(treeUri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        } catch (_: SecurityException) {
+                            // Permission may already have been revoked externally.
+                        }
                         refreshKey++
                     }, kind = com.harmony.core.ui.room.RoomButtonKind.Text)
                 }
@@ -419,6 +440,53 @@ private fun ReplayGainMode.label(): String = when (this) {
 }
 
 /**
+ * Slider that keeps drag state locally and commits once when the finger lifts,
+ * avoiding a DataStore write on every drag frame.
+ */
+@Composable
+private fun DeferredSettingSlider(
+    title: String,
+    low: String,
+    high: String,
+    value: Float,
+    onCommit: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    steps: Int = 0,
+    spoken: (Float) -> String = { "${(it * 100).roundToInt()}%" },
+) {
+    val r = com.harmony.core.ui.theme.Room
+    val T = com.harmony.core.ui.theme.RoomType
+    var dragging by remember { mutableFloatStateOf(Float.NaN) }
+    val shown = if (dragging.isNaN()) value else dragging
+    val description = spoken(shown)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Text(title, style = T.title, color = r.ink)
+        Slider(
+            value = shown,
+            onValueChange = { dragging = it },
+            onValueChangeFinished = {
+                if (!dragging.isNaN()) onCommit(dragging)
+                dragging = Float.NaN
+            },
+            valueRange = valueRange,
+            steps = steps,
+            modifier = Modifier.semantics {
+                contentDescription = title
+                stateDescription = description
+            },
+            colors = SliderDefaults.colors(
+                thumbColor = r.amberText, activeTrackColor = r.amberText, inactiveTrackColor = r.raised,
+                activeTickColor = r.onAmber, inactiveTickColor = r.faint,
+            ),
+        )
+        Row {
+            Text(low, style = T.bodySmall, color = r.muted, modifier = Modifier.weight(1f))
+            Text(high, style = T.bodySmall, color = r.muted)
+        }
+    }
+}
+
+/**
  * The diagnostics log (crashes with their stack, errors the app caught and
  * went on from, the online mix's steps), newest at the bottom, to copy or
  * share as text. It names code, ids and timings, not songs.
@@ -426,9 +494,15 @@ private fun ReplayGainMode.label(): String = when (this) {
 @Composable
 private fun DiagnosticsLogDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
-    var text by remember { mutableStateOf(com.harmony.core.common.crash.DiagnosticsLog.read()) }
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf("") }
+    var loaded by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        text = withContext(Dispatchers.IO) { com.harmony.core.common.crash.DiagnosticsLog.read() }
+        loaded = true
+    }
     val scroll = rememberScrollState()
-    androidx.compose.runtime.LaunchedEffect(text) { scroll.scrollTo(scroll.maxValue) }
+    LaunchedEffect(text) { scroll.scrollTo(scroll.maxValue) }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
         title = { androidx.compose.material3.Text("Diagnostics log") },
@@ -440,7 +514,11 @@ private fun DiagnosticsLogDialog(onDismiss: () -> Unit) {
                     .verticalScroll(scroll),
             ) {
                 androidx.compose.material3.Text(
-                    text.ifBlank { "Nothing logged yet." },
+                    when {
+                        !loaded -> "Loading…"
+                        text.isBlank() -> "Nothing logged yet."
+                        else -> text
+                    },
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
@@ -466,8 +544,10 @@ private fun DiagnosticsLogDialog(onDismiss: () -> Unit) {
         dismissButton = {
             Row {
                 androidx.compose.material3.TextButton(onClick = {
-                    com.harmony.core.common.crash.DiagnosticsLog.clear()
-                    text = ""
+                    scope.launch {
+                        withContext(Dispatchers.IO) { com.harmony.core.common.crash.DiagnosticsLog.clear() }
+                        text = ""
+                    }
                 }) { androidx.compose.material3.Text("Clear") }
                 androidx.compose.material3.TextButton(onClick = onDismiss) { androidx.compose.material3.Text("Close") }
             }

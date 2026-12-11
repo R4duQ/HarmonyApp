@@ -13,9 +13,22 @@ import java.net.URLEncoder
 
 /** Fetches a provider-supplied preview only when Play is pressed. Never downloads full tracks. */
 class SongPreviewClient {
-    private val cache = linkedMapOf<String, String>()
+    private val cache = linkedMapOf<String, Pair<Long, String>>()
+
+    fun invalidate(songId: String) {
+        synchronized(cache) { cache.remove(songId) }
+    }
+
     suspend fun find(song: TasteSong): String? = withContext(Dispatchers.IO) {
-        synchronized(cache) { cache[song.id] }?.let { return@withContext it }
+        val nowMs = monotonicMs()
+        synchronized(cache) {
+            val entry = cache[song.id]
+            if (entry != null) {
+                val age = nowMs - entry.first
+                if (age in 0L until PREVIEW_TTL_MS) return@withContext entry.second
+                cache.remove(song.id)
+            }
+        }
         val query = URLEncoder.encode("${song.album.artist} ${song.title}", "UTF-8")
         val connection = URL("https://api.deezer.com/search?q=$query&limit=25").openConnection() as HttpURLConnection
         connection.connectTimeout = 12_000; connection.readTimeout = 15_000
@@ -44,9 +57,11 @@ class SongPreviewClient {
                     isPreviewUrl(track.optString("preview"))
             }?.optString("preview")
             if (found != null) {
+                val storedAt = monotonicMs()
                 synchronized(cache) {
+                    cache.remove(song.id)
                     if (cache.size >= 48) cache.remove(cache.keys.first())
-                    cache[song.id] = found
+                    cache[song.id] = storedAt to found
                 }
             }
             found
@@ -71,4 +86,9 @@ class SongPreviewClient {
         uri.scheme == "https" && uri.host?.endsWith(".dzcdn.net") == true &&
             uri.rawUserInfo == null && (uri.port == -1 || uri.port == 443)
     }.getOrDefault(false)
+
+    private companion object {
+        const val PREVIEW_TTL_MS = 5 * 60_000L
+        fun monotonicMs(): Long = System.nanoTime() / 1_000_000L
+    }
 }

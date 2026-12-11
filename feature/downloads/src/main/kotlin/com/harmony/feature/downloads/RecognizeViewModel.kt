@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -51,9 +52,15 @@ class RecognizeViewModel @Inject constructor(
         phase.value = ListenPhase.Listening()
         listening = viewModelScope.launch {
             val outcome = recognizer.recognize(
-                onLevel = { level -> (phase.value as? ListenPhase.Listening)?.let { phase.value = it.copy(level = level) } },
-                onProgress = { p -> (phase.value as? ListenPhase.Listening)?.let { phase.value = it.copy(progress = p) } },
-                onUploading = { phase.value = ListenPhase.Identifying },
+                onLevel = { level ->
+                    phase.update { current -> if (current is ListenPhase.Listening) current.copy(level = level) else current }
+                },
+                onProgress = { p ->
+                    phase.update { current -> if (current is ListenPhase.Listening) current.copy(progress = p) else current }
+                },
+                onUploading = {
+                    phase.update { current -> if (current is ListenPhase.Listening) ListenPhase.Identifying else current }
+                },
             )
             phase.value = when (outcome) {
                 is RecognitionOutcome.Match -> ListenPhase.Found(outcome.song)
@@ -77,7 +84,7 @@ class RecognizeViewModel @Inject constructor(
 
     fun forget(song: RecognizedSong) {
         recognizer.forget(song)
-        if ((phase.value as? ListenPhase.Found)?.song == song) phase.value = ListenPhase.Idle
+        phase.update { current -> if ((current as? ListenPhase.Found)?.song == song) ListenPhase.Idle else current }
     }
 
     /** Queues a SpotiFLAC search for [song]; the caller then opens Downloads. */

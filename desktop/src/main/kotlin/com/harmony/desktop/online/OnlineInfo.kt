@@ -1,5 +1,6 @@
 package com.harmony.desktop.online
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -12,8 +13,12 @@ import java.net.URLEncoder
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.time.Duration
+import java.util.Locale
+import java.util.UUID
 
 /** An artist as Wikipedia and MusicBrainz tell it. */
 data class ArtistInfo(
@@ -59,17 +64,39 @@ class OnlineInfo(private val dir: File, private val enabled: () -> Boolean = { t
     private val mbLock = Mutex()
     private var lastMb = 0L
 
-    private fun key(s: String) = MessageDigest.getInstance("SHA-1").digest(s.lowercase().toByteArray()).joinToString("") { "%02x".format(it) }
+    private fun key(s: String) = MessageDigest.getInstance("SHA-1")
+        .digest(s.lowercase(Locale.ROOT).toByteArray())
+        .joinToString("") { "%02x".format(Locale.ROOT, it) }
 
     private suspend fun cached(kind: String, id: String, fetch: suspend () -> JSONObject?): JSONObject? = withContext(Dispatchers.IO) {
         val f = File(dir, "$kind-${key(id)}.json")
         if (f.exists() && System.currentTimeMillis() - f.lastModified() < 30L * 24 * 3600 * 1000) {
-            return@withContext runCatching { JSONObject(f.readText()) }.getOrNull()
+            val cached = runCatching { JSONObject(f.readText()) }.getOrNull()
+            if (cached != null && cached.length() > 0) return@withContext cached
         }
         // Lookups off: only what was saved before.
-        if (!enabled()) return@withContext if (f.exists()) runCatching { JSONObject(f.readText()) }.getOrNull() else null
-        val got = runCatching { fetch() }.getOrNull()
-        if (got != null) runCatching { dir.mkdirs(); f.writeText(got.toString()) }
+        if (!enabled()) return@withContext if (f.exists()) runCatching { JSONObject(f.readText()) }.getOrNull()?.takeIf { it.length() > 0 } else null
+        val got = try {
+            fetch()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (got != null && got.length() > 0) runCatching {
+            dir.mkdirs()
+            val tmp = File(dir, "${f.name}.${UUID.randomUUID()}.tmp")
+            try {
+                tmp.writeText(got.toString())
+                try {
+                    Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                } catch (_: Exception) {
+                    Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+            } finally {
+                if (tmp.exists()) tmp.delete()
+            }
+        }
         got
     }
 
@@ -82,11 +109,16 @@ class OnlineInfo(private val dir: File, private val enabled: () -> Boolean = { t
     }
 
     /** MusicBrainz asks for one request a second. */
-    private suspend fun mb(path: String): JSONObject? = mbLock.withLock {
-        val wait = 1100 - (System.currentTimeMillis() - lastMb)
-        if (wait > 0) kotlinx.coroutines.delay(wait)
-        lastMb = System.currentTimeMillis()
-        get("https://musicbrainz.org/ws/2/$path")?.let { JSONObject(it) }
+    private suspend fun mb(path: String): JSONObject? {
+        mbLock.withLock {
+            val now = System.nanoTime()
+            if (lastMb != 0L) {
+                val wait = 1100L - (now - lastMb) / 1_000_000L
+                if (wait > 0) kotlinx.coroutines.delay(wait)
+            }
+            lastMb = System.nanoTime()
+        }
+        return get("https://musicbrainz.org/ws/2/$path")?.let { JSONObject(it) }
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, Charsets.UTF_8)
@@ -98,13 +130,13 @@ class OnlineInfo(private val dir: File, private val enabled: () -> Boolean = { t
     suspend fun artist(name: String): ArtistInfo? = cached("artist", name) {
         val o = JSONObject()
         val w = wiki("$name (musician)") ?: wiki("$name (rapper)") ?: wiki("$name (band)") ?: wiki(name)?.takeIf {
-            val d = it.optString("description").lowercase()
+            val d = it.optString("description").lowercase(Locale.ROOT)
             listOf("singer", "rapper", "band", "musician", "producer", "duo", "group", "dj", "composer", "songwriter").any { k -> k in d }
         }
         if (w != null) {
-            o.put("extract", w.optString("extract"))
-            w.optJSONObject("originalimage")?.optString("source")?.let { o.put("image", it) }
-            w.optJSONObject("content_urls")?.optJSONObject("desktop")?.optString("page")?.let { o.put("url", it) }
+            w.optString("extract").takeIf { it.isNotBlank() }?.let { o.put("extract", it) }
+            w.optJSONObject("originalimage")?.optString("source")?.takeIf { it.isNotBlank() }?.let { o.put("image", it) }
+            w.optJSONObject("content_urls")?.optJSONObject("desktop")?.optString("page")?.takeIf { it.isNotBlank() }?.let { o.put("url", it) }
         }
         val search = mb("artist?query=" + enc("artist:\"$name\"") + "&limit=1&fmt=json")
         val hit = search?.optJSONArray("artists")?.optJSONObject(0)?.takeIf { it.optInt("score") >= 90 }
@@ -112,7 +144,7 @@ class OnlineInfo(private val dir: File, private val enabled: () -> Boolean = { t
             val full = mb("artist/${hit.getString("id")}?inc=aliases+artist-rels+label-rels+genres&fmt=json")
             if (full != null) o.put("mb", full)
         }
-        o
+        o.takeIf { it.length() > 0 }
     }?.let { o ->
         val mb = o.optJSONObject("mb")
         val extract = o.optString("extract").takeIf { it.isNotBlank() }
@@ -143,10 +175,13 @@ class OnlineInfo(private val dir: File, private val enabled: () -> Boolean = { t
 
     suspend fun release(artist: String, album: String): ReleaseInfo? = cached("release", "$artist\u0000$album") {
         val o = JSONObject()
-        val w = wiki("$album ($artist album)") ?: wiki("$album (album)") ?: wiki(album)?.takeIf { "album" in it.optString("description").lowercase() || "mixtape" in it.optString("description").lowercase() }
+        val w = wiki("$album ($artist album)") ?: wiki("$album (album)") ?: wiki(album)?.takeIf {
+            val d = it.optString("description").lowercase(Locale.ROOT)
+            "album" in d || "mixtape" in d
+        }
         if (w != null) {
-            o.put("extract", w.optString("extract"))
-            w.optJSONObject("content_urls")?.optJSONObject("desktop")?.optString("page")?.let { o.put("url", it) }
+            w.optString("extract").takeIf { it.isNotBlank() }?.let { o.put("extract", it) }
+            w.optJSONObject("content_urls")?.optJSONObject("desktop")?.optString("page")?.takeIf { it.isNotBlank() }?.let { o.put("url", it) }
         }
         val search = mb("release?query=" + enc("release:\"$album\" AND artist:\"$artist\"") + "&limit=8&fmt=json")
         val releases = search?.optJSONArray("releases")
@@ -160,9 +195,9 @@ class OnlineInfo(private val dir: File, private val enabled: () -> Boolean = { t
                 val fmt = r.optJSONArray("media")?.optJSONObject(0)?.optString("format") ?: "Release"
                 others.put(JSONObject().put("format", fmt).put("detail", listOfNotNull(r.optString("date").take(4).ifBlank { null }, r.optString("country").ifBlank { null }).joinToString(" · ")))
             }
-            o.put("others", others)
+            if (others.length() > 0) o.put("others", others)
         }
-        o
+        o.takeIf { it.length() > 0 }
     }?.let { o ->
         val mb = o.optJSONObject("mb")
         val performers = LinkedHashMap<String, Pair<MutableSet<String>, MutableSet<Int>>>()
@@ -191,8 +226,8 @@ class OnlineInfo(private val dir: File, private val enabled: () -> Boolean = { t
                     val type = rel.optString("type")
                     if (name != null) {
                         when (type) {
-                            "producer", "co-producer", "mix", "engineer", "programming", "recording", "mastering" -> add(production, name, type.replaceFirstChar { it.uppercase() }, n)
-                            "vocal", "instrument", "performer" -> add(performers, name, type.replaceFirstChar { it.uppercase() }, n)
+                            "producer", "co-producer", "mix", "engineer", "programming", "recording", "mastering" -> add(production, name, type.replaceFirstChar { it.uppercase(Locale.ROOT) }, n)
+                            "vocal", "instrument", "performer" -> add(performers, name, type.replaceFirstChar { it.uppercase(Locale.ROOT) }, n)
                         }
                     }
                     val work = rel.optJSONObject("work")
@@ -200,7 +235,7 @@ class OnlineInfo(private val dir: File, private val enabled: () -> Boolean = { t
                     for (k in 0 until wr.length()) {
                         val x = wr.getJSONObject(k)
                         val who = x.optJSONObject("artist")?.optString("name") ?: continue
-                        if (x.optString("type") in setOf("writer", "composer", "lyricist")) add(writers, who, x.optString("type").replaceFirstChar { it.uppercase() }, n)
+                        if (x.optString("type") in setOf("writer", "composer", "lyricist")) add(writers, who, x.optString("type").replaceFirstChar { it.uppercase(Locale.ROOT) }, n)
                     }
                 }
             }

@@ -39,31 +39,32 @@ object EmbeddingBuilder {
         var i = 0
 
         // Chroma is already L1-normalized by the native side.
-        raw.chroma.forEach { v[i++] = it * 3f * W_CHROMA } // x3: bring 1/12-ish values to ~0..1
+        raw.chroma.forEach { v[i++] = finite(it) * 3f * W_CHROMA } // x3: bring 1/12-ish values to ~0..1
 
         // MFCCs: fixed z-anchors (means/stds observed on broad music corpora);
         // fixed rather than per-library so embeddings stay comparable when
         // the library grows.
         val mfccScale = floatArrayOf(40f, 20f, 15f, 12f, 10f, 10f, 8f, 8f, 7f, 7f, 6f, 6f, 6f)
         raw.mfccMean.forEachIndexed { idx, m ->
-            v[i++] = (m / mfccScale[idx]).coerceIn(-1.5f, 1.5f) * W_MFCC
+            v[i++] = (finite(m) / mfccScale[idx]).coerceIn(-1.5f, 1.5f) * W_MFCC
         }
-        raw.mfccStd.take(6).forEachIndexed { idx, s ->
-            v[i++] = (s / mfccScale[idx]).coerceIn(0f, 1.5f) * W_MFCC_STD
+        val mfccStd = raw.mfccStd
+        for (idx in 1..6) {
+            v[i++] = (finite(mfccStd[idx]) / mfccScale[idx]).coerceIn(0f, 1.5f) * W_MFCC_STD
         }
 
-        v[i++] = (raw.bpm / 200f).coerceIn(0f, 1f) * W_RHYTHM
-        v[i++] = raw.beatConfidence.coerceIn(0f, 1f) * W_RHYTHM
-        v[i++] = (raw.dynamicRange / 20f).coerceIn(0f, 1f) * W_RHYTHM
-        v[i++] = ((raw.lufs + 35f) / 30f).coerceIn(0f, 1f) * W_RHYTHM
-        v[i++] = (raw.flatness * 4f).coerceIn(0f, 1f) * W_RHYTHM
-        v[i++] = raw.zcr.coerceIn(0f, 1f) * W_RHYTHM
+        v[i++] = (finite(raw.bpm) / 200f).coerceIn(0f, 1f) * W_RHYTHM
+        v[i++] = finite(raw.beatConfidence).coerceIn(0f, 1f) * W_RHYTHM
+        v[i++] = (finite(raw.dynamicRange) / 20f).coerceIn(0f, 1f) * W_RHYTHM
+        v[i++] = ((finite(raw.lufs) + 35f) / 30f).coerceIn(0f, 1f) * W_RHYTHM
+        v[i++] = (finite(raw.flatness) * 4f).coerceIn(0f, 1f) * W_RHYTHM
+        v[i++] = finite(raw.zcr).coerceIn(0f, 1f) * W_RHYTHM
 
         floatArrayOf(
             p.energy, p.danceability, p.acousticness, p.instrumentalness,
             p.brightness, p.warmth, p.aggressiveness, p.calmness,
             p.happiness, p.sadness, p.tension,
-        ).forEach { v[i++] = it * W_PERCEPTUAL }
+        ).forEach { v[i++] = finite(it).coerceIn(0f, 1f) * W_PERCEPTUAL }
 
         check(i == EMBEDDING_DIM) { "Embedding dim mismatch: $i" }
         return l2Normalize(v)
@@ -71,10 +72,19 @@ object EmbeddingBuilder {
 
     fun l2Normalize(v: FloatArray): FloatArray {
         var sum = 0.0
-        for (x in v) sum += (x * x).toDouble()
+        for (idx in v.indices) {
+            val x = v[idx]
+            if (!x.isFinite()) {
+                v[idx] = 0f
+            } else {
+                sum += (x * x).toDouble()
+            }
+        }
         val norm = sqrt(sum).toFloat()
-        if (norm < 1e-9f) return v
+        if (!norm.isFinite() || norm < 1e-9f) return v
         for (idx in v.indices) v[idx] /= norm
         return v
     }
+
+    private fun finite(x: Float): Float = if (x.isFinite()) x else 0f
 }

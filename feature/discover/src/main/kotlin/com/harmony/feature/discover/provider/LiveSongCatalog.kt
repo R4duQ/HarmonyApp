@@ -18,6 +18,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -78,25 +79,31 @@ class LiveSongCatalog internal constructor(
     private val retry: RetryPolicy,
     private val wait: suspend (Long) -> Unit,
 ) : DiscoveryCatalog {
-    @Inject constructor() : this(HttpCatalogTransport(), System::currentTimeMillis, RetryPolicy(), { delay(it) })
+    @Inject constructor() : this(HttpCatalogTransport(), { System.nanoTime() / 1_000_000L }, RetryPolicy(), { delay(it) })
 
-    private val mutex = Mutex()
+    private val brainzPaceLock = Mutex()
+    private val applePaceLock = Mutex()
+    private val genresLock = Mutex()
     private val cache = linkedMapOf<String, Pair<Long, JSONObject>>()
     private val artists = object : LinkedHashMap<String, CatalogArtist?>(64, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CatalogArtist?>) = size > 400
     }
-    private var lastBrainz = 0L
-    private var lastApple = 0L
+    private var lastBrainz: Long? = null
+    private var lastApple: Long? = null
+    @Volatile
     private var availableGenres = emptyList<DiscoveryGenre>()
     private val downUntil = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, SourceProblem>>()
     private val mutableStatus = MutableStateFlow<Map<String, SourceStatus>>(initialStatus)
     override val status: StateFlow<Map<String, SourceStatus>> = mutableStatus.asStateFlow()
 
     override suspend fun genres(): List<DiscoveryGenre> = withContext(Dispatchers.IO) {
-        if (availableGenres.isNotEmpty()) return@withContext availableGenres
-        rows(get("https://api.deezer.com/genre?lang=en")).map {
-            DiscoveryGenre(it.optInt("id"), genreNames[it.optInt("id")] ?: it.optString("name"))
-        }.filter { it.id > 0 && it.name.isNotBlank() }.also { availableGenres = it }
+        availableGenres.takeIf { it.isNotEmpty() }?.let { return@withContext it }
+        genresLock.withLock {
+            availableGenres.takeIf { it.isNotEmpty() }?.let { return@withLock it }
+            rows(get("https://api.deezer.com/genre?lang=en")).map {
+                DiscoveryGenre(it.optInt("id"), genreNames[it.optInt("id")] ?: it.optString("name"))
+            }.filter { it.id > 0 && it.name.isNotBlank() }.also { availableGenres = it }
+        }
     }
 
     override suspend fun genreFor(name: String): DiscoveryGenre? {
@@ -151,7 +158,7 @@ class LiveSongCatalog internal constructor(
             DiscoverySong("apple:$id", t.optString("trackName"), name, t.optString("collectionName"), t.optLong("trackTimeMillis"),
                 https(t.optString("artworkUrl100")).replace("100x100", "600x600"), link = https(t.optString("trackViewUrl")),
                 provider = "Apple Music", genres = setOf(t.optString("primaryGenreName")).filter { it.isNotBlank() && it != "Music" }.toSet(),
-                market = t.optString("country").takeIf { it.length == 2 }?.uppercase().orEmpty())
+                market = t.optString("country").takeIf { it.length == 2 }?.uppercase(Locale.ROOT).orEmpty())
         }
     }
 
@@ -197,7 +204,7 @@ class LiveSongCatalog internal constructor(
 
     private suspend fun regional(country: String): List<DiscoverySong> {
         require(country.matches(Regex("[A-Z]{2}")))
-        val root = get("https://rss.marketingtools.apple.com/api/v2/${country.lowercase()}/music/most-played/100/songs.json")
+        val root = get("https://rss.marketingtools.apple.com/api/v2/${country.lowercase(Locale.ROOT)}/music/most-played/100/songs.json")
             .getJSONObject("feed")
         check(root.optString("country").equals(country, true)) { "Regional chart is unavailable for $country." }
         return objects(root.optJSONArray("results")).mapNotNull { t ->
@@ -287,18 +294,49 @@ class LiveSongCatalog internal constructor(
         }
     }
 
-    private suspend fun fetchOnce(url: String, host: String, source: String, fresh: Boolean): JSONObject = mutex.withLock {
-        val start = now()
-        if (!fresh) cache[url]?.takeIf { start - it.first < 15 * 60_000 }?.let { return@withLock it.second }
-        if (host == "musicbrainz.org") { wait((1_100 - (start - lastBrainz)).coerceAtLeast(0)); lastBrainz = now() }
-        if (host == "itunes.apple.com") { wait((3_100 - (start - lastApple)).coerceAtLeast(0)); lastApple = now() }
+    private suspend fun pace(host: String) {
+        when (host) {
+            "musicbrainz.org" -> brainzPaceLock.withLock {
+                val prev = lastBrainz
+                if (prev != null) {
+                    val delayMs = (BRAINZ_PACE_MS - (now() - prev)).coerceIn(0L, BRAINZ_PACE_MS)
+                    if (delayMs > 0L) wait(delayMs)
+                }
+                lastBrainz = now()
+            }
+            "itunes.apple.com" -> applePaceLock.withLock {
+                val prev = lastApple
+                if (prev != null) {
+                    val delayMs = (APPLE_PACE_MS - (now() - prev)).coerceIn(0L, APPLE_PACE_MS)
+                    if (delayMs > 0L) wait(delayMs)
+                }
+                lastApple = now()
+            }
+        }
+    }
+
+    private suspend fun fetchOnce(url: String, host: String, source: String, fresh: Boolean): JSONObject {
+        if (!fresh) {
+            val start = now()
+            synchronized(cache) {
+                cache[url]?.takeIf { val age = start - it.first; age in 0L until CACHE_TTL_MS }?.second
+            }?.let { return it }
+        }
+        pace(host)
         val response = transport.fetch(url)
         if (response.code != 200) throw SourceErrors.fromHttp(source, host, response.code, response.retryAfter)
         val json = try { JSONObject(response.body) } catch (e: org.json.JSONException) { throw SourceException(source, SourceProblem.BAD_RESPONSE, cause = e) }
         if (host == "api.deezer.com") SourceErrors.fromDeezerBody(json)?.let { throw it }
         else if (json.has("error")) throw SourceException(source, SourceProblem.BAD_RESPONSE)
-        if (!fresh) { if (cache.size >= 64) cache.remove(cache.keys.first()); cache[url] = now() to json }
-        json
+        if (!fresh) {
+            val storedAt = now()
+            synchronized(cache) {
+                cache.remove(url)
+                if (cache.size >= 64) cache.remove(cache.keys.first())
+                cache[url] = storedAt to json
+            }
+        }
+        return json
     }
 
     private fun markReady(source: String) {
@@ -318,6 +356,9 @@ class LiveSongCatalog internal constructor(
     }
 
     companion object {
+        private const val CACHE_TTL_MS = 15 * 60_000L
+        private const val BRAINZ_PACE_MS = 1_100L
+        private const val APPLE_PACE_MS = 3_100L
         private val allowedHosts = setOf("api.deezer.com", "rss.marketingtools.apple.com", "itunes.apple.com", "musicbrainz.org")
         fun sourceOf(host: String) = when (host) {
             "api.deezer.com" -> "Deezer"

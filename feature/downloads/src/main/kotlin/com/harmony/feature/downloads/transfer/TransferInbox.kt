@@ -15,6 +15,7 @@ import com.harmony.domain.playback.PairedComputer
 import com.harmony.domain.playback.PairedComputers
 import com.harmony.feature.downloads.MusicDownloadRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -59,20 +60,51 @@ class TransferInbox @Inject constructor(
     private val _prompt = MutableStateFlow<Prompt?>(null)
     val prompt: StateFlow<Prompt?> = _prompt.asStateFlow()
 
-    /** Offers already asked about (or handed on) while this process lives. */
+    /** Offers accepted or declined while this process lives. */
     private val handled: MutableSet<String> = Collections.synchronizedSet(HashSet())
+    /** Offers currently prompted or deferred ("later") until Harmony opens again. */
+    private val deferred: MutableSet<String> = Collections.synchronizedSet(HashSet())
+    private val loopLock = Any()
     @Volatile private var visible = false
     private var loop: Job? = null
 
     /** Harmony's screen came up or went away (MainActivity onStart/onStop). */
     fun setVisible(now: Boolean) {
+        val wasVisible = visible
         visible = now
-        if (now && loop?.isActive != true) {
-            loop = scope.launch {
-                while (isActive) {
-                    if (visible || computers.playingOnComputer) runCatching { look() }.onFailure { Log.w(TAG, "offers: ${it.message}") }
-                    delay(if (visible) POLL_MS else IDLE_POLL_MS)
+        if (now) {
+            if (!wasVisible) {
+                deferred.clear()
+                _prompt.value?.let { deferred += it.offer.id }
+            }
+            synchronized(loopLock) {
+                if (!wasVisible) {
+                    loop?.cancel()
+                    loop = null
                 }
+                if (loop?.isActive != true) {
+                    loop = scope.launch {
+                        try {
+                            while (isActive && (visible || computers.playingOnComputer)) {
+                                runCatching { look() }.onFailure { failure ->
+                                    if (failure is CancellationException) throw failure
+                                    Log.w(TAG, "offers: ${failure.message}")
+                                }
+                                if (!visible && !computers.playingOnComputer) break
+                                delay(if (visible) POLL_MS else IDLE_POLL_MS)
+                            }
+                        } finally {
+                            synchronized(loopLock) {
+                                if (loop === coroutineContext[Job]) loop = null
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (!computers.playingOnComputer) {
+            synchronized(loopLock) {
+                loop?.cancel()
+                loop = null
             }
         }
     }
@@ -85,7 +117,7 @@ class TransferInbox @Inject constructor(
     }
 
     private fun consider(pc: PairedComputer, offer: TransferOffer) {
-        if (offer.id in handled || isRunning(offer.id)) return
+        if (offer.id in handled || offer.id in deferred || isRunning(offer.id)) return
         if (alwaysFrom(pc.id)) {
             handled += offer.id
             TransferWorker.note(context, "offer ${offer.id.take(8)}: ${offer.items.size} file(s) from computer ${pc.id.take(8)}, accepted without asking")
@@ -93,7 +125,7 @@ class TransferInbox @Inject constructor(
             return
         }
         if (_prompt.value != null) return
-        handled += offer.id
+        deferred += offer.id
         TransferWorker.note(context, "offer ${offer.id.take(8)}: ${offer.items.size} file(s) from computer ${pc.id.take(8)}, asking")
         _prompt.value = Prompt(pc, offer, downloads.transferFolderLabel(), firstTime = !prefs.getBoolean(KEY_EXPLAINED, false))
     }
@@ -107,6 +139,8 @@ class TransferInbox @Inject constructor(
     fun accept(always: Boolean) {
         val p = _prompt.value ?: return
         _prompt.value = null
+        handled += p.offer.id
+        deferred.remove(p.offer.id)
         val edit = prefs.edit().putBoolean(KEY_EXPLAINED, true)
         if (always) edit.putBoolean(KEY_ALWAYS + p.computer.id, true)
         edit.apply()
@@ -118,6 +152,8 @@ class TransferInbox @Inject constructor(
     fun decline() {
         val p = _prompt.value ?: return
         _prompt.value = null
+        handled += p.offer.id
+        deferred.remove(p.offer.id)
         prefs.edit().putBoolean(KEY_EXPLAINED, true).apply()
         TransferWorker.note(context, "offer ${p.offer.id.take(8)}: declined")
         scope.launch {
@@ -130,7 +166,9 @@ class TransferInbox @Inject constructor(
 
     /** Not now: asked again the next time Harmony opens. */
     fun later() {
+        val p = _prompt.value ?: return
         _prompt.value = null
+        deferred += p.offer.id
     }
 
     fun alwaysFrom(pcId: String): Boolean = prefs.getBoolean(KEY_ALWAYS + pcId, false)

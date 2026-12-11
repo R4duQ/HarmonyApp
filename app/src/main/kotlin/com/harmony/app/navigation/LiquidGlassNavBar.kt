@@ -5,7 +5,6 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -27,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -62,9 +63,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.harmony.core.ui.theme.Room
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
@@ -133,7 +136,6 @@ private object Glass {
     const val LIFT = 7f // the selected one rises this far, its name under it
     const val LABEL_TOP = 28f
     const val CORNER = 27f
-    val Page = Color(0xFF111411)
     val Rest = Color(0xFFA4AFA3)
     val Mint = Color(0xFF99E1BC)
     val Backdrop = arrayOf(0f to Color(0xFF253028), 0.34f to Color(0xFF181D19), 0.68f to Color(0xFF202922), 1f to Color(0xFF2A382F))
@@ -216,7 +218,7 @@ private class Settle(
 private fun keys(times: FloatArray, vararg values: Float, rest: Float = 0f) = Keys(times, values, rest)
 
 /** The 8:4 timeline's landings (Library at 22.037 %, Add at 48.148 %, Listen at 81.667 % of 5.4 s), per stroke. */
-private fun settleOf(glyph: GlassGlyph): List<Settle> = when (glyph) {
+private fun buildSettle(glyph: GlassGlyph): List<Settle> = when (glyph) {
     // The cards knock against each other and settle.
     GlassGlyph.Library -> {
         val rear = floatArrayOf(160f, 300f, 440f)
@@ -238,32 +240,56 @@ private fun settleOf(glyph: GlassGlyph): List<Settle> = when (glyph) {
     }
 }
 
+private val Settles: Map<GlassGlyph, List<Settle>> = GlassGlyph.entries.associateWith(::buildSettle)
+
 /** The longest landing, after which the bar is still. */
 private const val SETTLE_MS = 540f
 
 /** Where everything is at one instant: the carrier's slot, the pill's stretch, and how selected each tab looks. */
 private class GlassPose(val carrier: Float, val stretch: Float, val lift: FloatArray)
 
+private class MutableGlassPose(var carrier: Float, var stretch: Float, val lift: FloatArray)
+
 @Stable
-private class GlassLayout(val width: Float, val count: Int) {
+private class GlassLayout(val width: Float, val count: Int, val isRtl: Boolean) {
     private val step = if (count > 1) (width - Glass.FIRST_CENTRE - Glass.LAST_FROM_RIGHT) / (count - 1) else 0f
-    fun centre(slot: Float) = Glass.FIRST_CENTRE + step * slot
+    fun centre(slot: Float): Float {
+        val ltr = Glass.FIRST_CENTRE + step * slot
+        return if (isRtl) width - ltr else ltr
+    }
     fun rest(selected: Int) = GlassPose(selected.toFloat(), 1f, FloatArray(count) { if (it == selected) 1f else 0f })
 }
 
+private fun seg(t: Float, start: Float, end: Float, e: Easing): Float =
+    e.transform(((t - start) / (end - start)).coerceIn(0f, 1f))
+
+private fun mix(a: Float, b: Float, f: Float): Float = a + (b - a) * f
+
 private fun pose(from: GlassPose, to: Int, t: Float, hop: Hop, layout: GlassLayout): GlassPose {
-    fun seg(start: Float, end: Float, e: Easing) = e.transform(((t - start) / (end - start)).coerceIn(0f, 1f))
-    fun mix(a: Float, b: Float, f: Float) = a + (b - a) * f
-    val stretch = if (t < hop.peak) mix(from.stretch, 1.03f, seg(0f, hop.peak, EaseOut))
-    else mix(1.03f, 1f, seg(hop.peak, hop.duration, EaseInOut))
+    val stretch = if (t < hop.peak) mix(from.stretch, 1.03f, seg(t, 0f, hop.peak, EaseOut))
+    else mix(1.03f, 1f, seg(t, hop.peak, hop.duration, EaseInOut))
     return GlassPose(
-        carrier = mix(from.carrier, to.toFloat(), seg(0f, hop.duration, EaseInOut)),
+        carrier = mix(from.carrier, to.toFloat(), seg(t, 0f, hop.duration, EaseInOut)),
         stretch = stretch,
         lift = FloatArray(layout.count) { i ->
-            if (i == to) mix(from.lift[i], 1f, seg(hop.arrive, hop.duration, EaseInOut))
-            else mix(from.lift[i], 0f, seg(0f, hop.leave, EaseInOut))
+            val startLift = from.lift.getOrElse(i) { 0f }
+            if (i == to) mix(startLift, 1f, seg(t, hop.arrive, hop.duration, EaseInOut))
+            else mix(startLift, 0f, seg(t, 0f, hop.leave, EaseInOut))
         },
     )
+}
+
+private fun poseInto(from: GlassPose, to: Int, t: Float, hop: Hop, out: MutableGlassPose) {
+    out.stretch = if (t < hop.peak) mix(from.stretch, 1.03f, seg(t, 0f, hop.peak, EaseOut))
+    else mix(1.03f, 1f, seg(t, hop.peak, hop.duration, EaseInOut))
+    out.carrier = mix(from.carrier, to.toFloat(), seg(t, 0f, hop.duration, EaseInOut))
+    val lift = out.lift
+    val arriveF = seg(t, hop.arrive, hop.duration, EaseInOut)
+    val leaveF = seg(t, 0f, hop.leave, EaseInOut)
+    for (i in lift.indices) {
+        val startLift = from.lift.getOrElse(i) { 0f }
+        lift[i] = if (i == to) mix(startLift, 1f, arriveF) else mix(startLift, 0f, leaveF)
+    }
 }
 
 private val InterMedium = FontFamily(Font(com.harmony.feature.player.R.font.inter_medium, FontWeight.Medium))
@@ -282,19 +308,28 @@ fun LiquidGlassNavBar(
     modifier: Modifier = Modifier,
     /** The gesture area the bar covers; the system's navigation inset unless given (the frame's is 24 dp). */
     gestureInset: Dp? = null,
+    /** The page ground colour shown inside the bar's top notch. */
+    notchColor: Color = Room.ground,
 ) {
+    if (tabs.isEmpty()) return
     val selected = selectedIndex.coerceIn(0, tabs.lastIndex)
     val measurer = rememberTextMeasurer()
-    val labelStyle = TextStyle(fontFamily = InterMedium, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 1.3.em, color = Glass.Mint)
+    val labelStyle = remember {
+        TextStyle(fontFamily = InterMedium, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 1.3.em, color = Glass.Mint)
+    }
     val density = LocalDensity.current
     val labels = remember(tabs, density) { tabs.map { measurer.measure(it.label, labelStyle) } }
     val glyphs = remember(tabs) {
         tabs.map { tab -> tab.glyph.strokes.map { PathParser().parsePathString(it.path).toPath() } }
     }
+    val strokeStyles = remember(tabs) {
+        tabs.map { tab -> tab.glyph.strokes.map { Stroke(it.width, cap = it.cap, join = it.join) } }
+    }
     val still = com.harmony.core.ui.theme.reducedMotion
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val layout = remember(maxWidth, tabs.size) { GlassLayout(maxWidth.value, tabs.size) }
+        val layout = remember(maxWidth, tabs.size, isRtl) { GlassLayout(maxWidth.value, tabs.size, isRtl) }
         val clock = remember { Animatable(0f) }
         var from by remember(layout) { mutableStateOf(layout.rest(selected)) }
         var target by remember(layout) { mutableStateOf(selected) }
@@ -316,9 +351,40 @@ fun LiquidGlassNavBar(
             if (still) clock.snapTo(end)
             else clock.animateTo(end, tween((end - clock.value).toInt().coerceAtLeast(0), easing = LinearEasing))
         }
-        val now = pose(from, target, clock.value, hop, layout)
-        val settling = clock.value - hop.duration
-        Canvas(Modifier.matchParentSize()) { drawGlass(layout, now, tabs, glyphs, labels, target, if (still) 0f else settling) }
+        Spacer(
+            Modifier
+                .matchParentSize()
+                .drawWithCache {
+                    if (size.width <= 0f || size.height <= 0f || layout.width <= 0f) {
+                        return@drawWithCache onDrawBehind {}
+                    }
+                    val cache = GlassDrawCache(
+                        w = layout.width,
+                        h = size.height / this.density,
+                        u = this.density,
+                        isRtl = layout.isRtl,
+                        tabCount = layout.count,
+                    )
+                    onDrawBehind {
+                        val t = clock.value
+                        val currentHop = hop
+                        val currentTarget = target
+                        poseInto(from, currentTarget, t, currentHop, cache.pose)
+                        val settling = if (still) 0f else t - currentHop.duration
+                        drawGlass(
+                            cache = cache,
+                            layout = layout,
+                            tabs = tabs,
+                            glyphs = glyphs,
+                            strokeStyles = strokeStyles,
+                            labels = labels,
+                            landed = currentTarget,
+                            settling = settling,
+                            notchColor = notchColor,
+                        )
+                    }
+                },
+        )
         Column(Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth().height(Glass.BAR_H.dp).selectableGroup()) {
                 tabs.forEachIndexed { i, tab ->
@@ -374,107 +440,196 @@ private fun blurPaint(color: Color, cssBlur: Float, u: Float) = android.graphics
     maskFilter = android.graphics.BlurMaskFilter(((cssBlur / 2f * u - 0.5f) / 0.57735f).coerceAtLeast(0.1f) / u, android.graphics.BlurMaskFilter.Blur.NORMAL)
 }
 
-/** Inner shadows of [shape]: [dy] offset, CSS [blur], [color], drawn inside it. */
-private fun DrawScope.innerShadow(shape: Path, bounds: Rect, dy: Float, blur: Float, color: Color) {
+private fun buildInnerShadowRing(shape: android.graphics.Path, bounds: Rect): android.graphics.Path =
+    android.graphics.Path().apply {
+        fillType = android.graphics.Path.FillType.EVEN_ODD
+        addRect(
+            bounds.left - 40f,
+            bounds.top - 40f,
+            bounds.right + 40f,
+            bounds.bottom + 40f,
+            android.graphics.Path.Direction.CW,
+        )
+        addPath(shape)
+    }
+
+/** Inner shadows of [shape]: [dy] offset, using pre-built [ring] and blurred [paint]. */
+private fun DrawScope.drawCachedInnerShadow(
+    shape: android.graphics.Path,
+    ring: android.graphics.Path,
+    dy: Float,
+    paint: android.graphics.Paint,
+) {
     drawIntoCanvas { canvas ->
         val nc = canvas.nativeCanvas
-        val ring = android.graphics.Path().apply {
-            fillType = android.graphics.Path.FillType.EVEN_ODD
-            addRect(bounds.left - 40f, bounds.top - 40f, bounds.right + 40f, bounds.bottom + 40f, android.graphics.Path.Direction.CW)
-            addPath(shape.asAndroidPath())
-        }
         nc.save()
-        nc.clipPath(shape.asAndroidPath())
+        nc.clipPath(shape)
         nc.translate(0f, dy)
-        nc.drawPath(ring, blurPaint(color, blur, density))
+        nc.drawPath(ring, paint)
         nc.restore()
     }
 }
 
+/**
+ * Size- and density-dependent geometry, paints, and brushes cached across
+ * animation frames so tab transitions allocate nothing per frame.
+ */
+private class GlassDrawCache(
+    val w: Float,
+    val h: Float,
+    val u: Float,
+    isRtl: Boolean,
+    tabCount: Int,
+) {
+    val pose = MutableGlassPose(0f, 1f, FloatArray(tabCount))
+
+    val barSize = Size(w, h)
+    val backdropBrush = Brush.horizontalGradient(*Glass.Backdrop, startX = if (isRtl) w else 0f, endX = if (isRtl) 0f else w)
+    val shadeBrush = Brush.verticalGradient(*Glass.Shade, startY = 0f, endY = h)
+
+    // "Soft mint reflection" and "Deep jade reflection": blurred ellipses (stdDeviation 13.5 and 15).
+    val mintBlurPaint = blurPaint(Color(0xFFB6E9CF).copy(alpha = 0.19f), 27f, u)
+    val jadeBlurPaint = blurPaint(Color(0xFF76AC90).copy(alpha = 0.21f), 30f, u)
+    val mintLeft = if (isRtl) w - 182f else -48f
+    val mintRight = if (isRtl) w + 48f else 182f
+    private val jx = w - 393f + 226f
+    val jadeLeft = if (isRtl) w - (jx + 231f) else jx
+    val jadeRight = if (isRtl) w - jx else jx + 231f
+
+    val surfacePath = Path().apply {
+        addRoundRect(
+            RoundRect(
+                0f, 0f, w, h,
+                topLeftCornerRadius = CornerRadius.Zero, topRightCornerRadius = CornerRadius.Zero,
+                bottomLeftCornerRadius = CornerRadius(Glass.CORNER), bottomRightCornerRadius = CornerRadius(Glass.CORNER),
+            ),
+        )
+    }
+    val surfaceAndroidPath = surfacePath.asAndroidPath()
+    val surfaceBrush = Brush.verticalGradient(*Glass.Surface, startY = 0f, endY = h)
+    val surfaceInnerRing = buildInnerShadowRing(surfaceAndroidPath, Rect(0f, 0f, w, h))
+    val surfaceShadowDarkPaint = blurPaint(Color(12, 14, 12).copy(alpha = 0.3f), 9f, u)
+    val surfaceShadowLightPaint = blurPaint(Color(182, 233, 207).copy(alpha = 0.16f), 2f, u)
+
+    // The rim: 0.9 inside the rounded shape.
+    val rimPath = Path().apply {
+        addRoundRect(
+            RoundRect(
+                0.45f, 0.45f, (w - 0.45f).coerceAtLeast(0.45f), (h - 0.45f).coerceAtLeast(0.45f),
+                topLeftCornerRadius = CornerRadius.Zero, topRightCornerRadius = CornerRadius.Zero,
+                bottomLeftCornerRadius = CornerRadius(Glass.CORNER - 0.45f), bottomRightCornerRadius = CornerRadius(Glass.CORNER - 0.45f),
+            ),
+        )
+    }
+    val rimBrush = Brush.verticalGradient(*Glass.SurfaceRim, startY = 0f, endY = h)
+    val rimStroke = Stroke(0.9f)
+
+    // Notch and cutout highlight anchored at x = 0, translated to the carrier centre each frame.
+    val edgePath = edge(0f)
+    val edgeBrush = Brush.horizontalGradient(*Glass.Edge, startX = if (isRtl) 65f else -65f, endX = if (isRtl) -65f else 65f)
+    val edgeStroke = Stroke(1f)
+    val notchPath = notch(0f)
+
+    // Pill geometry and shaders anchored at x = 0, translated and stretched about (0, PILL_H / 2).
+    val pillLeft = -Glass.PILL_W / 2f
+    val pillRight = Glass.PILL_W / 2f
+    val pillPath = Path().apply {
+        addRoundRect(RoundRect(pillLeft, 0f, pillRight, Glass.PILL_H, CornerRadius(22f)))
+    }
+    val pillAndroidPath = pillPath.asAndroidPath()
+    val pillInnerRing = buildInnerShadowRing(pillAndroidPath, Rect(pillLeft, 0f, pillRight, Glass.PILL_H))
+    val lightBodyBrush: Brush = run {
+        // CSS 123.68deg across the 92 x 44 box: from its top-left toward its bottom-right (mirrored in RTL).
+        val a = Math.toRadians(123.67685507897633)
+        val dx = (if (isRtl) -sin(a) else sin(a)).toFloat()
+        val dy = (-cos(a)).toFloat()
+        val half = (abs(Glass.PILL_W * dx) + abs(Glass.PILL_H * dy)) / 2f
+        val mid = Offset(0f, Glass.PILL_H / 2f)
+        Brush.linearGradient(*Glass.LightBody, start = mid - Offset(dx, dy) * half, end = mid + Offset(dx, dy) * half)
+    }
+    val lightGlazeBrush = Brush.verticalGradient(*Glass.LightGlaze, startY = 0f, endY = Glass.PILL_H)
+    val pillDimColor = Color.Black.copy(alpha = 0.32f)
+    val pillDropShadowPaint = blurPaint(Color(12, 14, 12).copy(alpha = 0.54f), 10f, u)
+    val pillFillBrush = Brush.verticalGradient(*Glass.PillFill, startY = 0f, endY = Glass.PILL_H)
+    val pillInnerDarkPaint = blurPaint(Color(12, 14, 12).copy(alpha = 0.32f), 5f, u)
+    val pillInnerLightPaint = blurPaint(Color(182, 233, 207).copy(alpha = 0.24f), 2f, u)
+    val pillRimBrush = Brush.verticalGradient(*Glass.PillRim, startY = 0f, endY = Glass.PILL_H)
+    val pillRimTopLeft = Offset(pillLeft + 0.5f, 0.5f)
+    val pillRimSize = Size(Glass.PILL_W - 1f, Glass.PILL_H - 1f)
+    val pillRimCorner = CornerRadius(21.5f)
+    val pillRimStroke = Stroke(1f)
+    val pillPivot = Offset(0f, Glass.PILL_H / 2f)
+}
+
 private fun DrawScope.drawGlass(
+    cache: GlassDrawCache,
     layout: GlassLayout,
-    pose: GlassPose,
     tabs: List<GlassTab>,
     glyphs: List<List<Path>>,
+    strokeStyles: List<List<Stroke>>,
     labels: List<TextLayoutResult>,
     landed: Int,
     settling: Float,
+    notchColor: Color,
 ) {
-    val u = density
+    val u = cache.u
+    val pose = cache.pose
     scale(u, u, pivot = Offset.Zero) {
-        val w = layout.width
-        val h = size.height / u
+        val w = cache.w
+        val h = cache.h
         val c = layout.centre(pose.carrier)
 
         // The backdrop fills the whole bar, square at its foot; the rim is rounded inside it.
         clipRect(0f, 0f, w, h) {
-            drawRect(Brush.horizontalGradient(*Glass.Backdrop, startX = 0f, endX = w), size = Size(w, h))
-            drawRect(Brush.verticalGradient(*Glass.Shade, startY = 0f, endY = h), size = Size(w, h))
+            drawRect(cache.backdropBrush, size = cache.barSize)
+            drawRect(cache.shadeBrush, size = cache.barSize)
             drawIntoCanvas { canvas ->
                 val nc = canvas.nativeCanvas
-                // "Soft mint reflection" and "Deep jade reflection": blurred ellipses (stdDeviation 13.5 and 15).
-                nc.drawOval(-48f, -34f, 182f, 73f, blurPaint(Color(0xFFB6E9CF).copy(alpha = 0.19f), 27f, u))
-                val jx = w - 393f + 226f
-                nc.drawOval(jx, -32f, jx + 231f, 79f, blurPaint(Color(0xFF76AC90).copy(alpha = 0.21f), 30f, u))
+                nc.drawOval(cache.mintLeft, -34f, cache.mintRight, 73f, cache.mintBlurPaint)
+                nc.drawOval(cache.jadeLeft, -32f, cache.jadeRight, 79f, cache.jadeBlurPaint)
             }
         }
-        val surface = Path().apply {
-            addRoundRect(
-                RoundRect(
-                    0f, 0f, w, h,
-                    topLeftCornerRadius = CornerRadius.Zero, topRightCornerRadius = CornerRadius.Zero,
-                    bottomLeftCornerRadius = CornerRadius(Glass.CORNER), bottomRightCornerRadius = CornerRadius(Glass.CORNER),
-                ),
-            )
-        }
-        drawPath(surface, Brush.verticalGradient(*Glass.Surface, startY = 0f, endY = h))
-        innerShadow(surface, Rect(0f, 0f, w, h), -2f, 9f, Color(12, 14, 12).copy(alpha = 0.3f))
-        innerShadow(surface, Rect(0f, 0f, w, h), 1f, 2f, Color(182, 233, 207).copy(alpha = 0.16f))
-        // The rim: 0.9 inside the rounded shape.
-        val rim = Path().apply {
-            addRoundRect(
-                RoundRect(
-                    0.45f, 0.45f, w - 0.45f, h - 0.45f,
-                    topLeftCornerRadius = CornerRadius.Zero, topRightCornerRadius = CornerRadius.Zero,
-                    bottomLeftCornerRadius = CornerRadius(Glass.CORNER - 0.45f), bottomRightCornerRadius = CornerRadius(Glass.CORNER - 0.45f),
-                ),
-            )
-        }
-        drawPath(rim, Brush.verticalGradient(*Glass.SurfaceRim, startY = 0f, endY = h), style = Stroke(0.9f))
+        drawPath(cache.surfacePath, cache.surfaceBrush)
+        drawCachedInnerShadow(cache.surfaceAndroidPath, cache.surfaceInnerRing, -2f, cache.surfaceShadowDarkPaint)
+        drawCachedInnerShadow(cache.surfaceAndroidPath, cache.surfaceInnerRing, 1f, cache.surfaceShadowLightPaint)
+        drawPath(cache.rimPath, cache.rimBrush, style = cache.rimStroke)
 
         // The highlight along the notch, then the notch itself in the page's colour (only below the bar's edge).
-        drawPath(edge(c), Brush.horizontalGradient(*Glass.Edge, startX = c - 65f, endX = c + 65f), style = Stroke(1f))
-        clipRect(0f, 0f, w, h) { drawPath(notch(c), Glass.Page) }
+        translate(left = c, top = 0f) {
+            drawPath(cache.edgePath, cache.edgeBrush, style = cache.edgeStroke)
+        }
+        clipRect(0f, 0f, w, h) {
+            translate(left = c, top = 0f) {
+                drawPath(cache.notchPath, notchColor)
+            }
+        }
 
         // The refraction light and the pill, stretched about their centre.
-        val left = c - Glass.PILL_W / 2f
-        val pill = RoundRect(left, 0f, left + Glass.PILL_W, Glass.PILL_H, CornerRadius(22f))
-        val pillPath = Path().apply { addRoundRect(pill) }
-        withTransform({ scale(pose.stretch, 1f, pivot = Offset(c, Glass.PILL_H / 2f)) }) {
-            // CSS 123.68deg across the 92 x 44 box: from its top-left toward its bottom-right.
-            val a = Math.toRadians(123.67685507897633)
-            val dx = sin(a).toFloat()
-            val dy = -cos(a).toFloat()
-            val half = (abs(Glass.PILL_W * dx) + abs(Glass.PILL_H * dy)) / 2f
-            val mid = Offset(c, Glass.PILL_H / 2f)
-            drawPath(pillPath, Brush.linearGradient(*Glass.LightBody, start = mid - Offset(dx, dy) * half, end = mid + Offset(dx, dy) * half))
-            drawPath(pillPath, Brush.verticalGradient(*Glass.LightGlaze, startY = 0f, endY = Glass.PILL_H))
+        withTransform({
+            translate(left = c, top = 0f)
+            scale(pose.stretch, 1f, pivot = cache.pillPivot)
+        }) {
+            drawPath(cache.pillPath, cache.lightBodyBrush)
+            drawPath(cache.pillPath, cache.lightGlazeBrush)
             // The pill's Glass effect (refraction 0.67) dims what shows through it by about a third, as Figma renders it.
-            drawPath(pillPath, Color.Black.copy(alpha = 0.32f))
+            drawPath(cache.pillPath, cache.pillDimColor)
             // Shadow 0 5 10, outside the pill only (CSS box-shadow).
             drawIntoCanvas { canvas ->
                 val nc = canvas.nativeCanvas
                 nc.save()
-                nc.clipOutPath(pillPath.asAndroidPath())
-                nc.drawRoundRect(pill.left, pill.top + 5f, pill.right, pill.bottom + 5f, 22f, 22f, blurPaint(Color(12, 14, 12).copy(alpha = 0.54f), 10f, u))
+                nc.clipOutPath(cache.pillAndroidPath)
+                nc.drawRoundRect(cache.pillLeft, 5f, cache.pillRight, Glass.PILL_H + 5f, 22f, 22f, cache.pillDropShadowPaint)
                 nc.restore()
             }
-            drawPath(pillPath, Brush.verticalGradient(*Glass.PillFill, startY = 0f, endY = Glass.PILL_H))
-            innerShadow(pillPath, Rect(pill.left, pill.top, pill.right, pill.bottom), -1f, 5f, Color(12, 14, 12).copy(alpha = 0.32f))
-            innerShadow(pillPath, Rect(pill.left, pill.top, pill.right, pill.bottom), 1f, 2f, Color(182, 233, 207).copy(alpha = 0.24f))
+            drawPath(cache.pillPath, cache.pillFillBrush)
+            drawCachedInnerShadow(cache.pillAndroidPath, cache.pillInnerRing, -1f, cache.pillInnerDarkPaint)
+            drawCachedInnerShadow(cache.pillAndroidPath, cache.pillInnerRing, 1f, cache.pillInnerLightPaint)
             drawRoundRect(
-                Brush.verticalGradient(*Glass.PillRim, startY = 0f, endY = Glass.PILL_H),
-                topLeft = Offset(left + 0.5f, 0.5f), size = Size(Glass.PILL_W - 1f, Glass.PILL_H - 1f), cornerRadius = CornerRadius(21.5f), style = Stroke(1f),
+                cache.pillRimBrush,
+                topLeft = cache.pillRimTopLeft,
+                size = cache.pillRimSize,
+                cornerRadius = cache.pillRimCorner,
+                style = cache.pillRimStroke,
             )
         }
 
@@ -482,20 +637,24 @@ private fun DrawScope.drawGlass(
         glyphs.indices.forEach { i ->
             val s = pose.lift[i]
             val centre = layout.centre(i.toFloat())
+            val color = lerp(Glass.Rest, Glass.Mint, s)
             translate(centre - Glass.ICON / 2f, Glass.ICON_TOP - Glass.LIFT * s) {
                 val strokes = tabs[i].glyph.strokes
-                val settles = if (i == landed && settling > 0f) settleOf(tabs[i].glyph) else null
+                val settles = if (i == landed && settling > 0f) Settles[tabs[i].glyph] else null
                 strokes.forEachIndexed { k, stroke ->
                     val m = settles?.getOrNull(k)
-                    val pivot = stroke.box.center
-                    withTransform({
-                        if (m != null) {
+                    val style = strokeStyles[i][k]
+                    if (m != null) {
+                        val pivot = stroke.box.center
+                        withTransform({
                             translate(m.shiftX?.at(settling) ?: 0f, m.shiftY?.at(settling) ?: 0f)
                             rotate(Math.toDegrees((m.rotate?.at(settling) ?: 0f).toDouble()).toFloat(), pivot)
                             scale(m.scaleX?.at(settling) ?: 1f, m.scaleY?.at(settling) ?: 1f, pivot)
+                        }) {
+                            drawPath(glyphs[i][k], color, style = style)
                         }
-                    }) {
-                        drawPath(glyphs[i][k], lerp(Glass.Rest, Glass.Mint, s), style = Stroke(stroke.width, cap = stroke.cap, join = stroke.join))
+                    } else {
+                        drawPath(glyphs[i][k], color, style = style)
                     }
                 }
             }

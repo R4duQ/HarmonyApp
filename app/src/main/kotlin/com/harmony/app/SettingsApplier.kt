@@ -1,6 +1,7 @@
 package com.harmony.app
 
 import com.harmony.core.datastore.SettingsRepository
+import com.harmony.core.datastore.UserSettings
 import com.harmony.core.model.MixSource
 import com.harmony.domain.playback.PlaybackController
 import com.harmony.domain.shuffle.SmartQueueManager
@@ -43,23 +44,46 @@ class SettingsApplier @Inject constructor(
                 .collect { onlineMix.setPlaybackBusy(it) }
         }
         scope.launch {
+            var previous: UserSettings? = null
             settings.settings.distinctUntilChanged().collect { s ->
-                playback.setCrossfade(s.crossfadeSeconds)
-                playback.setReplayGainMode(s.replayGainMode)
-                playback.setEqualizer(s.eq)
-                queueManager.setEnergyTarget(s.energySliderValue)
-                // Online mixes are a feature flag: off, a mix is the library's only.
-                queueManager.preferredMixSource = if (!s.onlineMixEnabled) MixSource.OFFLINE
-                else runCatching { MixSource.valueOf(s.onlineMixSource) }.getOrDefault(MixSource.COMBINED)
-                queueManager.autoKeep = s.onlineMixEnabled && s.onlineMixAutoKeep
-                val smartStyle = runCatching { SmartShuffleStyle.valueOf(s.smartShuffleStyle) }
-                    .getOrDefault(SmartShuffleStyle.BALANCED)
-                queueManager.applyPersistedSmartSettings(
-                    style = smartStyle,
-                    familiarity = s.smartShuffleFamiliarity,
-                    discovery = s.smartShuffleDiscovery,
-                    variety = s.smartShuffleVariety,
-                )
+                val prev = previous
+                previous = s
+                if (prev == null || prev.crossfadeSeconds != s.crossfadeSeconds) {
+                    playback.setCrossfade(s.crossfadeSeconds)
+                }
+                if (prev == null || prev.replayGainMode != s.replayGainMode) {
+                    playback.setReplayGainMode(s.replayGainMode)
+                }
+                if (prev == null || prev.eq != s.eq) {
+                    playback.setEqualizer(s.eq)
+                }
+                if (prev == null || prev.energySliderValue != s.energySliderValue) {
+                    queueManager.setEnergyTarget(s.energySliderValue)
+                }
+                if (prev == null || prev.onlineMixEnabled != s.onlineMixEnabled || prev.onlineMixSource != s.onlineMixSource) {
+                    // Online mixes are a feature flag: off, a mix is the library's only.
+                    queueManager.preferredMixSource = if (!s.onlineMixEnabled) MixSource.OFFLINE
+                    else runCatching { MixSource.valueOf(s.onlineMixSource) }.getOrDefault(MixSource.COMBINED)
+                }
+                if (prev == null || prev.onlineMixEnabled != s.onlineMixEnabled || prev.onlineMixAutoKeep != s.onlineMixAutoKeep) {
+                    queueManager.autoKeep = s.onlineMixEnabled && s.onlineMixAutoKeep
+                }
+                if (
+                    prev == null ||
+                    prev.smartShuffleStyle != s.smartShuffleStyle ||
+                    prev.smartShuffleFamiliarity != s.smartShuffleFamiliarity ||
+                    prev.smartShuffleDiscovery != s.smartShuffleDiscovery ||
+                    prev.smartShuffleVariety != s.smartShuffleVariety
+                ) {
+                    val smartStyle = runCatching { SmartShuffleStyle.valueOf(s.smartShuffleStyle) }
+                        .getOrDefault(SmartShuffleStyle.BALANCED)
+                    queueManager.applyPersistedSmartSettings(
+                        style = smartStyle,
+                        familiarity = s.smartShuffleFamiliarity,
+                        discovery = s.smartShuffleDiscovery,
+                        variety = s.smartShuffleVariety,
+                    )
+                }
                 // Fixes a Phase 5 gap: the toggle existed but never reached
                 // WorkManager. UPDATE re-applies constraints to the periodic job.
                 if (analysisScheduler.chargingOnly != s.chargingOnlyAnalysis) {

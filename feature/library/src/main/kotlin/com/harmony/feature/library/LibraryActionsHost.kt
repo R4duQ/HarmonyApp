@@ -23,7 +23,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @Composable
 fun LibraryActionsHost(viewModel: LibraryActionsViewModel = hiltViewModel()) {
     val journeys by viewModel.journeys.collectAsStateWithLifecycle()
-    val player by viewModel.player.collectAsStateWithLifecycle()
+    val playbackActivity by viewModel.playbackActivity.collectAsStateWithLifecycle()
     val reviewId by viewModel.reviewAlbumId.collectAsStateWithLifecycle()
     val keep by viewModel.selectedToKeep.collectAsStateWithLifecycle()
     val confirmation by viewModel.confirmation.collectAsStateWithLifecycle()
@@ -43,9 +43,12 @@ fun LibraryActionsHost(viewModel: LibraryActionsViewModel = hiltViewModel()) {
             catch (_: Exception) { viewModel.consentResult(false) }
         }
     }
-    val ready = journeys.firstOrNull { album ->
-        album.readyForReview && album.remindAfter <= System.currentTimeMillis() &&
-            (!player.isPlaying || album.tracks.none { it.uri == player.currentSong?.uri })
+    val ready = remember(journeys, playbackActivity, resumed) {
+        val now = System.currentTimeMillis()
+        journeys.firstOrNull { album ->
+            album.readyForReview && album.remindAfter <= now &&
+                (!playbackActivity.isPlaying || album.tracks.none { it.uri == playbackActivity.currentSongUri })
+        }
     }
     LaunchedEffect(ready?.id, reviewId, busy, confirmation, resumed) {
         if (resumed && ready != null && reviewId == null && !busy && confirmation.isEmpty()) viewModel.openReview(ready.id)
@@ -82,15 +85,35 @@ fun LibraryActionsHost(viewModel: LibraryActionsViewModel = hiltViewModel()) {
     }
     if (confirmation.isNotEmpty() && !busy) {
         val songs by viewModel.localSongs.collectAsStateWithLifecycle()
+        val previewLines = remember(songs, journeys, confirmation) {
+            val previewUris = confirmation.take(5)
+            val previewSet = previewUris.toSet()
+            val byUri = HashMap<String, String>(previewSet.size)
+            for (song in songs) {
+                if (song.uri in previewSet) {
+                    byUri[song.uri] = song.title
+                    if (byUri.size == previewSet.size) break
+                }
+            }
+            val titles = HashMap<String, String>(previewSet.size)
+            if (byUri.size < previewSet.size) {
+                for (journey in journeys) {
+                    for (track in journey.tracks) {
+                        val uri = track.uri
+                        if (uri != null && uri in previewSet) {
+                            titles[uri] = track.title
+                        }
+                    }
+                }
+            }
+            previewUris.joinToString("\n") { byUri[it] ?: titles[it] ?: it.substringAfterLast('/') }
+        }
         AlertDialog(
         onDismissRequest = viewModel::cancelConfirmation,
         title = { Text("Delete ${confirmation.size} ${if (confirmation.size == 1) "song" else "songs"} from your phone?") },
         text = { Column {
             Text("This deletes the audio files and removes them from Library, playlists, favorites and the playback queue. This cannot be undone in Harmony.")
-            val byUri = songs.associateBy { it.uri }
-            val titles = journeys.flatMap { it.tracks }.associate { it.uri to it.title }
-            Text(confirmation.take(5).joinToString("\n") { byUri[it]?.title ?: titles[it] ?: it.substringAfterLast('/') },
-                modifier = Modifier.padding(top = 12.dp), fontWeight = FontWeight.Medium)
+            Text(previewLines, modifier = Modifier.padding(top = 12.dp), fontWeight = FontWeight.Medium)
             if (confirmation.size > 5) Text("And ${confirmation.size - 5} more.")
             Text("Android may ask for permission next.", modifier = Modifier.padding(top = 12.dp))
         } },

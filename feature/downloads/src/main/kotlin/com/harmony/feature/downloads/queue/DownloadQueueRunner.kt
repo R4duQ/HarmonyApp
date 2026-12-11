@@ -5,6 +5,7 @@ import com.harmony.core.database.entity.DownloadGroupEntity
 import com.harmony.core.database.entity.DownloadJobEntity
 import com.harmony.core.model.Song
 import com.harmony.feature.downloads.DownloadSource
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -14,6 +15,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -66,6 +69,7 @@ internal class DownloadQueueRunner @Inject constructor(
 ) {
     /** Clock for the waits; tests pass a virtual one. */
     internal var clock: () -> Long = System::currentTimeMillis
+    private val dbMutex = Mutex()
 
     sealed interface Idle {
         data object Empty : Idle
@@ -90,6 +94,7 @@ internal class DownloadQueueRunner @Inject constructor(
         val offline = mutableSetOf<Long>()
         while (true) {
             currentCoroutineContext().ensureActive()
+            finishCompletedGroups()
             val seen = bus.queueChanges.value
             val queued = dao.jobsIn(listOf(DownloadJobState.QUEUED.name)).map(DownloadJob::of)
             val checkPending = dao.jobsIn(listOf(DownloadJobState.NEEDS_YOU.name)).any { it.reason == DownloadWaits.VERIFY }
@@ -119,11 +124,14 @@ internal class DownloadQueueRunner @Inject constructor(
     }
 
     private suspend fun runJob(job: DownloadJob, offline: MutableSet<Long>) {
-        update(job.id) { it.copy(state = DownloadJobState.RUNNING.name, reason = null, message = null) }
-        var route = DownloadPlanner.first(job.kind)
+        if (!updateIfState(job.id, DownloadJobState.QUEUED) {
+                it.copy(state = DownloadJobState.RUNNING.name, reason = null, message = null)
+            }
+        ) return
+        val route = AtomicReference(DownloadPlanner.first(job.kind))
         val outcome = coroutineScope {
-            val work = async { attempt(job) { route = it } }
-            running.register(job.id, work) { engine.stop(route) }
+            val work = async { attempt(job) { route.set(it) } }
+            running.register(job.id, work) { engine.stop(route.get()) }
             try {
                 work.await()
             } catch (cancelled: CancellationException) {
@@ -162,20 +170,28 @@ internal class DownloadQueueRunner @Inject constructor(
     private suspend fun record(job: DownloadJob, outcome: Outcome, offline: MutableSet<Long>) {
         when (outcome) {
             is Outcome.Owned -> {
-                update(job.id) {
+                val updated = updateIfState(job.id, DownloadJobState.RUNNING) {
                     it.copy(state = DownloadJobState.OWNED.name, resultUri = outcome.song.uri, resultSongId = outcome.song.id)
                 }
-                bus.publish(DownloadProgressBus.Event.Owned(job.id, outcome.song))
+                if (updated) {
+                    bus.publish(DownloadProgressBus.Event.Owned(job.id, outcome.song))
+                } else {
+                    publishCancelledIfNeeded(job.id)
+                }
             }
             is Outcome.Saved -> {
                 val saved = outcome.saved
                 // A group finds its songs in the library by id (the playlist is made from them).
-                val songId = if (job.groupId != null) runCatching { library.songFor(saved, job)?.id }.getOrNull() else null
+                val songId = if (job.groupId != null) {
+                    runCatching { library.songFor(saved, job)?.id }
+                        .onFailure { if (it is CancellationException) throw it }
+                        .getOrNull()
+                } else null
                 val lower = job.format
                     ?.takeIf { outcome.route == DownloadPlanner.Route.LOSSLESS }
                     ?.let { DownloadReasons.fromResult(it, saved.lossless, saved.bitDepth, saved.sampleRateHz, saved.bitrateKbps) }
                     as? DownloadReason.AddedLower
-                update(job.id) {
+                val updated = updateIfState(job.id, DownloadJobState.RUNNING) {
                     it.copy(
                         state = DownloadJobState.DONE.name,
                         resultUri = saved.uri,
@@ -185,23 +201,30 @@ internal class DownloadQueueRunner @Inject constructor(
                         message = lower?.let { l -> "${l.got.name}/${l.wanted.name}" },
                     )
                 }
-                bus.publish(DownloadProgressBus.Event.Saved(job.id, saved))
+                if (updated) {
+                    bus.publish(DownloadProgressBus.Event.Saved(job.id, saved))
+                } else {
+                    publishCancelledIfNeeded(job.id)
+                }
             }
             is Outcome.Failed -> {
-                recordFailure(job, outcome.reason, outcome.failure, offline)
-                bus.publish(DownloadProgressBus.Event.Stopped(job.id, outcome.failure, outcome.reason))
+                if (recordFailure(job, outcome.reason, outcome.failure, offline)) {
+                    bus.publish(DownloadProgressBus.Event.Stopped(job.id, outcome.failure, outcome.reason))
+                } else {
+                    publishCancelledIfNeeded(job.id)
+                }
             }
             Outcome.Stopped -> {
                 // The screen put it where it belongs (cancelled, paused) before stopping it.
                 requeueIfRunning(job.id, to = DownloadJobState.CANCELLED)
-                bus.publish(DownloadProgressBus.Event.Cancelled(job.id))
+                publishCancelledIfNeeded(job.id)
             }
         }
     }
 
-    private suspend fun recordFailure(job: DownloadJob, reason: DownloadReason, failure: Throwable, offline: MutableSet<Long>) {
-        when (reason) {
-            is DownloadReason.NeedsCheck -> update(job.id) {
+    private suspend fun recordFailure(job: DownloadJob, reason: DownloadReason, failure: Throwable, offline: MutableSet<Long>): Boolean {
+        return when (reason) {
+            is DownloadReason.NeedsCheck -> updateIfState(job.id, DownloadJobState.RUNNING) {
                 it.copy(
                     state = DownloadJobState.NEEDS_YOU.name,
                     reason = DownloadWaits.VERIFY,
@@ -209,7 +232,7 @@ internal class DownloadQueueRunner @Inject constructor(
                     message = reason.verificationUrl,
                 )
             }
-            is DownloadReason.Slowed -> update(job.id) {
+            is DownloadReason.Slowed -> updateIfState(job.id, DownloadJobState.RUNNING) {
                 it.copy(
                     state = DownloadJobState.QUEUED.name,
                     reason = DownloadWaits.SLOWED,
@@ -217,21 +240,22 @@ internal class DownloadQueueRunner @Inject constructor(
                     notBefore = reason.resumeAtMs,
                 )
             }
-            DownloadReason.Offline -> {
-                offline += job.id
-                update(job.id) { it.copy(state = DownloadJobState.QUEUED.name, reason = DownloadWaits.OFFLINE) }
+            DownloadReason.Offline -> updateIfState(job.id, DownloadJobState.RUNNING) {
+                it.copy(state = DownloadJobState.QUEUED.name, reason = DownloadWaits.OFFLINE)
+            }.also { updated ->
+                if (updated) offline += job.id
             }
             is DownloadReason.Failed -> {
                 val attempts = job.attempts + 1
                 when {
-                    reason.problem == DownloadReason.Problem.SOULSEEK_NOT_CONNECTED -> update(job.id) {
+                    reason.problem == DownloadReason.Problem.SOULSEEK_NOT_CONNECTED -> updateIfState(job.id, DownloadJobState.RUNNING) {
                         it.copy(state = DownloadJobState.NEEDS_YOU.name, reason = DownloadWaits.SOULSEEK_OFFLINE, message = reason.details)
                     }
                     // A damaged file is tried once more by itself (R13).
-                    DownloadReasons.retriesOnce(reason) && attempts < MAX_ATTEMPTS -> update(job.id) {
+                    DownloadReasons.retriesOnce(reason) && attempts < MAX_ATTEMPTS -> updateIfState(job.id, DownloadJobState.RUNNING) {
                         it.copy(state = DownloadJobState.QUEUED.name, attempts = attempts)
                     }
-                    else -> update(job.id) {
+                    else -> updateIfState(job.id, DownloadJobState.RUNNING) {
                         it.copy(
                             state = DownloadJobState.FAILED.name,
                             attempts = attempts,
@@ -241,9 +265,22 @@ internal class DownloadQueueRunner @Inject constructor(
                     }
                 }
             }
-            else -> update(job.id) {
+            else -> updateIfState(job.id, DownloadJobState.RUNNING) {
                 it.copy(state = DownloadJobState.FAILED.name, reason = DownloadReason.Problem.OTHER.name, message = failure.message?.take(MAX_MESSAGE))
             }
+        }
+    }
+
+    private suspend fun finishCompletedGroups() {
+        val runningGroups = dao.observeGroups().first().filter { it.state == GROUP_RUNNING }
+        for (group in runningGroups) {
+            finishGroupIfDone(group.id)
+        }
+    }
+
+    private suspend fun publishCancelledIfNeeded(id: Long) {
+        if (dao.job(id)?.state != DownloadJobState.PAUSED.name) {
+            bus.publish(DownloadProgressBus.Event.Cancelled(id))
         }
     }
 
@@ -266,13 +303,18 @@ internal class DownloadQueueRunner @Inject constructor(
     }
 
     private suspend fun requeueIfRunning(id: Long, to: DownloadJobState = DownloadJobState.QUEUED) {
-        val row = dao.job(id) ?: return
-        if (row.state == DownloadJobState.RUNNING.name) dao.update(row.copy(state = to.name, updatedAt = clock()))
+        updateIfState(id, DownloadJobState.RUNNING) { it.copy(state = to.name) }
     }
 
-    private suspend fun update(id: Long, change: (DownloadJobEntity) -> DownloadJobEntity) {
-        val row = dao.job(id) ?: return
+    private suspend fun updateIfState(
+        id: Long,
+        expected: DownloadJobState,
+        change: (DownloadJobEntity) -> DownloadJobEntity,
+    ): Boolean = dbMutex.withLock {
+        val row = dao.job(id) ?: return@withLock false
+        if (row.state != expected.name) return@withLock false
         dao.update(change(row).copy(updatedAt = clock()))
+        true
     }
 
     private fun checksLibrary(kind: DownloadJobKind): Boolean =

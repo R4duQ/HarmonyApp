@@ -4,9 +4,14 @@ import com.harmony.desktop.engine.FfmpegTools
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** A song in the computer's music folders. */
@@ -33,7 +38,7 @@ data class LocalTrack(
     /** "FLAC 24/96", "MP3 320": the sound quality at a glance. */
     val quality: String
         get() {
-            val c = codec?.uppercase()?.let { if (it == "PCM_S16LE" || it == "PCM_S24LE") "WAV" else it } ?: "AUDIO"
+            val c = codec?.uppercase(Locale.ROOT)?.let { if (it == "PCM_S16LE" || it == "PCM_S24LE") "WAV" else it } ?: "AUDIO"
             return if (lossless && bitDepth != null && sampleRate != null) {
                 val khz = sampleRate / 1000.0
                 "$c $bitDepth/${if (khz % 1.0 == 0.0) khz.toInt().toString() else "%.1f".format(java.util.Locale.ROOT, khz)}"
@@ -64,6 +69,10 @@ data class LocalTrack(
 
 /** Reads a song's tags and format with ffprobe. */
 object Ffprobe {
+    private val watchdog = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "harmony-ffprobe-watchdog").apply { isDaemon = true }
+    }
+
     fun read(file: File, ffprobe: String = FfmpegTools.ffprobe): LocalTrack? = probe(file.absolutePath, ffprobe)
 
     /** [source] is a file path or a URL (a phone's song). */
@@ -72,15 +81,28 @@ object Ffprobe {
         val process = runCatching {
             ProcessBuilder(
                 ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", source,
-            ).redirectErrorStream(false).start()
+            ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
         }.getOrNull() ?: return null
-        val text = process.inputStream.use { String(it.readBytes(), Charsets.UTF_8) }
-        process.errorStream.close()
-        if (!process.waitFor(20, TimeUnit.SECONDS)) {
+        val timedOut = AtomicBoolean(false)
+        val killer = watchdog.schedule({
+            timedOut.set(true)
             process.destroyForcibly()
-            return null
+        }, 20, TimeUnit.SECONDS)
+        return try {
+            val text = process.inputStream.use { String(it.readBytes(), Charsets.UTF_8) }
+            if (timedOut.get() || !process.waitFor(5, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                null
+            } else {
+                parse(text, file)
+            }
+        } catch (_: Exception) {
+            process.destroyForcibly()
+            null
+        } finally {
+            killer.cancel(false)
+            if (process.isAlive) process.destroyForcibly()
         }
-        return parse(text, file)
     }
 
     internal fun parse(json: String, file: File): LocalTrack? = runCatching {
@@ -100,7 +122,7 @@ object Ffprobe {
         val tags = HashMap<String, String>()
         fun collect(o: JSONObject?) {
             val t = o?.optJSONObject("tags") ?: return
-            for (k in t.keys()) tags.putIfAbsent(k.lowercase(), t.optString(k))
+            for (k in t.keys()) tags.putIfAbsent(k.lowercase(Locale.ROOT), t.optString(k))
         }
         collect(format)
         collect(a)
@@ -139,7 +161,7 @@ object Ffprobe {
 class LibraryScanner(private val read: (File) -> LocalTrack? = { Ffprobe.read(it) }) {
     fun scan(folders: List<File>, known: Map<String, LocalTrack>, onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }): List<LocalTrack> {
         val files = folders.flatMap { root ->
-            root.walkTopDown().onEnter { !it.name.startsWith(".") }.filter { it.isFile && it.extension.lowercase() in EXTENSIONS }.toList()
+            root.walkTopDown().onEnter { !it.name.startsWith(".") }.filter { it.isFile && it.extension.lowercase(Locale.ROOT) in EXTENSIONS }.toList()
         }.distinctBy { it.absolutePath }
         val done = AtomicInteger()
         onProgress(0, files.size)
@@ -172,13 +194,19 @@ class LibraryCache(private val file: File) {
         List(arr.length()) { LocalTrack.fromJson(arr.getJSONObject(it)) }
     }.getOrDefault(emptyList())
 
+    @Synchronized
     fun save(tracks: List<LocalTrack>) {
         file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.writeText(JSONArray().apply { tracks.forEach { put(it.toJson()) } }.toString())
-        if (!tmp.renameTo(file)) {
-            file.delete()
-            tmp.renameTo(file)
+        val tmp = File(file.parentFile, "${file.name}.${UUID.randomUUID()}.tmp")
+        try {
+            tmp.writeText(JSONArray().apply { tracks.forEach { put(it.toJson()) } }.toString())
+            try {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: Exception) {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            if (tmp.exists()) tmp.delete()
         }
     }
 }
@@ -187,22 +215,50 @@ class LibraryCache(private val file: File) {
 class CoverCache(private val dir: File, private val ffmpeg: () -> String = { FfmpegTools.ffmpeg }) {
     fun coverFor(track: LocalTrack): File? {
         if (!track.hasCover) return null
-        val out = File(dir, key(track) + ".jpg")
+        val k = key(track)
+        val out = File(dir, "$k.jpg")
         if (out.isFile && out.length() > 0) return out
         dir.mkdirs()
-        val ok = runCatching {
-            val p = ProcessBuilder(
+        val tmp = File(dir, "$k.${UUID.randomUUID()}.tmp.jpg")
+        var p: Process? = null
+        val ok = try {
+            p = ProcessBuilder(
                 ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", track.path,
-                "-an", "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=600:-2", out.absolutePath,
-            ).redirectErrorStream(true).start()
-            p.inputStream.use { it.readBytes() }
-            p.waitFor(20, TimeUnit.SECONDS) && p.exitValue() == 0
-        }.getOrDefault(false)
-        return out.takeIf { ok && it.isFile && it.length() > 0 }
+                "-an", "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=600:-2", tmp.absolutePath,
+            ).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+            if (!p.waitFor(20, TimeUnit.SECONDS)) {
+                p.destroyForcibly()
+                false
+            } else {
+                p.exitValue() == 0 && tmp.isFile && tmp.length() > 0
+            }
+        } catch (_: Exception) {
+            p?.destroyForcibly()
+            false
+        } finally {
+            if (p?.isAlive == true) p.destroyForcibly()
+        }
+        if (ok) {
+            val moved = runCatching {
+                try {
+                    Files.move(tmp.toPath(), out.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                } catch (_: Exception) {
+                    Files.move(tmp.toPath(), out.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+                true
+            }.getOrDefault(false)
+            if (tmp.exists()) tmp.delete()
+            if (moved && out.isFile && out.length() > 0) return out
+        } else {
+            if (tmp.exists()) tmp.delete()
+        }
+        return out.takeIf { it.isFile && it.length() > 0 }
     }
 
     private fun key(track: LocalTrack): String {
         val d = MessageDigest.getInstance("SHA-1").digest("${track.path}|${track.modified}".toByteArray())
-        return d.joinToString("") { "%02x".format(it) }.take(24)
+        return d.joinToString("") { "%02x".format(Locale.ROOT, it) }.take(24)
     }
 }

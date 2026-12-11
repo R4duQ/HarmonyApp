@@ -22,6 +22,17 @@ class ExoPreviewPlayerFactory @Inject constructor(@ApplicationContext private va
         private var player: ExoPlayer? = null
 
         override fun play(uri: String, fromLibrary: Boolean, onReady: () -> Unit, onEnded: () -> Unit, onError: () -> Unit) {
+            play(uri, fromLibrary, onReady, onEnded, onError) {}
+        }
+
+        override fun play(
+            uri: String,
+            fromLibrary: Boolean,
+            onReady: () -> Unit,
+            onEnded: () -> Unit,
+            onError: () -> Unit,
+            onPlayingChanged: (Boolean) -> Unit,
+        ) {
             val next = ExoPlayer.Builder(context).build()
             player = next
             next.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
@@ -29,8 +40,14 @@ class ExoPreviewPlayerFactory @Inject constructor(@ApplicationContext private va
             next.addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(state: Int) {
                     if (player !== next) return
-                    if (state == Player.STATE_READY) onReady()
+                    if (state == Player.STATE_READY) {
+                        onReady()
+                        onPlayingChanged(next.isPlaying)
+                    }
                     if (state == Player.STATE_ENDED) onEnded()
+                }
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (player === next) onPlayingChanged(isPlaying)
                 }
                 override fun onPlayerError(error: PlaybackException) { if (player === next) onError() }
             })

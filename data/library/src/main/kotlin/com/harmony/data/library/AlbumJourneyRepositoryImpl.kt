@@ -3,9 +3,12 @@ package com.harmony.data.library
 import android.content.Context
 import com.harmony.domain.library.repository.*
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -15,11 +18,20 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class AlbumJourneyRepositoryImpl @Inject constructor(@ApplicationContext context: Context) : AlbumJourneyRepository {
-    private val prefs = context.getSharedPreferences("harmony_album_journeys", Context.MODE_PRIVATE)
+class AlbumJourneyRepositoryImpl @Inject constructor(@ApplicationContext private val context: Context) : AlbumJourneyRepository {
+    private val prefs by lazy { context.getSharedPreferences("harmony_album_journeys", Context.MODE_PRIVATE) }
     private val mutex = Mutex()
-    private val state = MutableStateFlow(decode(prefs.getString("albums", "[]") ?: "[]"))
+    private val state = MutableStateFlow<List<AlbumJourney>>(emptyList())
     override val journeys = state.asStateFlow()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Preserve unreadable persisted data instead of silently overwriting it with an empty list.
+    private var loadResult: Result<DecodedAlbums>? = null
+
+    init {
+        scope.launch {
+            mutex.withLock { ensureLoadedLocked() }
+        }
+    }
 
     override suspend fun save(journey: AlbumJourney) = mutate { old ->
         require(journey.tracks.isNotEmpty() && journey.tracks.map { it.id }.distinct().size == journey.tracks.size)
@@ -55,17 +67,36 @@ class AlbumJourneyRepositoryImpl @Inject constructor(@ApplicationContext context
         })
     } }
 
+    private data class DecodedAlbums(
+        val albums: List<AlbumJourney>,
+        val unparsed: List<Any>,
+    )
+
+    private fun ensureLoadedLocked(): Result<DecodedAlbums> {
+        loadResult?.let { return it }
+        val decoded = runCatching { decode(prefs.getString("albums", "[]") ?: "[]") }
+        loadResult = decoded
+        decoded.onSuccess { state.value = it.albums }
+        return decoded
+    }
+
     private suspend fun mutate(change: (List<AlbumJourney>) -> List<AlbumJourney>) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            val decoded = ensureLoadedLocked()
+            val preservedUnparsed = decoded.getOrElse {
+                error("Album progress could not be read. Back up app data before resetting it.")
+            }.unparsed
             val updated = change(state.value)
             if (updated != state.value) {
-                check(prefs.edit().putString("albums", encode(updated)).commit()) { "Could not save album progress. Free some storage and retry." }
+                check(prefs.edit().putString("albums", encode(updated, preservedUnparsed)).commit()) {
+                    "Could not save album progress. Free some storage and retry."
+                }
                 state.value = updated
             }
         }
     }
 
-    private fun encode(albums: List<AlbumJourney>) = JSONArray().apply {
+    private fun encode(albums: List<AlbumJourney>, unparsed: List<Any> = emptyList()) = JSONArray().apply {
         albums.forEach { a -> put(JSONObject().apply {
             put("id", a.id); put("title", a.title); put("artist", a.artist); put("cover", a.coverUrl)
             put("edition", a.editionId); put("source", a.source); put("format", a.format)
@@ -80,24 +111,43 @@ class AlbumJourneyRepositoryImpl @Inject constructor(@ApplicationContext context
                 put("coverage", JSONArray().apply { t.coverage.forEach { r -> put(JSONArray().put(r.startMs).put(r.endMs)) } })
             }) } })
         }) }
+        unparsed.forEach { put(it) }
     }.toString()
 
-    private fun decode(raw: String): List<AlbumJourney> = runCatching {
+    private fun decode(raw: String): DecodedAlbums {
         val data = JSONArray(raw)
-        (0 until data.length()).map { i -> data.getJSONObject(i).let { a ->
-            val tracks = a.getJSONArray("tracks")
-            AlbumJourney(a.getString("id"), a.getString("title"), a.getString("artist"), a.optString("cover"),
-                a.getString("edition"), (0 until tracks.length()).map { j -> tracks.getJSONObject(j).let { t ->
+        val albums = ArrayList<AlbumJourney>(data.length())
+        val unparsed = ArrayList<Any>()
+        for (i in 0 until data.length()) {
+            runCatching { decodeAlbum(data.getJSONObject(i)) }
+                .onSuccess { albums += it }
+                .onFailure {
+                    runCatching { data.get(i) }.onSuccess { rawEntry -> unparsed += rawEntry }
+                }
+        }
+        return DecodedAlbums(albums, unparsed)
+    }
+
+    private fun decodeAlbum(a: JSONObject): AlbumJourney {
+        val tracks = a.getJSONArray("tracks")
+        return AlbumJourney(
+            a.getString("id"), a.getString("title"), a.getString("artist"), a.optString("cover"),
+            a.getString("edition"), (0 until tracks.length()).map { j ->
+                tracks.getJSONObject(j).let { t ->
                     val ranges = t.optJSONArray("coverage") ?: JSONArray()
-                    AlbumJourneyTrack(t.getString("id"), t.getString("title"), t.getString("artist"), t.getLong("duration"),
+                    AlbumJourneyTrack(
+                        t.getString("id"), t.getString("title"), t.getString("artist"), t.getLong("duration"),
                         t.optInt("disc", 1), t.getInt("number"), t.optString("uri").takeIf { it.isNotBlank() && it != "null" },
                         t.optBoolean("downloaded"), t.optLong("bytes"), t.optString("status", "Missing"),
                         t.optString("error").takeIf { it.isNotBlank() && it != "null" },
                         (0 until ranges.length()).map { k -> ranges.getJSONArray(k).let { ListenedRange(it.getLong(0), it.getLong(1)) } },
-                        t.optLong("playbackDuration"), t.optBoolean("selected", true))
-                } }, a.optString("source", "SPOTIFLAC"), a.optString("format", "FLAC_LOSSLESS"),
-                a.optBoolean("reviewed"), a.optLong("remindAfter"),
-                a.optString("releaseDate"), a.optLong("queuedAt"))
-        } }
-    }.getOrDefault(emptyList())
+                        t.optLong("playbackDuration"), t.optBoolean("selected", true),
+                    )
+                }
+            },
+            a.optString("source", "SPOTIFLAC"), a.optString("format", "FLAC_LOSSLESS"),
+            a.optBoolean("reviewed"), a.optLong("remindAfter"),
+            a.optString("releaseDate"), a.optLong("queuedAt"),
+        )
+    }
 }

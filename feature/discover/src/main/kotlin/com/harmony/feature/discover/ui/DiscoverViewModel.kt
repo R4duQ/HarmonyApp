@@ -90,7 +90,11 @@ class DiscoverViewModel @Inject constructor(
     private val messageChannel = Channel<DiscoverMessage>(Channel.BUFFERED)
     val messages = messageChannel.receiveAsFlow()
 
-    private data class LibraryState(val matches: Map<String, AlbumLibraryMatch>, val unavailable: Boolean = false)
+    private data class LibraryState(
+        val matches: Map<String, AlbumLibraryMatch>,
+        val tasteMatches: Map<String, Song> = emptyMap(),
+        val unavailable: Boolean = false,
+    )
     private data class Options(
         val shelf: AlbumShelf,
         val genre: AlbumGenre?,
@@ -114,14 +118,17 @@ class DiscoverViewModel @Inject constructor(
         batchNumber = savedState.get<Int>("discover_batch_number")?.coerceAtLeast(1) ?: 1,
     ))
 
-    private val matches = library.observeSongs().map { songs ->
-        LibraryState(AlbumRecommendationEngine.matchLibrary(ShflAlbumCatalog.albums, songs))
+    private val matches: StateFlow<LibraryState?> = library.observeSongs().map { songs ->
+        val (albumMatches, tasteMatches) = AlbumRecommendationEngine.matchCatalog(
+            ShflAlbumCatalog.albums, SongTasteEngine.songs, songs,
+        )
+        LibraryState(albumMatches, tasteMatches)
     }.catch { failure ->
         if (failure is CancellationException) throw failure
         emit(LibraryState(emptyMap(), unavailable = true))
-    }.flowOn(Dispatchers.Default)
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    val uiState: StateFlow<DiscoverUiState> = combine(matches, preferences, options) { local, prefs, selection ->
+    val uiState: StateFlow<DiscoverUiState> = combine(matches.filterNotNull(), preferences, options) { local, prefs, selection ->
         val ranked = AlbumRecommendationEngine.suggestions(ShflAlbumCatalog.albums, local.matches, prefs,
             selection.shelf, selection.genre, selection.seed)
         val batchSeen = AlbumBatches.activeSeen(ranked, selection.history.seen)
@@ -258,9 +265,13 @@ class DiscoverViewModel @Inject constructor(
         previewJob = viewModelScope.launch {
             try {
                 playback.pause()
-                val songs = library.observeSongs().first()
-                val local = withContext(Dispatchers.Default) {
-                    AlbumRecommendationEngine.matchLibrary(listOf(song.album.copy(entryTracks = listOf(song.title))), songs)[song.album.id]?.entrySong
+                val local = if (song.id in SongTasteEngine.songIds) {
+                    (matches.value ?: matches.filterNotNull().first()).tasteMatches[song.id]
+                } else {
+                    val artistSongs = library.observeSongsByArtist(song.album.artist).first()
+                    withContext(Dispatchers.Default) {
+                        AlbumRecommendationEngine.matchLibrary(listOf(song.album.copy(entryTracks = listOf(song.title))), artistSongs)[song.album.id]?.entrySong
+                    }
                 }
                 val uri = local?.uri ?: previewClient.find(song)
                 ensureActive()
@@ -290,6 +301,7 @@ class DiscoverViewModel @Inject constructor(
                     }
                     override fun onPlayerError(error: PlaybackException) {
                         if (previewPlayer !== player) return
+                        if (local == null) previewClient.invalidate(song.id)
                         stopPreview()
                         preview.value = PreviewState(song.id, message = "This preview could not play. Try again or skip this song.")
                     }

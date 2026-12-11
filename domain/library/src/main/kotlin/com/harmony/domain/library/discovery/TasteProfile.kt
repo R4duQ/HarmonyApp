@@ -230,6 +230,7 @@ object TasteProfileBuilder {
 object Genres {
     val unknownArtists = setOf("unknown", "unknown artist", "various artists", "various", "va", "artist")
     private val junk = setOf("", "unknown", "other", "genre", "music", "misc", "none", "null", "default", "audio")
+    private val digitsOnly = Regex("\\d+")
 
     /** "Pop; Rock" → [Pop, Rock]. "/" is kept: "Rap/Hip Hop" is one genre. */
     fun split(raw: String): List<String> = raw.split(';', ',', '|').map(String::trim).filter(String::isNotBlank)
@@ -237,7 +238,7 @@ object Genres {
     /** False for placeholders and bare ID3 numeric codes like "(13)". */
     fun valid(raw: String): Boolean {
         val n = TrackIdentity.normalize(raw)
-        return n !in junk && !n.matches(Regex("\\d+")) && n.length <= 40
+        return n !in junk && !n.matches(digitsOnly) && n.length <= 40
     }
 
     fun family(raw: String): String = when (val n = TrackIdentity.normalize(raw)) {

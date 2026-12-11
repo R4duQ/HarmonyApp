@@ -46,11 +46,12 @@ internal class QueueKeys {
             val kept = previous.size - dropped
             if (kept > songs.size) continue
             val matches = (0 until kept).all { previous[dropped + it].song.id == songs[it].id }
+            if (!matches) continue
             // A song that left the top and is back at the end is more likely a
             // reorder than a song played and queued again: matched by song.
-            val goneIds = previous.subList(0, dropped).mapTo(HashSet()) { it.song.id }
-            val requeued = (kept until songs.size).any { songs[it].id in goneIds }
-            if (matches && !requeued) {
+            val goneIds = if (dropped == 0) emptySet() else previous.subList(0, dropped).mapTo(HashSet(dropped)) { it.song.id }
+            val requeued = goneIds.isNotEmpty() && (kept until songs.size).any { songs[it].id in goneIds }
+            if (!requeued) {
                 return List(songs.size) { i ->
                     if (i < kept) previous[dropped + i].copy(song = songs[i]) else QueueEntry(nextKey++, songs[i])
                 }

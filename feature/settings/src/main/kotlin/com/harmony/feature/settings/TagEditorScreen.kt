@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -118,7 +119,10 @@ fun TagEditorScreen(viewModel: TagEditorViewModel = hiltViewModel()) {
                     unfocusedLeadingIconColor = palette.muted,
                 ),
             )
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = LocalFloatingChromeHeight.current),
+            ) {
                 items(state.results, key = { it.id }) { song ->
                     EditorialCard(
                         palette = palette,

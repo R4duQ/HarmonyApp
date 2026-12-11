@@ -33,6 +33,7 @@ if not exist "!PROJECT_DIR!\settings.gradle.kts" (
     echo   !PROJECT_DIR!
     echo.
     set /p "PROJECT_DIR=Scrie calea completa a proiectului Harmony: "
+    set "PROJECT_DIR=!PROJECT_DIR:"=!"
     set "APK=!PROJECT_DIR!\app\build\outputs\apk\debug\app-debug.apk"
 )
 
@@ -113,6 +114,14 @@ if not defined JAVA_EXE (
     goto :failed
 )
 
+if defined JAVA_HOME if not exist "!JAVA_HOME!\bin\java.exe" set "JAVA_HOME="
+if not defined JAVA_HOME (
+    for %%J in ("!JAVA_EXE!") do set "JAVA_BIN_DIR=%%~dpJ"
+    for %%J in ("!JAVA_BIN_DIR!..") do (
+        if exist "%%~fJ\bin\java.exe" set "JAVA_HOME=%%~fJ"
+    )
+)
+
 echo [1/4] Verific telefonul...
 "%ADB%" start-server >nul 2>&1
 "%ADB%" devices
@@ -132,9 +141,9 @@ echo [2/4] Construiesc APK-ul de test pentru arm64-v8a...
 pushd "!PROJECT_DIR!" >nul
 
 if exist "gradlew.bat" (
-    call gradlew.bat :app:assembleDebug -PharmonyAbi=arm64-v8a --refresh-dependencies --no-daemon
+    call gradlew.bat :app:assembleDebug -PharmonyAbi=arm64-v8a --no-daemon
 ) else (
-    "!JAVA_EXE!" -Dorg.gradle.appname=gradlew -classpath "gradle\wrapper\gradle-wrapper.jar" org.gradle.wrapper.GradleWrapperMain :app:assembleDebug -PharmonyAbi=arm64-v8a --refresh-dependencies --no-daemon
+    "!JAVA_EXE!" -Dorg.gradle.appname=gradlew -classpath "gradle\wrapper\gradle-wrapper.jar" org.gradle.wrapper.GradleWrapperMain :app:assembleDebug -PharmonyAbi=arm64-v8a --no-daemon
 )
 
 if errorlevel 1 (

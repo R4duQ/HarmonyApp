@@ -25,6 +25,10 @@ import androidx.room.PrimaryKey
         Index("genre"),
         Index("dateAdded"),
         Index("uri", unique = true),
+        Index("album"),
+        Index("albumArtist"),
+        Index("storageVolume"),
+        Index("lastModified"),
     ],
 )
 data class SongEntity(
@@ -56,7 +60,13 @@ data class SongEntity(
     val replayGainAlbumDb: Float?,
 )
 
-@Entity(tableName = "albums")
+@Entity(
+    tableName = "albums",
+    indices = [
+        Index("name"),
+        Index("albumArtist"),
+    ],
+)
 data class AlbumEntity(
     @PrimaryKey val id: Long,
     val name: String,
@@ -122,7 +132,10 @@ data class AnalysisResultEntity(
     override fun hashCode(): Int = songId.hashCode()
 }
 
-@Entity(tableName = "playlists")
+@Entity(
+    tableName = "playlists",
+    indices = [Index("createdAt")],
+)
 data class PlaylistEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
@@ -175,6 +188,7 @@ data class PlayHistoryEntity(
 
 @Entity(
     tableName = "favorites",
+    indices = [Index("addedAt")],
     foreignKeys = [
         ForeignKey(
             entity = SongEntity::class,

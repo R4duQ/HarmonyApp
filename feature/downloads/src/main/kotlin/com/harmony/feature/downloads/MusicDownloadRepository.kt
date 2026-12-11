@@ -16,6 +16,7 @@ import android.provider.OpenableColumns
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -359,6 +360,7 @@ class MusicDownloadRepository @Inject constructor(
                 }
 
                 try {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     executeYouTubeFlacRequest(
                         youtubeUrl = youtubeUrl,
                         workDir = workDir,
@@ -367,9 +369,13 @@ class MusicDownloadRepository @Inject constructor(
                     )
                     lastFailure = null
                     break
+                } catch (e: CancellationException) {
+                    runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+                    throw e
                 } catch (t: Throwable) {
                     lastFailure = t
                     runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     if (attempt >= 2 || !looksLikeYoutubeProtocolFailure(t)) break
                 }
             }
@@ -557,7 +563,7 @@ class MusicDownloadRepository @Inject constructor(
         }
 
         onProgress(0f, if (force) "Refreshing yt-dlp before retry…" else "Checking for yt-dlp updates…")
-        return@withLock runCatching {
+        return@withLock try {
             YoutubeDL.getInstance().updateYoutubeDL(
                 context,
                 YoutubeDL.UpdateChannel._NIGHTLY,
@@ -571,7 +577,13 @@ class MusicDownloadRepository @Inject constructor(
                 0f,
                 if (version.isNullOrBlank()) "yt-dlp ready" else "yt-dlp $version ready",
             )
-        }.exceptionOrNull()
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            t
+        }
     }
 
     private fun compactYtDlpStatus(line: String, progress: Float): String {
@@ -753,6 +765,8 @@ class MusicDownloadRepository @Inject constructor(
                     ?: throw HarmonyDownloadException(
                         "The FLAC container is structurally valid, but its duration could not be determined.",
                     )
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: HarmonyDownloadException) {
                 throw t
             } catch (t: Throwable) {

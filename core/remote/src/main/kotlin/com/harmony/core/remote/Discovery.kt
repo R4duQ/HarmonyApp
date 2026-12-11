@@ -19,6 +19,7 @@ class DiscoveryResponder(
 ) : Closeable {
     @Volatile private var socket: DatagramSocket? = null
 
+    @Synchronized
     fun start(): DiscoveryResponder {
         if (socket != null) return this
         val s = DatagramSocket(null).apply {
@@ -29,22 +30,36 @@ class DiscoveryResponder(
         socket = s
         Thread({
             val buf = ByteArray(512)
-            while (!s.isClosed) {
-                val packet = DatagramPacket(buf, buf.size)
-                try {
-                    s.receive(packet)
-                } catch (_: Exception) {
-                    break
+            try {
+                while (!s.isClosed) {
+                    val packet = DatagramPacket(buf, buf.size)
+                    try {
+                        s.receive(packet)
+                    } catch (_: Exception) {
+                        if (s.isClosed) break
+                        try {
+                            Thread.sleep(100)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                        continue
+                    }
+                    val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8).trim()
+                    if (text != Connect.DISCOVER_MESSAGE) continue
+                    val reply = runCatching { info().toJson().toByteArray(Charsets.UTF_8) }.getOrNull() ?: continue
+                    runCatching { s.send(DatagramPacket(reply, reply.size, packet.address, packet.port)) }
                 }
-                val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8).trim()
-                if (text != Connect.DISCOVER_MESSAGE) continue
-                val reply = info().toJson().toByteArray(Charsets.UTF_8)
-                runCatching { s.send(DatagramPacket(reply, reply.size, packet.address, packet.port)) }
+            } finally {
+                runCatching { s.close() }
+                synchronized(this) {
+                    if (socket === s) socket = null
+                }
             }
         }, "harmony-discovery").apply { isDaemon = true }.start()
         return this
     }
 
+    @Synchronized
     override fun close() {
         runCatching { socket?.close() }
         socket = null
@@ -68,12 +83,13 @@ object Discovery {
             s.broadcast = true
             val ask = Connect.DISCOVER_MESSAGE.toByteArray(Charsets.UTF_8)
             for (target in targets) runCatching { s.send(DatagramPacket(ask, ask.size, target, port)) }
-            val deadline = System.currentTimeMillis() + timeoutMs
+            val deadlineNs = System.nanoTime() + timeoutMs.toLong() * 1_000_000L
             val buf = ByteArray(1024)
             while (true) {
-                val left = deadline - System.currentTimeMillis()
-                if (left <= 0) break
-                s.soTimeout = left.toInt().coerceAtLeast(1)
+                val leftNs = deadlineNs - System.nanoTime()
+                if (leftNs <= 0L) break
+                val leftMs = ((leftNs + 999_999L) / 1_000_000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt().coerceAtLeast(1)
+                s.soTimeout = leftMs
                 val packet = DatagramPacket(buf, buf.size)
                 try {
                     s.receive(packet)

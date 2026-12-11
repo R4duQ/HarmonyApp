@@ -81,8 +81,8 @@ internal object FileAudioWindow {
             val decoder = MediaCodec.createDecoderByType(mime).also { codec = it }
             decoder.configure(format, null, null, 0)
             decoder.start()
-            var rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+            var rate = format.safeInt(MediaFormat.KEY_SAMPLE_RATE, DEFAULT_SAMPLE_RATE).coerceIn(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE)
+            var channels = format.safeInt(MediaFormat.KEY_CHANNEL_COUNT, 1).coerceAtLeast(1)
             var float = false
             var out = ShortArray(rate * SECONDS)
             var filled = 0
@@ -93,14 +93,16 @@ internal object FileAudioWindow {
                 if (!inputDone) {
                     val index = decoder.dequeueInputBuffer(POLL_US)
                     if (index >= 0) {
-                        val buffer = decoder.getInputBuffer(index)!!
-                        val size = extractor.readSampleData(buffer, 0)
-                        if (size < 0) {
-                            decoder.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            decoder.queueInputBuffer(index, 0, size, extractor.sampleTime, 0)
-                            extractor.advance()
+                        val buffer = decoder.getInputBuffer(index)
+                        if (buffer != null) {
+                            val size = extractor.readSampleData(buffer, 0)
+                            if (size < 0) {
+                                decoder.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                decoder.queueInputBuffer(index, 0, size, extractor.sampleTime, 0)
+                                extractor.advance()
+                            }
                         }
                     }
                 }
@@ -108,33 +110,40 @@ internal object FileAudioWindow {
                 when {
                     outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val f = decoder.outputFormat
-                        rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                        channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
-                        float = f.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
-                            f.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
-                        if (filled == 0) out = ShortArray(rate * SECONDS)
+                        rate = f.safeInt(MediaFormat.KEY_SAMPLE_RATE, rate).coerceIn(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE)
+                        channels = f.safeInt(MediaFormat.KEY_CHANNEL_COUNT, channels).coerceAtLeast(1)
+                        float = f.safeInt(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT) ==
+                            AudioFormat.ENCODING_PCM_FLOAT
+                        if (filled == 0 && out.size != rate * SECONDS) out = ShortArray(rate * SECONDS)
                     }
                     outIndex >= 0 -> {
                         idle = 0
-                        val buffer = decoder.getOutputBuffer(outIndex)!!.order(ByteOrder.nativeOrder())
-                        buffer.position(info.offset)
-                        buffer.limit(info.offset + info.size)
-                        if (float) {
-                            val samples = buffer.asFloatBuffer()
-                            while (samples.remaining() >= channels && filled < out.size) {
-                                var sum = 0f
-                                repeat(channels) { sum += samples.get() }
-                                out[filled++] = ((sum / channels).coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort()
+                        try {
+                            val buffer = decoder.getOutputBuffer(outIndex)?.order(ByteOrder.nativeOrder())
+                            if (buffer != null && info.size > 0 && info.offset >= 0 &&
+                                info.offset + info.size <= buffer.capacity()
+                            ) {
+                                buffer.position(info.offset)
+                                buffer.limit(info.offset + info.size)
+                                if (float) {
+                                    val samples = buffer.asFloatBuffer()
+                                    while (samples.remaining() >= channels && filled < out.size) {
+                                        var sum = 0f
+                                        repeat(channels) { sum += samples.get() }
+                                        out[filled++] = ((sum / channels).coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort()
+                                    }
+                                } else {
+                                    val samples = buffer.asShortBuffer()
+                                    while (samples.remaining() >= channels && filled < out.size) {
+                                        var sum = 0
+                                        repeat(channels) { sum += samples.get() }
+                                        out[filled++] = (sum / channels).toShort()
+                                    }
+                                }
                             }
-                        } else {
-                            val samples = buffer.asShortBuffer()
-                            while (samples.remaining() >= channels && filled < out.size) {
-                                var sum = 0
-                                repeat(channels) { sum += samples.get() }
-                                out[filled++] = (sum / channels).toShort()
-                            }
+                        } finally {
+                            decoder.releaseOutputBuffer(outIndex, false)
                         }
-                        decoder.releaseOutputBuffer(outIndex, false)
                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
                     }
                     else -> idle++
@@ -148,6 +157,12 @@ internal object FileAudioWindow {
         }
     }
 
+    private fun MediaFormat.safeInt(key: String, default: Int): Int =
+        if (containsKey(key)) getInteger(key) else default
+
+    private const val DEFAULT_SAMPLE_RATE = 44_100
+    private const val MIN_SAMPLE_RATE = 8_000
+    private const val MAX_SAMPLE_RATE = 192_000
     private const val POLL_US = 10_000L
     /** About two seconds without output: the decoder is stuck, give up. */
     private const val MAX_IDLE_POLLS = 200

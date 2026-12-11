@@ -2,7 +2,8 @@ package com.harmony.core.ui.component
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -70,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.harmony.core.model.Song
+import com.harmony.core.ui.theme.reducedMotion
 import kotlin.math.abs
 
 private val ITEM_HEIGHT = 120.dp
@@ -141,13 +143,16 @@ fun ArcSongList(
     // from rest rather than snapping to wherever the previous one had got to.
     // One long linear ramp rather than a repeating 0..360 loop: a wrapping
     // animation would jump every cycle once it's scaled by [settle] below.
+    val reduceMotion = reducedMotion
     val spin = remember { Animatable(0f) }
-    LaunchedEffect(centeredIndex) {
+    LaunchedEffect(centeredIndex, reduceMotion) {
         spin.snapTo(0f)
-        spin.animateTo(
-            targetValue = 360f * SPIN_LAPS,
-            animationSpec = tween(SPIN_MS * SPIN_LAPS, easing = LinearEasing),
-        )
+        if (!reduceMotion) {
+            spin.animateTo(
+                targetValue = 360f * SPIN_LAPS,
+                animationSpec = tween(SPIN_MS * SPIN_LAPS, easing = LinearEasing),
+            )
+        }
     }
 
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -202,7 +207,12 @@ fun ArcSongList(
                 val isCentre = index == centeredIndex
                 // The centre record grows a little as it settles, the way the
                 // one on the platter stands out from the ones in the crate.
-                val disc by animateDpAsState(if (isCentre) artSize * 1.12f else artSize, spring(dampingRatio = 0.6f), label = "disc")
+                // Scaled in graphicsLayer so VinylDisc never re-measures or rebuilds drawWithCache.
+                val discScale by animateFloatAsState(
+                    targetValue = if (isCentre) 1.12f else 1f,
+                    animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.6f),
+                    label = "disc-scale",
+                )
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -297,8 +307,12 @@ fun ArcSongList(
                         artworkUri = song.artworkUri,
                         palette = palette,
                         modifier = Modifier
-                            .padding(start = discStart - (disc - artSize) / 2)
-                            .size(disc)
+                            .padding(start = discStart)
+                            .size(artSize)
+                            .graphicsLayer {
+                                scaleX = discScale
+                                scaleY = discScale
+                            }
                             .shadow(if (isCentre) 14.dp else 6.dp, CircleShape),
                         spin = Modifier.graphicsLayer {
                             val info = listState.layoutInfo

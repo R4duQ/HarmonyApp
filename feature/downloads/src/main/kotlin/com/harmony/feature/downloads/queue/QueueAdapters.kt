@@ -25,12 +25,16 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** The queue's routes, done with SongDownloader: the same engine calls the screens made. */
 @Singleton
@@ -119,6 +123,34 @@ internal class RealQueueLibrary @Inject constructor(
     private val library: LibraryRepository,
     private val settings: SettingsRepository,
 ) : QueueLibrary {
+    private data class LibraryIndex(
+        val byUri: Map<String, Song>,
+        val owned: OwnedSongs,
+    )
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /**
+     * Shared library snapshot rebuilt only when Room emits a changed song list,
+     * and released once downloads have been idle for [INDEX_KEEP_ALIVE_MS].
+     */
+    private val index: SharedFlow<LibraryIndex> = library.observeSongs()
+        .distinctUntilChanged()
+        .map { songs ->
+            LibraryIndex(
+                byUri = songs.associateBy { it.uri },
+                owned = OwnedSongs(songs),
+            )
+        }
+        .shareIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(
+                stopTimeoutMillis = INDEX_KEEP_ALIVE_MS,
+                replayExpirationMillis = 0L,
+            ),
+            replay = 1,
+        )
+
     override suspend fun owned(job: DownloadJob): Song? {
         val lossless = when (job.kind) {
             // FLAC first or FLAC only: an MP3 in the library is not what was asked for.
@@ -127,20 +159,17 @@ internal class RealQueueLibrary @Inject constructor(
             ).preferredExtension == "flac"
             else -> job.format?.isLosslessOutput ?: true
         }
-        val song = OwnedSongs(library.observeSongs().first()).find(job.track, lossless) ?: return null
+        val song = index.first().owned.find(job.track, lossless) ?: return null
         // A song the library still lists but whose file is gone is not owned.
         return song.takeIf { exists(it.uri) }
     }
 
-    override suspend fun songFor(saved: SongDownloader.Saved, job: DownloadJob): Song? {
-        repeat(LOOKUPS) { attempt ->
-            val songs = library.observeSongs().first()
-            songs.firstOrNull { it.uri == saved.uri }?.let { return it }
-            OwnedSongs(songs).find(job.track)?.let { return it }
-            if (attempt < LOOKUPS - 1) delay(LOOKUP_DELAY_MS)
+    override suspend fun songFor(saved: SongDownloader.Saved, job: DownloadJob): Song? =
+        withTimeoutOrNull(LOOKUP_TIMEOUT_MS) {
+            index.mapNotNull { snapshot ->
+                snapshot.byUri[saved.uri] ?: snapshot.owned.find(job.track)
+            }.first()
         }
-        return null
-    }
 
     private suspend fun exists(uri: String): Boolean = withContext(Dispatchers.IO) {
         try {
@@ -154,8 +183,8 @@ internal class RealQueueLibrary @Inject constructor(
     }
 
     private companion object {
-        const val LOOKUPS = 6
-        const val LOOKUP_DELAY_MS = 500L
+        const val LOOKUP_TIMEOUT_MS = 3_000L
+        const val INDEX_KEEP_ALIVE_MS = 30_000L
     }
 }
 

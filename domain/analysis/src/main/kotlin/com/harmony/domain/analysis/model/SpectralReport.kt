@@ -51,13 +51,46 @@ data class SpectralReport(
     }
 
     /** Frequency in Hz at the centre of spectrum bin [index]. */
-    fun binToHz(index: Int): Float =
-        index * sampleRate / (2f * spectrum.size)
+    fun binToHz(index: Int): Float {
+        if (spectrum.isEmpty()) return 0f
+        return index * sampleRate / (2f * spectrum.size)
+    }
 
     // FloatArray needs identity-free equals/hashCode for a data class.
-    override fun equals(other: Any?): Boolean =
-        this === other || (other is SpectralReport && fileName == other.fileName &&
-            spectrum.contentEquals(other.spectrum))
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SpectralReport) return false
+        return fileName == other.fileName &&
+            mimeType == other.mimeType &&
+            sampleRate == other.sampleRate &&
+            channelCount == other.channelCount &&
+            bitDepth == other.bitDepth &&
+            bitrateKbps == other.bitrateKbps &&
+            durationMs == other.durationMs &&
+            fileSizeBytes == other.fileSizeBytes &&
+            claimsLossless == other.claimsLossless &&
+            spectrum.contentEquals(other.spectrum) &&
+            cutoffHz == other.cutoffHz &&
+            cutoffSharpnessDb == other.cutoffSharpnessDb &&
+            verdict == other.verdict &&
+            explanation == other.explanation
+    }
 
-    override fun hashCode(): Int = 31 * fileName.hashCode() + spectrum.contentHashCode()
+    override fun hashCode(): Int {
+        var result = fileName.hashCode()
+        result = 31 * result + (mimeType?.hashCode() ?: 0)
+        result = 31 * result + sampleRate
+        result = 31 * result + channelCount
+        result = 31 * result + bitDepth
+        result = 31 * result + bitrateKbps
+        result = 31 * result + durationMs.hashCode()
+        result = 31 * result + fileSizeBytes.hashCode()
+        result = 31 * result + claimsLossless.hashCode()
+        result = 31 * result + spectrum.contentHashCode()
+        result = 31 * result + cutoffHz
+        result = 31 * result + cutoffSharpnessDb.hashCode()
+        result = 31 * result + verdict.hashCode()
+        result = 31 * result + explanation.hashCode()
+        return result
+    }
 }

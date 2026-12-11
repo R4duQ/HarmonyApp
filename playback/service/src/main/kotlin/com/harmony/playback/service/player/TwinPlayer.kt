@@ -145,6 +145,7 @@ class TwinPlayer private constructor(
         set(value) {
             field = value.coerceIn(0, MAX_CROSSFADE_SECONDS)
             if (field == 0) cancel("crossfade off")
+            rescheduleMonitor()
         }
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -152,6 +153,7 @@ class TwinPlayer private constructor(
     private var phase = Phase.IDLE
     private var loadedItem: MediaItem? = null
     private var fadeJob: Job? = null
+    private var monitorJob: Job? = null
 
     /** A song the waiting player couldn't load; it isn't tried again until the song changes. */
     private var failedItem: MediaItem? = null
@@ -183,25 +185,69 @@ class TwinPlayer private constructor(
         twin.second.addListener(Relay(twin.second))
         twin.first.addAnalyticsListener(Probe(twin.first))
         twin.second.addAnalyticsListener(Probe(twin.second))
-        scope.launch { monitor() }
+        syncMonitor()
     }
 
     // ---- The crossfade --------------------------------------------------------------
+
+    private fun syncMonitor() {
+        val want = crossfadeSeconds > 0 && phase != Phase.FADING && eligible(active)
+        if (want) {
+            if (monitorJob?.isActive != true) launchMonitor()
+        } else {
+            monitorJob?.cancel()
+            monitorJob = null
+        }
+    }
+
+    private fun rescheduleMonitor() {
+        monitorJob?.cancel()
+        monitorJob = null
+        if (crossfadeSeconds > 0 && phase != Phase.FADING && eligible(active)) {
+            launchMonitor()
+        }
+    }
+
+    private fun launchMonitor() {
+        var launched: Job? = null
+        launched = scope.launch {
+            try {
+                monitor()
+            } finally {
+                if (monitorJob === launched) monitorJob = null
+            }
+        }
+        monitorJob = launched.takeIf { it.isActive }
+    }
 
     private suspend fun monitor() {
         while (scope.isActive) {
             val player = active
             val window = crossfadeSeconds * 1000L
+            if (window <= 0 || phase == Phase.FADING || !eligible(player)) break
             val duration = player.duration
-            val remaining = if (duration > 0) duration - player.currentPosition else Long.MAX_VALUE
-            if (window > 0 && eligible(player)) {
-                // 1. A few seconds ahead: the other player loads the next song.
-                if (phase == Phase.IDLE && remaining in 1..(window + PRELOAD_MS)) preload()
-                // 2. On time: it starts, and the two fade.
-                if (phase == Phase.LOADED && remaining in 1..window) startFade()
+            val remaining = duration - player.currentPosition
+            if (remaining <= 0L) break
+            // 1. A few seconds ahead: the other player loads the next song.
+            if (phase == Phase.IDLE && remaining in 1..(window + PRELOAD_MS)) preload()
+            // 2. On time: it starts, and the two fade.
+            if (phase == Phase.LOADED && remaining in 1..window) startFade()
+            if (phase == Phase.FADING) break
+            // Nothing to preload for this track (last song or failed item); wait for timeline/track events.
+            if (phase == Phase.IDLE && remaining <= window + PRELOAD_MS) break
+
+            val speed = player.playbackParameters.speed.coerceAtLeast(0.25f)
+            val deadlineThreshold = if (phase == Phase.LOADED) {
+                window + LOOK_AHEAD_MS
+            } else {
+                window + PRELOAD_MS + LOOK_AHEAD_MS
             }
-            // Look often near the fade, so it starts within a frame or two of when it should.
-            delay(if (window > 0 && remaining <= window + PRELOAD_MS + LOOK_AHEAD_MS) NEAR_POLL_MS else FAR_POLL_MS)
+            val delayMs = if (remaining <= deadlineThreshold) {
+                NEAR_POLL_MS
+            } else {
+                ((remaining - deadlineThreshold) / speed).toLong().coerceAtLeast(NEAR_POLL_MS)
+            }
+            delay(delayMs)
         }
     }
 
@@ -293,6 +339,7 @@ class TwinPlayer private constructor(
         } else {
             cancel(silently = true)
             trace.gapless()
+            rescheduleMonitor()
         }
     }
 
@@ -321,6 +368,7 @@ class TwinPlayer private constructor(
         outgoing.stop()
         onActiveChanged?.invoke(incoming)
         announceTurn(oldPosition)
+        rescheduleMonitor()
         trace.announced()
     }
 
@@ -519,7 +567,10 @@ class TwinPlayer private constructor(
 
     override fun clearMediaItems() = mirror({ it.cloneAndClear() }, replacesQueue = true) { it.clearMediaItems() }
 
-    override fun setRepeatMode(repeatMode: Int) = mirror(unchanged) { it.repeatMode = repeatMode }
+    override fun setRepeatMode(repeatMode: Int) {
+        mirror(unchanged) { it.repeatMode = repeatMode }
+        rescheduleMonitor()
+    }
 
     override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) {
         mutating++
@@ -532,6 +583,7 @@ class TwinPlayer private constructor(
             mutating--
         }
         recheckTarget()
+        rescheduleMonitor()
     }
 
     // ---- Settings both players share --------------------------------------------------
@@ -539,11 +591,13 @@ class TwinPlayer private constructor(
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
         standby.playbackParameters = playbackParameters
         active.playbackParameters = playbackParameters
+        rescheduleMonitor()
     }
 
     override fun setPlaybackSpeed(speed: Float) {
         standby.setPlaybackSpeed(speed)
         active.setPlaybackSpeed(speed)
+        rescheduleMonitor()
     }
 
     override fun setPlaylistMetadata(mediaMetadata: MediaMetadata) {
@@ -598,6 +652,7 @@ class TwinPlayer private constructor(
     override fun release() {
         scope.cancel()
         fadeJob = null
+        monitorJob = null
         phase = Phase.IDLE
         listeners.clear()
         twin.first.release()
@@ -633,7 +688,10 @@ class TwinPlayer private constructor(
                 if (phase == Phase.FADING) songEnded(null) else cancel("queue ended")
             }
             if (!isActive && playbackState == Player.STATE_READY && phase == Phase.LOADED) trace.ready()
-            if (isActive) heardState = playbackState
+            if (isActive) {
+                heardState = playbackState
+                syncMonitor()
+            }
             forward { it.onPlaybackStateChanged(playbackState) }
         }
 
@@ -649,7 +707,10 @@ class TwinPlayer private constructor(
                 if (phase == Phase.FADING) trace.outgoingStalled()
                 cancel("outgoing song stopped playing")
             }
-            if (isActive) heardPlaying = isPlaying
+            if (isActive) {
+                heardPlaying = isPlaying
+                syncMonitor()
+            }
             forward { it.onIsPlayingChanged(isPlaying) }
         }
 
@@ -664,6 +725,7 @@ class TwinPlayer private constructor(
                 } else {
                     cancel("another song")
                 }
+                rescheduleMonitor()
             }
             forward { it.onMediaItemTransition(mediaItem, reason) }
         }
@@ -680,11 +742,15 @@ class TwinPlayer private constructor(
             if (isActive && (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT)) {
                 cancel("seek")
             }
+            if (isActive) rescheduleMonitor()
             forward { it.onPositionDiscontinuity(oldPosition, newPosition, reason) }
         }
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-            if (isActive) recheckTarget()
+            if (isActive) {
+                recheckTarget()
+                rescheduleMonitor()
+            }
             forward { it.onTimelineChanged(timeline, reason) }
         }
 
@@ -721,12 +787,19 @@ class TwinPlayer private constructor(
             forward { it.onAvailableCommandsChanged(availableCommands) }
         override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) =
             forward { it.onTrackSelectionParametersChanged(parameters) }
-        override fun onRepeatModeChanged(repeatMode: Int) = forward { it.onRepeatModeChanged(repeatMode) }
-        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) =
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            if (isActive) rescheduleMonitor()
+            forward { it.onRepeatModeChanged(repeatMode) }
+        }
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            if (isActive) rescheduleMonitor()
             forward { it.onShuffleModeEnabledChanged(shuffleModeEnabled) }
+        }
         override fun onPositionDiscontinuity(reason: Int) = forward { it.onPositionDiscontinuity(reason) }
-        override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) =
+        override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+            if (isActive) rescheduleMonitor()
             forward { it.onPlaybackParametersChanged(playbackParameters) }
+        }
         override fun onSeekBackIncrementChanged(seekBackIncrementMs: Long) = forward { it.onSeekBackIncrementChanged(seekBackIncrementMs) }
         override fun onSeekForwardIncrementChanged(seekForwardIncrementMs: Long) =
             forward { it.onSeekForwardIncrementChanged(seekForwardIncrementMs) }

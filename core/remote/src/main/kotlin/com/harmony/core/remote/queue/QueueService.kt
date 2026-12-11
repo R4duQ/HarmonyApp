@@ -25,21 +25,51 @@ class QueueService(
     private val onChange: (QueueState, Long) -> Unit = { _, _ -> },
 ) {
     private val lock = Object()
+    private var notifying = false
+    private var pendingNotify = false
 
     val state: QueueState get() = synchronized(lock) { coordinator.state }
     val revision: Long get() = synchronized(lock) { coordinator.revision }
 
     /** One command, from the computer itself or from a device. */
     fun submit(command: QueueCommand): CommandOutcome {
-        val (outcome, changed) = synchronized(lock) {
+        val outcome = synchronized(lock) {
             val before = coordinator.revision
             val outcome = coordinator.submit(command)
-            val changed = coordinator.revision != before
-            if (changed) lock.notifyAll()
-            outcome to (if (changed) coordinator.state to coordinator.revision else null)
+            if (coordinator.revision != before) {
+                pendingNotify = true
+                lock.notifyAll()
+            }
+            outcome
         }
-        changed?.let { (s, r) -> onChange(s, r) }
+        drainChanges()
         return outcome
+    }
+
+    private fun drainChanges() {
+        var next: Pair<QueueState, Long>? = synchronized(lock) {
+            if (notifying || !pendingNotify) return
+            notifying = true
+            pendingNotify = false
+            coordinator.state to coordinator.revision
+        }
+        while (next != null) {
+            var delivered = false
+            try {
+                onChange(next.first, next.second)
+                delivered = true
+            } finally {
+                next = synchronized(lock) {
+                    if (delivered && pendingNotify) {
+                        pendingNotify = false
+                        coordinator.state to coordinator.revision
+                    } else {
+                        notifying = false
+                        null
+                    }
+                }
+            }
+        }
     }
 
     /** A JSON batch of commands: `{"commands":[...]}` → `{"outcomes":[{"id":..,"outcome":..}]}`. */
@@ -71,7 +101,12 @@ class QueueService(
             while (from == coordinator.revision) {
                 val left = deadline - System.nanoTime() / 1_000_000
                 if (left <= 0) break
-                lock.wait(left)
+                try {
+                    lock.wait(left)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
             }
             coordinator.since(from)
         }

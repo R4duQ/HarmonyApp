@@ -41,9 +41,9 @@ class MicrophoneReader private constructor(
     }
 
     override fun close() {
-        runCatching { record.stop() }
-        record.release()
         effects.forEach { runCatching { it.release() } }
+        runCatching { record.stop() }
+        runCatching { record.release() }
     }
 
     companion object {
@@ -68,7 +68,7 @@ class MicrophoneReader private constructor(
                         AudioRecord(source, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate / 5 * 2))
                     }.getOrElse { if (it is SecurityException) throw it else null } ?: continue
                     if (record.state != AudioRecord.STATE_INITIALIZED) {
-                        record.release()
+                        runCatching { record.release() }
                         continue
                     }
                     return MicrophoneReader(record, rate, withoutVoiceProcessing(record.audioSessionId))

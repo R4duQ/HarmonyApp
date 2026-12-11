@@ -69,15 +69,23 @@ internal class AlbumListeningMonitor(private val player: Player, private val alb
             previous?.join()
             for ((uri, value) in snapshot) {
                 // A storage failure cannot interrupt audio playback; the next pass remains conservative.
-                runCatching { albums.recordListening(uri, value.second, value.first) }
+                try {
+                    albums.recordListening(uri, value.second, value.first)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                }
             }
         }
     }
-    fun stop() {
+    fun stop(timeoutMs: Long = 2_000L) {
         tick(); flush()
         player.removeListener(listener)
         scope.cancel()
-        runBlocking { withTimeoutOrNull(2_000) { writeJob?.join() } }
+        val job = writeJob
+        if (job != null && timeoutMs > 0L) {
+            runBlocking { withTimeoutOrNull(timeoutMs) { job.join() } }
+        }
         writes.cancel()
     }
 }

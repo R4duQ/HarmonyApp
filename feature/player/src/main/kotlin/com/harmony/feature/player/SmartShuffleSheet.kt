@@ -50,6 +50,7 @@ import com.harmony.core.model.MoodFilter
 import com.harmony.core.model.ShuffleMode
 import com.harmony.core.ui.component.Artwork
 import com.harmony.domain.shuffle.model.SmartShuffleStyle
+import java.util.Locale
 
 /**
  * Smart Shuffle control centre.
@@ -482,11 +483,11 @@ private fun brainSummary(t: com.harmony.core.model.ShuffleBrainTelemetry): Strin
     val audit = t.audit ?: return "Audits every queue it builds: artist spacing, skip repulsion, " +
         "echo chamber, vector integrity and transition smoothness."
     val verdict = when {
-        !audit.healthy -> "Last audit: ${audit.verdict.lowercase()}"
+        !audit.healthy -> "Last audit: ${audit.verdict.lowercase(Locale.ROOT)}"
         audit.healedCount > 0 -> "Last audit: all checks pass, ${audit.healedCount} auto-healed"
         else -> "Last audit: all 5 checks pass"
     }
-    return "$verdict · ${"%.0f".format(audit.realVectorPct)}% of ${t.librarySize} songs measured in 24-D"
+    return "$verdict · ${"%.0f".format(Locale.ROOT, audit.realVectorPct)}% of ${t.librarySize} songs measured in 24-D"
 }
 
 // ---------------------------------------------------------------------------
@@ -510,7 +511,7 @@ private fun SheetCard(palette: PlayerPalette, content: @Composable () -> Unit) {
 @Composable
 private fun CardLabel(text: String, palette: PlayerPalette) {
     Text(
-        text.uppercase(),
+        text.uppercase(Locale.ROOT),
         fontSize = 11.sp,
         lineHeight = 15.sp,
         fontWeight = FontWeight.Bold,
@@ -615,7 +616,7 @@ private fun describe(value: Float, low: String, mid: String, high: String): Stri
 }
 
 private fun moodLabel(mood: MoodFilter): String =
-    mood.name.lowercase().replaceFirstChar(Char::uppercase)
+    mood.name.lowercase(Locale.ROOT).replaceFirstChar { it.titlecase(Locale.ROOT) }
 
 private fun styleLabel(style: SmartShuffleStyle): String = when (style) {
     SmartShuffleStyle.BALANCED -> "Balanced"
@@ -650,6 +651,6 @@ private fun summaryLine(
         familiarity < 0.34f -> "leaning fresh"
         else -> "evenly balanced"
     }
-    val moodPart = mood?.let { ", ${moodLabel(it).lowercase()} only" } ?: ""
+    val moodPart = mood?.let { ", ${moodLabel(it).lowercase(Locale.ROOT)} only" } ?: ""
     return "${styleLabel(style)} · $lean$moodPart."
 }

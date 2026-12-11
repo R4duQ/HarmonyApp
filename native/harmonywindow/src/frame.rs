@@ -1,8 +1,8 @@
-use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::hit::{hit, Hit, Rect};
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -86,14 +86,35 @@ fn ht(h: Hit) -> u32 {
 // window's thread: a hook on that thread runs it when a message we send
 // reaches the window.
 
-const JOB_PENDING: u8 = 0;
-const JOB_RUNNING: u8 = 1;
-const JOB_DONE: u8 = 2;
-const JOB_CANCELLED: u8 = 3;
+const JOB_TIMEOUT_MS: u64 = 3_000;
 
-struct Job<'a> {
-    state: AtomicU8,
-    work: UnsafeCell<Option<Box<dyn FnOnce() + 'a>>>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JobState {
+    Pending,
+    Running,
+    Done,
+    Cancelled,
+}
+
+struct Job {
+    state: Mutex<JobState>,
+    done: Condvar,
+    work: Mutex<Option<Box<dyn FnOnce() + Send + 'static>>>,
+}
+
+fn jobs() -> &'static Mutex<HashMap<usize, Arc<Job>>> {
+    static JOBS: OnceLock<Mutex<HashMap<usize, Arc<Job>>>> = OnceLock::new();
+    JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn next_job_id() -> usize {
+    static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
+    loop {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        if id != 0 {
+            return id;
+        }
+    }
 }
 
 fn run_message() -> u32 {
@@ -108,12 +129,27 @@ unsafe extern "system" fn run_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
     if code >= 0 {
         let cwp = &*(lparam as *const CWPSTRUCT);
         if cwp.message == run_message() && cwp.wParam == FRAME_ID && cwp.lParam != 0 {
-            let job = &*(cwp.lParam as *const Job);
-            if job.state.compare_exchange(JOB_PENDING, JOB_RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-                if let Some(work) = (*job.work.get()).take() {
-                    work();
+            let id = cwp.lParam as usize;
+            let job = jobs().lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            if let Some(job) = job {
+                let should_run = {
+                    let mut state = job.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if *state == JobState::Pending {
+                        *state = JobState::Running;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if should_run {
+                    let work = job.work.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    if let Some(work) = work {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+                    }
+                    let mut state = job.state.lock().unwrap_or_else(|e| e.into_inner());
+                    *state = JobState::Done;
+                    job.done.notify_all();
                 }
-                job.state.store(JOB_DONE, Ordering::Release);
             }
         }
     }
@@ -122,23 +158,33 @@ unsafe extern "system" fn run_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 
 /// Runs [f] on the thread that made [hwnd] (right here when that's this
 /// thread). None if that thread doesn't answer within a few seconds.
-unsafe fn on_window_thread<R>(hwnd: HWND, f: impl FnOnce() -> R) -> Option<R> {
+unsafe fn on_window_thread<R: Send + 'static>(
+    hwnd: HWND,
+    f: impl FnOnce(HWND) -> R + Send + 'static,
+) -> Option<R> {
     let thread = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
     if thread == 0 {
         return None;
     }
     if thread == GetCurrentThreadId() {
-        return Some(f());
+        return Some(f(hwnd));
     }
-    let mut out: Option<R> = None;
-    let slot = &mut out as *mut Option<R>;
-    let job = Box::into_raw(Box::new(Job {
-        state: AtomicU8::new(JOB_PENDING),
-        work: UnsafeCell::new(Some(Box::new(move || *slot = Some(f())))),
-    }));
+    let out: Arc<Mutex<Option<R>>> = Arc::new(Mutex::new(None));
+    let out_worker = Arc::clone(&out);
+    let raw_hwnd = hwnd as isize;
+    let job = Arc::new(Job {
+        state: Mutex::new(JobState::Pending),
+        done: Condvar::new(),
+        work: Mutex::new(Some(Box::new(move || {
+            let value = f(raw_hwnd as HWND);
+            *out_worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(value);
+        }))),
+    });
+    let id = next_job_id();
+    jobs().lock().unwrap_or_else(|e| e.into_inner()).insert(id, Arc::clone(&job));
     let hook = SetWindowsHookExW(WH_CALLWNDPROC, Some(run_hook), std::ptr::null_mut(), thread);
     if hook.is_null() {
-        drop(Box::from_raw(job));
+        jobs().lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         return None;
     }
     let mut result = 0usize;
@@ -146,23 +192,42 @@ unsafe fn on_window_thread<R>(hwnd: HWND, f: impl FnOnce() -> R) -> Option<R> {
         hwnd,
         run_message(),
         FRAME_ID,
-        job as LPARAM,
+        id as LPARAM,
         SMTO_NORMAL | SMTO_ABORTIFHUNG,
-        3_000,
+        JOB_TIMEOUT_MS as u32,
         &mut result,
     );
     UnhookWindowsHookEx(hook);
-    match (*job).state.compare_exchange(JOB_PENDING, JOB_CANCELLED, Ordering::AcqRel, Ordering::Acquire) {
-        // It never ran, and now never will: the job is left behind (a few
-        // bytes) in case the hook is reading it this very moment.
-        Ok(_) => None,
-        Err(_) => {
-            while (*job).state.load(Ordering::Acquire) != JOB_DONE {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            drop(Box::from_raw(job));
-            out
+    jobs().lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+
+    let mut state = job.state.lock().unwrap_or_else(|e| e.into_inner());
+    match *state {
+        JobState::Pending => {
+            *state = JobState::Cancelled;
+            drop(state);
+            job.work.lock().unwrap_or_else(|e| e.into_inner()).take();
+            None
         }
+        JobState::Done => out.lock().unwrap_or_else(|e| e.into_inner()).take(),
+        JobState::Running => {
+            let deadline = Instant::now() + Duration::from_millis(JOB_TIMEOUT_MS);
+            while *state == JobState::Running {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                let (guard, timeout) = job.done.wait_timeout(state, remaining).unwrap_or_else(|e| e.into_inner());
+                state = guard;
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+            if *state == JobState::Done {
+                out.lock().unwrap_or_else(|e| e.into_inner()).take()
+            } else {
+                None
+            }
+        }
+        JobState::Cancelled => None,
     }
 }
 
@@ -356,7 +421,7 @@ pub unsafe fn install(hwnd: HWND) -> bool {
         return false;
     }
     let hwnd = root(hwnd);
-    on_window_thread(hwnd, || install_here(hwnd)).unwrap_or(false)
+    on_window_thread(hwnd, |h| install_here(h)).unwrap_or(false)
 }
 
 /// [install], on the window's own thread.
@@ -367,13 +432,15 @@ unsafe fn install_here(hwnd: HWND) -> bool {
         return false;
     }
     cover_children(hwnd);
-    let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-    let wanted = (style & !WS_POPUP) | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
-    if wanted != style {
-        SetWindowLongPtrW(hwnd, GWL_STYLE, wanted as isize);
+    if !with_frame(hwnd, |f| f.full.is_some()).unwrap_or(false) {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let wanted = (style & !WS_POPUP) | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+        if wanted != style {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, wanted as isize);
+        }
+        // Rounded corners on Windows 11 (ignored before it).
+        corners(hwnd, DWMWCP_ROUND);
     }
-    // Rounded corners on Windows 11 (ignored before it).
-    corners(hwnd, DWMWCP_ROUND);
     // The system's shadow, on Windows 10 too.
     let margins = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 1 };
     DwmExtendFrameIntoClientArea(hwnd, &margins);
@@ -419,7 +486,7 @@ pub unsafe fn set_fullscreen(hwnd: HWND, on: bool) -> bool {
         return false;
     }
     let hwnd = root(hwnd);
-    on_window_thread(hwnd, || fullscreen_here(hwnd, on)).unwrap_or(false)
+    on_window_thread(hwnd, move |h| fullscreen_here(h, on)).unwrap_or(false)
 }
 
 /// [set_fullscreen], on the window's own thread. As Windows' own guidance
@@ -497,7 +564,7 @@ unsafe fn fullscreen_here(hwnd: HWND, on: bool) -> bool {
 pub unsafe fn set_caption(hwnd: HWND, height: i32) {
     let hwnd = root(hwnd);
     with_frame(hwnd, |f| f.caption = height.max(0));
-    on_window_thread(hwnd, || cover_children(hwnd));
+    on_window_thread(hwnd, |h| cover_children(h));
 }
 
 /// A part of the title bar that is the app's own (a button, the search
@@ -521,6 +588,9 @@ pub const CLOSE: i32 = 3;
 /// # Safety
 /// [hwnd] must be a window of this process.
 pub unsafe fn command(hwnd: HWND, cmd: i32) -> bool {
+    if hwnd.is_null() || IsWindow(hwnd) == 0 {
+        return false;
+    }
     let sc = match cmd {
         MINIMIZE => SC_MINIMIZE,
         MAXIMIZE => SC_MAXIMIZE,
@@ -573,7 +643,11 @@ pub extern "system" fn Java_com_harmony_desktop_NativeWindow_setHole(
     right: i32,
     bottom: i32,
 ) {
-    guard((), || unsafe { set_hole(hwnd as isize as HWND, index.max(0) as usize, Rect { left, top, right, bottom }) });
+    guard((), || {
+        if let Ok(i) = usize::try_from(index) {
+            unsafe { set_hole(hwnd as isize as HWND, i, Rect { left, top, right, bottom }) };
+        }
+    });
 }
 
 #[no_mangle]

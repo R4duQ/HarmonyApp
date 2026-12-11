@@ -65,9 +65,13 @@ import com.harmony.domain.playback.EqOutput
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.Locale
 import javax.inject.Inject
 
 /**
@@ -126,8 +130,15 @@ class EqualizerViewModel @Inject constructor(
 
     fun setClarityBalance(value: Float) = update { it.copy(clarityBalance = EqClarity.balance(value)) }
 
+    private val updateMutex = Mutex()
+
     private fun update(transform: (EqSettings) -> EqSettings) {
-        viewModelScope.launch { settings.setEq(transform(eq.value)) }
+        viewModelScope.launch {
+            updateMutex.withLock {
+                val current = settings.settings.first().eq
+                settings.setEq(transform(current))
+            }
+        }
     }
 }
 
@@ -332,7 +343,7 @@ private fun AutoCard(eq: EqSettings, status: EqStatus, viewModel: EqualizerViewM
 
 private fun autoTarget(output: EqOutput): String = when (output) {
     EqOutput.PHONE_SPEAKER -> "midrange-focused, no sub-bass lift (phone speaker)"
-    else -> "warm −4.5 dB/octave (${output.label.lowercase()})"
+    else -> "warm −4.5 dB/octave (${output.label.lowercase(Locale.ROOT)})"
 }
 
 /**
@@ -416,7 +427,7 @@ private fun SignalTiles(status: EqStatus, palette: EditorialPalette) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SignalTile("High-pass", "${status.output.highPassHz} Hz", "rumble the output can't play", palette, Modifier.weight(1f))
-            SignalTile("Ceiling", "%.2f dBFS".format(status.output.ceilingDb), "look-ahead limiter", palette, Modifier.weight(1f))
+            SignalTile("Ceiling", "%.2f dBFS".format(Locale.US, status.output.ceilingDb), "look-ahead limiter", palette, Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SignalTile(
@@ -477,7 +488,7 @@ private fun SignalTile(label: String, value: String, detail: String, palette: Ed
             .border(1.dp, palette.line, RoundedCornerShape(16.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        Text(label.uppercase(), fontSize = 10.sp, lineHeight = 13.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.SemiBold, color = palette.muted)
+        Text(label.uppercase(Locale.ROOT), fontSize = 10.sp, lineHeight = 13.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.SemiBold, color = palette.muted)
         Text(
             value,
             fontSize = 20.sp,

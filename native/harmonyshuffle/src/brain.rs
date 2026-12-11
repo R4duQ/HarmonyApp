@@ -10,6 +10,17 @@ use crate::engine::{
 };
 use crate::types::*;
 
+/// Controls how `check_echo_chamber` responds when a draft is monotonous.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EchoPolicy {
+    /// First pass of a redraw-capable generation: boost `w_explore` and ask for a redraw.
+    RetryOnFirstPass,
+    /// Second pass after `RetryOnFirstPass` already boosted `w_explore`.
+    RetrySecondPass,
+    /// Single-pass generation (radio / journey): never boost or redraw; only inject fresh tracks if monotonous.
+    InjectOnly,
+}
+
 /// std::next_permutation: the next lexicographic arrangement, false (and
 /// back to sorted) after the last.
 fn next_permutation(v: &mut [i32]) -> bool {
@@ -63,28 +74,32 @@ impl SmartShuffleEngine {
             }
         }
         // The library itself: every working vector must be finite and unit length.
-        for r in 0..self.size() {
-            let v = &mut self.vectors[r * DIMS..(r + 1) * DIMS];
-            let mut bad = false;
-            let mut norm = 0.0f32;
-            for &x in v.iter() {
-                if !x.is_finite() {
-                    bad = true;
-                } else {
-                    norm += x * x;
+        // `self.vectors` is immutable after `rebuild_vectors()`, so verify once per rebuild.
+        if !self.vectors_verified {
+            for r in 0..self.size() {
+                let v = &mut self.vectors[r * DIMS..(r + 1) * DIMS];
+                let mut bad = false;
+                let mut norm = 0.0f32;
+                for &x in v.iter() {
+                    if !x.is_finite() {
+                        bad = true;
+                    } else {
+                        norm += x * x;
+                    }
+                }
+                if bad || (norm.sqrt() - 1.0).abs() > NORM_TOLERANCE {
+                    non_finite += bad as i32;
+                    if bad || !normalize(v) {
+                        v.fill(0.0);
+                        v[r % DIMS] = 1.0;
+                        self.counts[self.quality[r] as usize] -= 1;
+                        self.quality[r] = VectorQuality::None;
+                        self.counts[0] += 1;
+                    }
+                    check.corrections += 1;
                 }
             }
-            if bad || (norm.sqrt() - 1.0).abs() > NORM_TOLERANCE {
-                non_finite += bad as i32;
-                if bad || !normalize(v) {
-                    v.fill(0.0);
-                    v[r % DIMS] = 1.0;
-                    self.counts[self.quality[r] as usize] -= 1;
-                    self.quality[r] = VectorQuality::None;
-                    self.counts[0] += 1;
-                }
-                check.corrections += 1;
-            }
+            self.vectors_verified = true;
         }
 
         let mut norm = 0.0f32;
@@ -115,11 +130,16 @@ impl SmartShuffleEngine {
 
     /// Runs checks 2, 3, 1 and 5 on `draft` and repairs it in place. Returns
     /// false when the echo-chamber check has raised w_explore by 50% and wants
-    /// the queue drawn again; the engine does so once, with `echo_retry` set,
-    /// and that audit injects fresh tracks if the boost was not enough.
+    /// the queue drawn again. Callers that never redraw (e.g. radio) pass
+    /// `echo_retry = true`, which maps to [`EchoPolicy::InjectOnly`].
     pub(crate) fn run_brain_self_audit(&mut self, draft: &mut Draft, echo_retry: bool) -> bool {
+        let policy = if echo_retry { EchoPolicy::InjectOnly } else { EchoPolicy::RetryOnFirstPass };
+        self.run_brain_self_audit_with_policy(draft, policy)
+    }
+
+    pub(crate) fn run_brain_self_audit_with_policy(&mut self, draft: &mut Draft, policy: EchoPolicy) -> bool {
         self.check_skip_repulsion(draft);
-        if !self.check_echo_chamber(draft, echo_retry) {
+        if !self.check_echo_chamber(draft, policy) {
             return false;
         }
         self.check_anti_clumping(draft);
@@ -153,7 +173,7 @@ impl SmartShuffleEngine {
         if skip.healed {
             check.corrections += 1;
         }
-        let moved = skip.dot_after < skip.dot_before;
+        let moved = skip.dot_after < skip.dot_before || skip.dot_after <= -0.999;
 
         let old_tail: HashSet<i64> = draft.replaced_tail.iter().copied().collect();
         let distinct = |e: &Self, row: i32| {
@@ -182,7 +202,10 @@ impl SmartShuffleEngine {
                 }
                 for k in 0..draft.reserve_rows.len() {
                     let candidate = draft.reserve_rows[k];
-                    if !distinct(self, candidate) || !self.artist_fits(draft, position as i32, candidate, spacing) {
+                    if draft.placed_rows.contains(&candidate)
+                        || !distinct(self, candidate)
+                        || !self.artist_fits(draft, position as i32, candidate, spacing)
+                    {
                         continue;
                     }
                     draft.placed_rows[position] = candidate;
@@ -214,7 +237,7 @@ impl SmartShuffleEngine {
 
     /// Check 3: is the queue monotonous? Average pairwise cosine plus the
     /// Shannon entropy of its artists and sonic zones.
-    fn check_echo_chamber(&mut self, draft: &mut Draft, echo_retry: bool) -> bool {
+    fn check_echo_chamber(&mut self, draft: &mut Draft, policy: EchoPolicy) -> bool {
         let mut check = AuditCheck { threshold: self.weights.echo_threshold, ..Default::default() };
 
         let measure = |e: &Self, rows: &[i32]| {
@@ -234,65 +257,80 @@ impl SmartShuffleEngine {
         };
         let mut average = measure(self, &draft.placed_rows);
 
-        if average > check.threshold && !echo_retry {
+        if average > check.threshold && policy == EchoPolicy::RetryOnFirstPass {
             // First response: +50% exploration and a fresh draw.
             self.explore_boost = 4.0f32.min(self.explore_boost * 1.5);
             self.audit.checks[AuditCheckId::EchoChamber as usize] = check;
             return false;
         }
-        if echo_retry {
+
+        let mut injected = false;
+        if policy == EchoPolicy::RetrySecondPass {
             check.corrections += 1;
-            if average > check.threshold && !draft.fresh_rows.is_empty() {
-                // The boost was not enough: swap the most redundant tracks for the
-                // most explorable songs that sound different.
-                let swaps = 1.max(draft.placed_rows.len().div_ceil(4));
-                let mut centroid = [0.0f32; DIMS];
-                for &r in &draft.placed_rows {
-                    for d in 0..DIMS {
-                        centroid[d] += self.vec(r)[d];
-                    }
+        }
+        if (policy == EchoPolicy::RetrySecondPass || policy == EchoPolicy::InjectOnly)
+            && average > check.threshold
+            && !draft.fresh_rows.is_empty()
+        {
+            // Swap the most redundant tracks for the most explorable songs that sound different.
+            let swaps = 1.max(draft.placed_rows.len().div_ceil(4));
+            let mut centroid = [0.0f32; DIMS];
+            for &r in &draft.placed_rows {
+                for d in 0..DIMS {
+                    centroid[d] += self.vec(r)[d];
                 }
-                normalize(&mut centroid);
-                let spacing = self.effective_spacing(draft);
-                for _ in 0..swaps {
-                    let mut worst = -1i32;
-                    let mut worst_sim = -2.0f32;
-                    for (p, &r) in draft.placed_rows.iter().enumerate() {
-                        let sim = dot(self.vec(r), &centroid);
-                        if sim > worst_sim {
-                            worst_sim = sim;
-                            worst = p as i32;
-                        }
-                    }
-                    if worst < 0 {
-                        break;
-                    }
-                    let mut swapped = false;
-                    for k in 0..draft.fresh_rows.len() {
-                        let candidate = draft.fresh_rows[k];
-                        if draft.placed_rows.contains(&candidate) {
-                            continue;
-                        }
-                        if dot(self.vec(candidate), &centroid) > 0.9 {
-                            continue;
-                        }
-                        if !self.artist_fits(draft, worst, candidate, spacing) {
-                            continue;
-                        }
-                        draft.placed_rows[worst as usize] = candidate;
-                        draft.fresh_rows.remove(k);
-                        check.corrections += 1;
-                        swapped = true;
-                        break;
-                    }
-                    if !swapped {
-                        break;
-                    }
-                }
-                average = measure(self, &draft.placed_rows);
             }
-            check.status = if average > check.threshold { AuditStatus::Failed } else { AuditStatus::Healed };
-        } else if self.explore_boost > 1.0 {
+            normalize(&mut centroid);
+            let spacing = self.effective_spacing(draft);
+            for _ in 0..swaps {
+                let mut worst = -1i32;
+                let mut worst_sim = -2.0f32;
+                for (p, &r) in draft.placed_rows.iter().enumerate() {
+                    let sim = dot(self.vec(r), &centroid);
+                    if sim > worst_sim {
+                        worst_sim = sim;
+                        worst = p as i32;
+                    }
+                }
+                if worst < 0 {
+                    break;
+                }
+                let mut swapped = false;
+                for k in 0..draft.fresh_rows.len() {
+                    let candidate = draft.fresh_rows[k];
+                    if draft.placed_rows.contains(&candidate) {
+                        continue;
+                    }
+                    if dot(self.vec(candidate), &centroid) > 0.9 {
+                        continue;
+                    }
+                    if !self.artist_fits(draft, worst, candidate, spacing) {
+                        continue;
+                    }
+                    draft.placed_rows[worst as usize] = candidate;
+                    draft.fresh_rows.remove(k);
+                    draft.reserve_rows.retain(|&r| r != candidate);
+                    check.corrections += 1;
+                    swapped = true;
+                    injected = true;
+                    break;
+                }
+                if !swapped {
+                    break;
+                }
+            }
+            average = measure(self, &draft.placed_rows);
+        }
+
+        check.status = if average > check.threshold {
+            AuditStatus::Failed
+        } else if check.corrections > 0 {
+            AuditStatus::Healed
+        } else {
+            AuditStatus::Pass
+        };
+
+        if check.status == AuditStatus::Pass && self.explore_boost > 1.0 {
             // Healthy again: let the boost fade.
             self.explore_boost = 1.0f32.max(self.explore_boost * 0.9);
         }
@@ -308,14 +346,18 @@ impl SmartShuffleEngine {
         self.audit.artist_entropy_bits = entropy_bits(&artists, total);
         self.audit.zone_entropy_bits = entropy_bits(&zones, total);
         check.metric = average;
-        let suffix = if echo_retry {
-            if check.status == AuditStatus::Healed {
-                "; w_explore +50%, fresh tracks injected"
-            } else {
-                "; library too uniform to diversify"
+        let suffix = match check.status {
+            AuditStatus::Pass => "",
+            AuditStatus::Failed => "; library too uniform to diversify",
+            AuditStatus::Healed => {
+                if policy == EchoPolicy::RetrySecondPass {
+                    "; w_explore +50%, fresh tracks injected"
+                } else if injected {
+                    "; fresh tracks injected"
+                } else {
+                    ""
+                }
             }
-        } else {
-            ""
         };
         check.detail = format!(
             "avg cosine {}, artist entropy {} bits, zone entropy {} bits{suffix}",
@@ -437,7 +479,7 @@ impl SmartShuffleEngine {
                 // No swap helps: replace the track with one by an artist that fits.
                 for k in 0..draft.reserve_rows.len() {
                     let candidate = draft.reserve_rows[k];
-                    if !self.artist_fits(draft, bad, candidate, spacing) {
+                    if draft.placed_rows.contains(&candidate) || !self.artist_fits(draft, bad, candidate, spacing) {
                         continue;
                     }
                     draft.placed_rows[bad_at] = candidate;
@@ -584,6 +626,9 @@ impl SmartShuffleEngine {
                     let mut bridged = false;
                     for k in 0..draft.reserve_rows.len() {
                         let candidate = draft.reserve_rows[k];
+                        if draft.placed_rows.contains(&candidate) {
+                            continue;
+                        }
                         if previous >= 0 && !pivot && distance(self.vec(previous), self.vec(candidate)) > threshold {
                             continue;
                         }

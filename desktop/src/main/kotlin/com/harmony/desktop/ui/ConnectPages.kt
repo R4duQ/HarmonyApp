@@ -18,7 +18,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,6 +31,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.harmony.core.remote.PhoneLink
 import com.harmony.desktop.DesktopApp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 /*
  * Connect (Figma "Connect", "Pair phone"): where the music plays, the phone
@@ -112,7 +119,7 @@ fun ConnectPage(app: DesktopApp, onOpenPhoneLibrary: () -> Unit, onPair: () -> U
     val settings by app.settingsFlow.collectAsState()
     val reconnecting = link is PhoneLink.Reconnecting
     val outputName = settings.outputDevice?.let { shortOutput(it) } ?: "Speakers"
-    LaunchedEffect(Unit) { app.connect.refresh() }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { app.connect.refresh() } }
     ScrollPage(Modifier.testTag("connect_page")) {
         PageTop("Devices", "Connect") {
             // For testing and reports: what Connect, the shared queue and transfers did, with timings.
@@ -156,7 +163,7 @@ fun PairPage(app: DesktopApp, onBack: () -> Unit, onOpenPhoneLibrary: () -> Unit
     val state by app.connect.state.collectAsState()
     val settings by app.settingsFlow.collectAsState()
     // The code changes once a phone uses it; the host refreshes this state when that happens.
-    LaunchedEffect(Unit) { app.connect.refresh() }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { app.connect.refresh() } }
     ScrollPage(Modifier.testTag("pair_page")) {
         PageTop("Devices", "Pair a phone")
         ConnectCards(app, onOpenPhoneLibrary) {
@@ -230,11 +237,13 @@ private fun ConnectExtras(app: DesktopApp) {
 @Composable
 private fun CacheCard(cache: com.harmony.core.remote.cache.MediaCache, limitGb: Int, setLimit: (Int) -> Unit) {
     val c = LocalHarmonyColors.current
-    var used by remember { mutableLongStateOf(cache.usage()) }
+    val scope = rememberCoroutineScope()
+    var used by remember(cache) { mutableLongStateOf(0L) }
+    var clearing by remember(cache) { mutableStateOf(false) }
     LaunchedEffect(cache) {
         while (true) {
-            used = cache.usage()
-            kotlinx.coroutines.delay(2_000)
+            used = withContext(Dispatchers.IO) { cache.usage() }
+            delay(2_000)
         }
     }
     SurfaceCard(Modifier.padding(top = 24.dp).fillMaxWidth(), padding = PaddingValues(28.dp)) {
@@ -246,12 +255,33 @@ private fun CacheCard(cache: com.harmony.core.remote.cache.MediaCache, limitGb: 
                     fontSize = 14.sp, color = c.muted, modifier = Modifier.padding(top = 12.dp, end = 24.dp),
                 )
             }
-            LabelValue("Used", "%.1f GB".format(used / 1_073_741_824.0), valueSize = 22.sp, valueWeight = FontWeight.Normal, modifier = Modifier.testTag("cache_used"))
+            LabelValue("Used", "%.1f GB".format(Locale.ROOT, used / 1_073_741_824.0), valueSize = 22.sp, valueWeight = FontWeight.Normal, modifier = Modifier.testTag("cache_used"))
         }
         Row(Modifier.padding(top = 18.dp), verticalAlignment = Alignment.CenterVertically) {
             Segments(listOf(1, 2, 5, 10, 20), limitGb, { "$it GB" }, { "cache_limit_$it" }, setLimit)
             Spacer(Modifier.weight(1f))
-            PillButton("Empty", { cache.clear(); used = cache.usage() }, kind = PillKind.Surface, height = 36.dp, tag = "cache_clear")
+            PillButton(
+                "Empty",
+                {
+                    if (!clearing) {
+                        clearing = true
+                        scope.launch {
+                            try {
+                                used = withContext(Dispatchers.IO) {
+                                    cache.clear()
+                                    cache.usage()
+                                }
+                            } finally {
+                                clearing = false
+                            }
+                        }
+                    }
+                },
+                kind = PillKind.Surface,
+                enabled = !clearing,
+                height = 36.dp,
+                tag = "cache_clear",
+            )
         }
     }
 }

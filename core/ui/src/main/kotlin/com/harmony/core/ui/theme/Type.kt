@@ -106,20 +106,22 @@ object RoomType {
  * The Material slots, filled from [RoomType], so stock components and screens
  * that still pick Material roles get the room's scale.
  */
-val HarmonyTypography = Typography(
-    displayLarge = RoomType.display,
-    displayMedium = RoomType.display,
-    displaySmall = RoomType.display,
-    headlineLarge = RoomType.nameXL,
-    headlineMedium = RoomType.nameL,
-    headlineSmall = RoomType.nameM,
-    titleLarge = RoomType.nameL,
-    titleMedium = RoomType.title,
-    titleSmall = RoomType.labelSmall,
-    bodyLarge = RoomType.body,
-    bodyMedium = RoomType.bodySmall,
-    bodySmall = RoomType.micro.copy(fontWeight = FontWeight(400), letterSpacing = 0.2.sp),
-    labelLarge = RoomType.label,
-    labelMedium = RoomType.labelSmall,
-    labelSmall = RoomType.micro,
-)
+val HarmonyTypography: Typography by lazy {
+    Typography(
+        displayLarge = RoomType.display,
+        displayMedium = RoomType.display,
+        displaySmall = RoomType.display,
+        headlineLarge = RoomType.nameXL,
+        headlineMedium = RoomType.nameL,
+        headlineSmall = RoomType.nameM,
+        titleLarge = RoomType.nameL,
+        titleMedium = RoomType.title,
+        titleSmall = RoomType.labelSmall,
+        bodyLarge = RoomType.body,
+        bodyMedium = RoomType.bodySmall,
+        bodySmall = RoomType.micro.copy(fontWeight = FontWeight(400), letterSpacing = 0.2.sp),
+        labelLarge = RoomType.label,
+        labelMedium = RoomType.labelSmall,
+        labelSmall = RoomType.micro,
+    )
+}

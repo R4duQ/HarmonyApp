@@ -37,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -163,11 +164,6 @@ fun RichPlayer(
     val coverScale by animateFloatAsState(if (paused) 0.94f else 1f, tween(340, easing = Gentle))
     val waveAlpha by animateFloatAsState(if (paused) 0.55f else 1f, tween(300, easing = EaseOut))
     val lightAlpha by animateFloatAsState(if (paused) 0.3f else 1f, tween(300, easing = EaseOut))
-    val blink = rememberInfiniteTransition()
-    val blinkAlpha by blink.animateFloat(
-        1f, 1f,
-        infiniteRepeatable(keyframes { durationMillis = 1200; 1f at 0; 1f at 500; 0.3f at 800; 0.3f at 900; 1f at 1200 }, RepeatMode.Restart),
-    )
 
     BoxWithConstraints(
         Modifier
@@ -230,8 +226,7 @@ fun RichPlayer(
                     )
                 }
                 SeekRow(
-                    app, shown, position.value, playing, t, change.running, leavingTimes, leavingBars, waveAlpha,
-                    blinkAlpha = if (paused) blinkAlpha else 1f,
+                    app, shown, position, playing, paused, t, change.running, leavingTimes, leavingBars, waveAlpha,
                     onTimes = { lastTimes = it },
                     onBars = { lastBars = it },
                     modifier = Modifier.padding(top = 7.dp).widthIn(max = 462.dp).fillMaxWidth(),
@@ -255,7 +250,7 @@ fun RichPlayer(
                     volume = if (muted) 0f else settings.volume,
                     open = popover == PlayerPopover.VOLUME,
                     compact = narrow,
-                    onVolume = { app.setVolume((it * 100).roundToInt() / 100f) },
+                    onVolume = { app.setVolumeLimited(it) },
                     onClick = { onPopover(if (popover == PlayerPopover.VOLUME) null else PlayerPopover.VOLUME) },
                 )
                 Spacer(Modifier.width(12.dp))
@@ -446,18 +441,19 @@ private fun Glyph(pause: Boolean, color: Color, modifier: Modifier) {
 private fun SeekRow(
     app: DesktopApp,
     song: NowPlaying?,
-    positionMs: Long,
+    positionState: State<Long>,
     playing: Boolean,
+    paused: Boolean,
     t: Float,
     changing: Boolean,
     leavingTimes: Pair<String, String>,
     leavingBars: FloatArray?,
     waveAlpha: Float,
-    blinkAlpha: Float,
     onTimes: (Pair<String, String>) -> Unit,
     onBars: (FloatArray?) -> Unit,
     modifier: Modifier,
 ) {
+    val positionMs = positionState.value
     val c = LocalHarmonyColors.current
     val duration = song?.durationMs ?: 0L
     val engine by app.player.engineState.collectAsState()
@@ -489,7 +485,7 @@ private fun SeekRow(
     LaunchedEffect(real) { onBars(real) }
 
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        TimeText(elapsedText, leavingTimes.first, t, changing, seekGen, seekAnim, Modifier.width(34.dp).graphicsLayer { alpha = blinkAlpha }, alignEnd = true)
+        ElapsedTimeText(paused, elapsedText, leavingTimes.first, t, changing, seekGen, seekAnim, Modifier.width(34.dp))
         BoxWithConstraints(Modifier.weight(1f).padding(horizontal = 8.dp).height(30.dp)) {
             val barsCount = ((maxWidth.value + 1.2f) / 3.2f).toInt().coerceIn(20, 140)
             Canvas(
@@ -560,6 +556,20 @@ private fun SeekRow(
     }
 }
 
+/** Elapsed time: only runs the pause-blink infinite transition while playback is paused. */
+@Composable
+private fun ElapsedTimeText(paused: Boolean, text: String, old: String, t: Float, changing: Boolean, seekGen: Int, seekAnim: Timeline, modifier: Modifier) {
+    val blinkAlpha = if (paused) {
+        val blink = rememberInfiniteTransition()
+        val a by blink.animateFloat(
+            1f, 1f,
+            infiniteRepeatable(keyframes { durationMillis = 1200; 1f at 0; 1f at 500; 0.3f at 800; 0.3f at 900; 1f at 1200 }, RepeatMode.Restart),
+        )
+        a
+    } else 1f
+    TimeText(text, old, t, changing, seekGen, seekAnim, modifier.graphicsLayer { alpha = blinkAlpha }, alignEnd = true)
+}
+
 /** A time beside the waveform: on a song change the old one rises out and the new one in; on a seek it slides up 5 (Figma "Seek"). */
 @Composable
 private fun TimeText(text: String, old: String, t: Float, changing: Boolean, seekGen: Int, seekAnim: Timeline, modifier: Modifier, alignEnd: Boolean) {
@@ -604,8 +614,6 @@ private fun SignalPill(q: SignalQuality, format: String, oldFormat: String, t: F
     val c = LocalHarmonyColors.current
     val fx = LocalPlayerFx.current
     val press = rememberTimeline(0.4f)
-    val pulse = rememberInfiniteTransition()
-    val glow by pulse.animateFloat(0f, 1f, infiniteRepeatable(tween(800, easing = EaseInOut), RepeatMode.Reverse))
     val ring by animateFloatAsState(if (open) 0.6f else 0f, tween(120))
     val col = q.color(c)
     Row(
@@ -620,16 +628,27 @@ private fun SignalPill(q: SignalQuality, format: String, oldFormat: String, t: F
             .padding(start = 9.dp, end = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Canvas(Modifier.size(8.dp).graphicsLayer { alpha = lightAlpha; val k = if (open) 1f + 0.2f * glow else 1f; scaleX = k; scaleY = k }) {
-            val g = (if (open) 5f + 7f * glow else 5f).dp.toPx()
-            drawCircle(col.copy(alpha = 0.25f), size.minDimension / 2 + g * 0.4f)
-            drawCircle(col)
-        }
+        SignalLight(col, lightAlpha, open)
         Text(q.label.substringBefore(" quality").let { if (q == SignalQuality.HIGH || q == SignalQuality.LOW) q.label.substringBefore(" ") else it }, fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = if (q == SignalQuality.LOSSLESS) c.accent else col, maxLines = 1, modifier = Modifier.padding(start = 7.dp))
         if (!compact && format.isNotBlank()) Box(Modifier.padding(start = 7.dp)) {
             if (changing) MonoText(oldFormat, Modifier.graphicsLayer { alpha = seg(t, 0.30f, 0.42f, 1f, 0f) }, color = (if (q == SignalQuality.LOSSLESS) c.accent else col).copy(alpha = 0.75f))
             MonoText(format, Modifier.graphicsLayer { if (changing) alpha = seg(t, 0.42f, 0.56f, 0f, 1f) }, color = (if (q == SignalQuality.LOSSLESS) c.accent else col).copy(alpha = 0.75f))
         }
+    }
+}
+
+/** The signal quality dot: only pulses while the signal path popover is open. */
+@Composable
+private fun SignalLight(col: Color, lightAlpha: Float, open: Boolean) {
+    val glow = if (open) {
+        val pulse = rememberInfiniteTransition()
+        val g by pulse.animateFloat(0f, 1f, infiniteRepeatable(tween(800, easing = EaseInOut), RepeatMode.Reverse))
+        g
+    } else 0f
+    Canvas(Modifier.size(8.dp).graphicsLayer { alpha = lightAlpha; val k = if (open) 1f + 0.2f * glow else 1f; scaleX = k; scaleY = k }) {
+        val g = (if (open) 5f + 7f * glow else 5f).dp.toPx()
+        drawCircle(col.copy(alpha = 0.25f), size.minDimension / 2 + g * 0.4f)
+        drawCircle(col)
     }
 }
 
@@ -641,7 +660,6 @@ private fun DeviceCapsule(name: String, volume: Float, open: Boolean, compact: B
     val press = rememberTimeline(0.4f)
     val on by animateFloatAsState(if (open) 1f else 0f, tween(120))
     val change by rememberUpdatedState(onVolume)
-    var width by remember { mutableFloatStateOf(1f) }
     Box(
         Modifier
             .onGloballyPositioned { fx.volumeAnchor = it.boundsInRoot() }
@@ -659,12 +677,11 @@ private fun DeviceCapsule(name: String, volume: Float, open: Boolean, compact: B
                 Canvas(
                     Modifier.weight(1f).height(12.dp)
                         .pointerHoverIcon(PointerIcon.Hand)
-                        .pointerInput(Unit) { detectTapGestures { change((it.x / width).coerceIn(0f, 1f)) } }
-                        .pointerInput(Unit) { detectHorizontalDragGestures { ch, _ -> ch.consume(); change((ch.position.x / width).coerceIn(0f, 1f)) } }
+                        .pointerInput(Unit) { detectTapGestures { if (size.width > 0) change((it.x / size.width).coerceIn(0f, 1f)) } }
+                        .pointerInput(Unit) { detectHorizontalDragGestures { ch, _ -> ch.consume(); if (size.width > 0) change((ch.position.x / size.width).coerceIn(0f, 1f)) } }
                         .semantics { contentDescription = "Volume" }
                         .testTag("bar_volume"),
                 ) {
-                    width = size.width
                     val h = 4.dp.toPx(); val mid = size.height / 2
                     drawRoundRect(c.soft, Offset(0f, mid - h / 2), Size(size.width, h), CornerRadius(2.dp.toPx()))
                     val x = size.width * volume.coerceIn(0f, 1f)

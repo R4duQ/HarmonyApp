@@ -38,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -317,10 +318,16 @@ private fun FiltersCard(filter: DiscoveryFilter, genres: List<String>, palette: 
         }
     }
     chooser?.let { kind ->
-        val choices: List<Pair<String, String>> = when (kind) {
-            "Country" -> listOf("" to "Any country") + (listOf("RO", "GB", "US") + Locale.getISOCountries().sortedBy(::countryName)).distinct().map { it to countryName(it) }
-            "Genre" -> listOf("" to "Any genre") + genres.sorted().map { it to it }
-            else -> listOf("" to "No keyword") + listOf("Chill", "Focus", "Workout", "Party", "Melancholic", "Romantic").map { it to it }
+        val choices: List<Pair<String, String>> = remember(kind, genres) {
+            when (kind) {
+                "Country" -> {
+                    val sorted = Locale.getISOCountries().map { it to countryName(it) }.sortedBy { it.second }
+                    val pinned = listOf("RO", "GB", "US").map { it to countryName(it) }
+                    listOf("" to "Any country") + (pinned + sorted).distinctBy { it.first }
+                }
+                "Genre" -> listOf("" to "Any genre") + genres.sorted().map { it to it }
+                else -> listOf("" to "No keyword") + listOf("Chill", "Focus", "Workout", "Party", "Melancholic", "Romantic").map { it to it }
+            }
         }
         ChoiceDialog(kind, choices, custom = kind != "Country", onDismiss = { chooser = null }) { value ->
             onFilter(when (kind) {
@@ -340,12 +347,13 @@ private fun filterSummary(f: DiscoveryFilter) = listOfNotNull(
 @Composable
 private fun ChoiceDialog(title: String, choices: List<Pair<String, String>>, custom: Boolean, onDismiss: () -> Unit, onSelect: (String) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
+    val filteredChoices = remember(choices, query) { choices.filter { it.second.contains(query, true) } }
     AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
         text = {
             Column {
                 OutlinedTextField(query, { query = it.take(60) }, label = { Text(if (custom) "Search or type your own" else "Search") }, singleLine = true)
                 LazyColumn(Modifier.heightIn(max = 330.dp)) {
-                    items(choices.filter { it.second.contains(query, true) }, key = { it.first }) { choice ->
+                    items(filteredChoices, key = { it.first }) { choice ->
                         TextButton(onClick = { onSelect(choice.first) }, modifier = Modifier.fillMaxWidth()) { Text(choice.second, Modifier.fillMaxWidth()) }
                     }
                     if (custom && query.trim().length >= 2 && choices.none { it.second.equals(query.trim(), true) }) item {

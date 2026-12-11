@@ -16,9 +16,11 @@ import com.harmony.domain.shuffle.brain.QueueRequest
 import com.harmony.domain.shuffle.brain.ShuffleBrain
 import com.harmony.domain.shuffle.engine.MoodProfiles
 import com.harmony.domain.shuffle.model.ShuffleConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -60,7 +62,8 @@ class NativeShuffleBrain @Inject constructor(
 
     private val loadLock = Mutex()
     private var snapshot: SnapshotKey? = null
-    private var loadedAt = 0L
+    private var loadedAtNanos = 0L
+    @Volatile
     private var librarySize = 0
     private var config = ShuffleConfig()
     private var perceptual: HashMap<Long, FloatArray> = HashMap()
@@ -93,7 +96,7 @@ class NativeShuffleBrain @Inject constructor(
             val previous = snapshot
             when {
                 previous == null ||
-                    System.currentTimeMillis() - loadedAt >= RELOAD_AFTER_MS ||
+                    System.nanoTime() - loadedAtNanos >= RELOAD_AFTER_NS ||
                     key.songs != previous.songs ||
                     key.vectors.count < previous.vectors.count ||
                     key.analyses < previous.analyses -> load(e, key)
@@ -195,7 +198,7 @@ class NativeShuffleBrain @Inject constructor(
                 val values = measured ?: data.coldStart[song.id]?.toColdStart()
                 values?.copyInto(raw, i * DIMS)
                 quality[i] = qualityOf(measured, values).ordinal.toByte()
-                val artist = song.artist.trim().lowercase()
+                val artist = song.artist.trim().lowercase(Locale.ROOT)
                 // Untagged files ("<unknown>" from MediaStore) are nobody: never clumped together.
                 artists[i] = if (artist.isEmpty() || artist in UNKNOWN_ARTISTS) -1 else artistIds.getOrPut(artist) { artistIds.size }
                 albums[i] = albumIds.getOrPut(song.albumId) { albumIds.size }
@@ -248,7 +251,7 @@ class NativeShuffleBrain @Inject constructor(
         }
         applyTaste(e)
         snapshot = key
-        loadedAt = System.currentTimeMillis()
+        loadedAtNanos = System.nanoTime()
         fullLoads++
     }
 
@@ -329,13 +332,17 @@ class NativeShuffleBrain @Inject constructor(
 
     override suspend fun onTrackStarted(songId: Long): SessionEvent {
         val e = engine ?: return SessionEvent.NONE
-        return withContext(dispatchers.default) { e.onTrackStarted(songId) }
+        return loadLock.withLock {
+            withContext(dispatchers.default) { e.onTrackStarted(songId) }
+        }
     }
 
     override suspend fun onPlaybackOutcome(songId: Long, fraction: Float, atMillis: Long, shufflePick: Boolean): SessionEvent {
         val e = engine ?: return SessionEvent.NONE
-        val (event, learned, bandit) = withContext(dispatchers.default) {
-            Triple(e.onPlaybackOutcome(songId, fraction, atMillis, shufflePick), e.lastLearnedTransition(), e.lastBanditUpdate())
+        val (event, learned, bandit) = loadLock.withLock {
+            withContext(dispatchers.default) {
+                Triple(e.onPlaybackOutcome(songId, fraction, atMillis, shufflePick), e.lastLearnedTransition(), e.lastBanditUpdate())
+            }
         }
         if (learned != null || bandit != null) {
             withContext(dispatchers.io) {
@@ -345,7 +352,7 @@ class NativeShuffleBrain @Inject constructor(
                     if (learned != null && database.markov().count() > MAX_TRANSITIONS) {
                         database.markov().pruneWeakest(MAX_TRANSITIONS / 10)
                     }
-                }
+                }.onFailure { if (it is CancellationException) throw it }
             }
         }
         return event
@@ -353,56 +360,71 @@ class NativeShuffleBrain @Inject constructor(
 
     override suspend fun onManualSelect(songId: Long): SessionEvent {
         val e = engine ?: return SessionEvent.NONE
-        return withContext(dispatchers.default) { e.onManualSelect(songId) }
+        return loadLock.withLock {
+            withContext(dispatchers.default) { e.onManualSelect(songId) }
+        }
     }
 
     override suspend fun resetSession() {
         val e = engine ?: return
-        withContext(dispatchers.default) { e.resetSession() }
+        loadLock.withLock {
+            withContext(dispatchers.default) { e.resetSession() }
+        }
     }
 
     override suspend fun generate(request: QueueRequest): QueuePlan {
         val e = engine ?: return QueuePlan.EMPTY
-        return withContext(dispatchers.default) {
-            val ids = e.generateQueue(
-                currentId = request.currentSongId,
-                prefix = request.prefixIds.toLongArray(),
-                exclude = request.excludeIds.toLongArray(),
-                replacedTail = request.replacedTail.toLongArray(),
-                count = request.count,
-                nowMs = System.currentTimeMillis(),
-                seed = request.seed,
-            )
-            QueuePlan(ids.toList(), e.lastTraces(), e.lastAudit())
+        return loadLock.withLock {
+            withContext(dispatchers.default) {
+                val ids = e.generateQueue(
+                    currentId = request.currentSongId,
+                    prefix = request.prefixIds.toLongArray(),
+                    exclude = request.excludeIds.toLongArray(),
+                    replacedTail = request.replacedTail.toLongArray(),
+                    count = request.count,
+                    nowMs = System.currentTimeMillis(),
+                    seed = request.seed,
+                )
+                QueuePlan(ids.toList(), e.lastTraces(), e.lastAudit())
+            }
         }
     }
 
     override suspend fun mix(request: MixRequest): QueuePlan {
         val e = engine ?: return QueuePlan.EMPTY
-        return withContext(dispatchers.default) {
-            val ids = e.generateRadio(
-                seedId = request.seedSongId,
-                currentId = request.currentSongId,
-                prefix = request.prefixIds.toLongArray(),
-                exclude = request.excludeIds.toLongArray(),
-                count = request.count,
-                nowMs = System.currentTimeMillis(),
-                seed = request.seed,
-            )
-            QueuePlan(ids.toList(), e.lastTraces(), e.lastAudit(), e.lastRadioReport())
+        return loadLock.withLock {
+            withContext(dispatchers.default) {
+                val ids = e.generateRadio(
+                    seedId = request.seedSongId,
+                    currentId = request.currentSongId,
+                    prefix = request.prefixIds.toLongArray(),
+                    exclude = request.excludeIds.toLongArray(),
+                    count = request.count,
+                    nowMs = System.currentTimeMillis(),
+                    seed = request.seed,
+                )
+                QueuePlan(ids.toList(), e.lastTraces(), e.lastAudit(), e.lastRadioReport())
+            }
         }
     }
 
     override suspend fun journeyStep(fromId: Long, toId: Long, t: Float, previousId: Long, exclude: Set<Long>): QueuePlan {
         val e = engine ?: return QueuePlan.EMPTY
-        return withContext(dispatchers.default) {
-            val id = e.journeyStep(fromId, toId, t, previousId, exclude.toLongArray(), System.currentTimeMillis(), System.nanoTime())
-            if (id == null) QueuePlan(emptyList(), emptyList(), e.lastAudit())
-            else QueuePlan(listOf(id), e.lastTraces(), e.lastAudit())
+        return loadLock.withLock {
+            withContext(dispatchers.default) {
+                val id = e.journeyStep(fromId, toId, t, previousId, exclude.toLongArray(), System.currentTimeMillis(), System.nanoTime())
+                if (id == null) QueuePlan(emptyList(), emptyList(), e.lastAudit())
+                else QueuePlan(listOf(id), e.lastTraces(), e.lastAudit())
+            }
         }
     }
 
-    override suspend fun sessionVector(): FloatArray? = engine?.sessionVector()
+    override suspend fun sessionVector(): FloatArray? {
+        val e = engine ?: return null
+        return loadLock.withLock {
+            withContext(dispatchers.default) { e.sessionVector() }
+        }
+    }
 
     override suspend fun librarySize(): Int = librarySize
 
@@ -441,6 +463,7 @@ class NativeShuffleBrain @Inject constructor(
         const val DIMS = SmartShuffleNative.DIMS
         const val ZONES = SmartShuffleNative.ZONES
         const val RELOAD_AFTER_MS = 30 * 60 * 1000L
+        const val RELOAD_AFTER_NS = RELOAD_AFTER_MS * 1_000_000L
         const val MAX_TRANSITIONS = 50_000
         /** Ids per `IN (...)` query: under SQLite's 999-variable limit. */
         const val IN_CHUNK = 900

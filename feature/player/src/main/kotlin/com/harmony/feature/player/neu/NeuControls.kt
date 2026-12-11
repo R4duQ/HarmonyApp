@@ -12,19 +12,23 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -34,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +57,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
@@ -65,7 +71,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -81,6 +86,7 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import com.harmony.core.ui.component.Artwork
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 
@@ -149,6 +155,8 @@ internal fun NeuPressButton(
     Box(
         modifier
             .size(width, height)
+            .graphicsLayer { translationY = sink.toPx() * p }
+            .neuKey(lerp(fill, palette.pressed, p), line, radius)
             .combinedClickable(
                 interactionSource = source,
                 indication = null,
@@ -158,27 +166,20 @@ internal fun NeuPressButton(
                 onClick = onClick,
             )
             .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier
-                .fillMaxSize()
-                .graphicsLayer { translationY = sink.toPx() * p }
-                .neuKey(lerp(fill, palette.pressed, p), line, radius),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                Modifier.graphicsLayer {
-                    translationX = pressedShiftX.toPx() * p
-                    alpha = lerp(1f, pressedAlpha, p)
-                },
-            ) { content(p) }
-        }
+            Modifier.graphicsLayer {
+                translationX = pressedShiftX.toPx() * p
+                alpha = lerp(1f, pressedAlpha, p)
+            },
+        ) { content(p) }
     }
 }
 
 /**
- * Shuffle and repeat (40 dp): On turns the key lavender, the glyph takes the
- * accent and a 3 dp dot shows under it; 180 ms between them.
+ * Shuffle and repeat (40 dp visual key in a 48 dp touch target): On turns the key lavender,
+ * the glyph takes the accent and a 3 dp dot shows under it; 180 ms between them.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -198,6 +199,7 @@ internal fun NeuToggleButton(
     Box(
         modifier
             .size(40.dp)
+            .neuKey(lerp(palette.surface, palette.pressed, p), palette.line, 20.dp)
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -205,13 +207,13 @@ internal fun NeuToggleButton(
                 onLongClick = onLongClick,
                 onClick = onClick,
             )
-            .clearAndSetSemantics { this.contentDescription = contentDescription; role = Role.Button }
-            .neuKey(lerp(palette.surface, palette.pressed, p), palette.line, 20.dp),
+            .clearAndSetSemantics { this.contentDescription = contentDescription; role = Role.Button },
     ) {
-        NeuIcon(glyph, lerp(palette.ink, palette.accent, p), Modifier.offset(11.dp, 11.dp), size = 18.dp)
+        NeuIcon(glyph, lerp(palette.ink, palette.accent, p), Modifier.align(Alignment.Center), size = 18.dp)
         Box(
             Modifier
-                .offset(18.5.dp, 34.dp)
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 3.dp)
                 .size(3.dp)
                 .graphicsLayer { alpha = p }
                 .background(dot, RoundedCornerShape(1.5.dp)),
@@ -220,7 +222,7 @@ internal fun NeuToggleButton(
             Text(
                 badge,
                 style = interStyle(7f, FontWeight.Bold, palette.accent),
-                modifier = Modifier.offset(29.dp, 4.dp).graphicsLayer { alpha = p },
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 4.dp).graphicsLayer { alpha = p },
             )
         }
     }
@@ -239,11 +241,10 @@ internal fun NeuPlayButton(
     palette: NeuPalette,
     modifier: Modifier = Modifier,
 ) {
-    Box(modifier.size(88.dp)) {
+    Box(modifier.size(88.dp), contentAlignment = Alignment.Center) {
         palette.surround?.let { Box(Modifier.fillMaxSize().border(1.dp, it, CircleShape)) }
         Box(
             Modifier
-                .offset(6.dp, 6.dp)
                 .size(76.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -314,51 +315,57 @@ internal fun NeuHeader(
     trailing: @Composable () -> Unit = {},
     menu: @Composable () -> Unit = {},
 ) {
-    Box(modifier.fillMaxWidth().height(76.dp)) {
-        NeuPressButton(
-            onClick = onBack, contentDescription = "Back — collapse player",
-            width = 42.dp, height = 42.dp, radius = 21.dp, palette = palette,
-            pressedShiftX = (-2.5).dp, modifier = Modifier.offset(y = 12.dp),
-        ) { NeuIcon(NeuGlyph.Back, palette.ink) }
-        Column(
-            Modifier.align(Alignment.TopCenter).padding(top = 12.dp, start = 52.dp, end = 52.dp).fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
+    Column(modifier.fillMaxWidth().height(76.dp)) {
+        Row(
+            Modifier.fillMaxWidth().height(64.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                "NOW PLAYING FROM",
-                style = plexStyle(9f, palette.muted, tracking = 0.63.sp),
-                maxLines = 1,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(6.3.dp))
-            Box(contentAlignment = Alignment.Center) {
-                val style = interStyle(12f, FontWeight.Medium, palette.ink)
-                if (outgoingAlbum != null) {
-                    Text(outgoingAlbum, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-                        modifier = Modifier.graphicsLayer { alpha = 1f - settle })
-                }
+            NeuPressButton(
+                onClick = onBack, contentDescription = "Back — collapse player",
+                width = 42.dp, height = 42.dp, radius = 21.dp, palette = palette,
+                pressedShiftX = (-2.5).dp,
+            ) { NeuIcon(NeuGlyph.Back, palette.ink) }
+            Column(
+                Modifier.weight(1f).padding(horizontal = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Text(
-                    albumName ?: "Nothing playing",
-                    style = style,
+                    "NOW PLAYING FROM",
+                    style = plexStyle(9f, palette.muted, tracking = 0.63.sp),
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.graphicsLayer { alpha = if (outgoingAlbum != null) settle else 1f },
                 )
+                Spacer(Modifier.height(6.3.dp))
+                Box(contentAlignment = Alignment.Center) {
+                    val style = interStyle(12f, FontWeight.Medium, palette.ink)
+                    if (outgoingAlbum != null) {
+                        Text(outgoingAlbum, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+                            modifier = Modifier.graphicsLayer { alpha = 1f - settle })
+                    }
+                    Text(
+                        albumName ?: "Nothing playing",
+                        style = style,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.graphicsLayer { alpha = if (outgoingAlbum != null) settle else 1f },
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                trailing()
+                Box {
+                    NeuPressButton(
+                        onClick = onMore, contentDescription = "More options",
+                        width = 42.dp, height = 42.dp, radius = 21.dp, palette = palette,
+                        pressedAlpha = 0.6f,
+                    ) { NeuIcon(NeuGlyph.More, palette.ink) }
+                    menu()
+                }
             }
         }
-        Row(Modifier.align(Alignment.TopEnd).offset(y = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            trailing()
-            Box {
-                NeuPressButton(
-                    onClick = onMore, contentDescription = "More options",
-                    width = 42.dp, height = 42.dp, radius = 21.dp, palette = palette,
-                    pressedAlpha = 0.6f,
-                ) { NeuIcon(NeuGlyph.More, palette.ink) }
-                menu()
-            }
-        }
-        Box(Modifier.offset(y = 64.dp).fillMaxWidth().height(1.dp).background(palette.line))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(palette.line))
+        Spacer(Modifier.height(11.dp))
     }
 }
 
@@ -415,6 +422,10 @@ internal fun NeuRecord(
     albumName: String?,
     palette: NeuPalette,
     modifier: Modifier = Modifier,
+    tuckProvider: (() -> Float)? = null,
+    spinProvider: (() -> Float)? = null,
+    glossProvider: (() -> Float)? = null,
+    settleProvider: (() -> Float)? = null,
 ) {
     val bias = ALBUM_TOP / (ALBUM_SECTION_H - ASSEMBLY_H) * 2f - 1f
     BoxWithConstraints(modifier, contentAlignment = androidx.compose.ui.BiasAlignment(-1f, bias)) {
@@ -423,14 +434,14 @@ internal fun NeuRecord(
             Box(
                 Modifier
                     .offset((RECORD_X * s).dp, (RECORD_Y * s).dp)
-                    .graphicsLayer { translationX = -TUCK_DP * s * density * tuck }
+                    .graphicsLayer { translationX = -TUCK_DP * s * density * (tuckProvider?.invoke() ?: tuck) }
                     .size((RECORD_D * s).dp)
                     .clearAndSetSemantics {},
             ) {
                 RecordDisc(s, palette)
                 // The face that turns: the highlights and the label.
-                Box(Modifier.fillMaxSize().graphicsLayer { rotationZ = spin }) {
-                    Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = gloss }) { drawHighlights(s) }
+                Box(Modifier.fillMaxSize().graphicsLayer { rotationZ = spinProvider?.invoke() ?: spin }) {
+                    Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = glossProvider?.invoke() ?: gloss }) { drawHighlights(s) }
                     Artwork(
                         artworkUri = labelArt,
                         contentDescription = null,
@@ -455,14 +466,16 @@ internal fun NeuRecord(
                 }
             }
             Box(Modifier.size((ASSEMBLY_H * s).dp)) {
-                if (outgoingArt != null || settle < 1f) {
+                if (outgoingArt != null || (settleProvider == null && settle < 1f)) {
                     Artwork(outgoingArt, contentDescription = null, cornerRadius = 0.dp, modifier = Modifier.fillMaxSize())
                 }
                 Artwork(
                     artworkUri = artworkUri,
                     contentDescription = albumName?.let { "Album art for $it" },
                     cornerRadius = 0.dp,
-                    modifier = Modifier.fillMaxSize().graphicsLayer { alpha = if (outgoingArt != null) settle else 1f },
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        alpha = if (outgoingArt != null) (settleProvider?.invoke() ?: settle) else 1f
+                    },
                 )
             }
         }
@@ -472,19 +485,22 @@ internal fun NeuRecord(
 /** The disc, its shadow and its grooves (the parts that don't turn). */
 @Composable
 private fun RecordDisc(s: Float, palette: NeuPalette) {
+    val density = LocalDensity.current.density
+    val shadowPaint = remember(s, palette.recordShadow, density) {
+        android.graphics.Paint().apply {
+            isAntiAlias = true
+            color = palette.recordShadow.toArgb()
+            maskFilter = android.graphics.BlurMaskFilter(
+                blurRadiusPx(12.6f * s, density),
+                android.graphics.BlurMaskFilter.Blur.NORMAL,
+            )
+        }
+    }
     Canvas(Modifier.fillMaxSize()) {
         val unit = size.width / RECORD_D
         val c = Offset(size.width / 2f, size.height / 2f)
         drawIntoCanvas { canvas ->
-            val paint = android.graphics.Paint().apply {
-                isAntiAlias = true
-                color = palette.recordShadow.toArgb()
-                maskFilter = android.graphics.BlurMaskFilter(
-                    blurRadiusPx(12.6f * s, density),
-                    android.graphics.BlurMaskFilter.Blur.NORMAL,
-                )
-            }
-            canvas.nativeCanvas.drawCircle(c.x + 5.4f * unit, c.y + 6.3f * unit, size.width / 2f, paint)
+            canvas.nativeCanvas.drawCircle(c.x + 5.4f * unit, c.y + 6.3f * unit, size.width / 2f, shadowPaint)
         }
         drawCircle(palette.record, radius = size.width / 2f, center = c)
         val sw = 0.585f * unit
@@ -567,7 +583,7 @@ internal fun NeuTitle(
 }
 
 /**
- * The format key ("LOSSLESS", 132 × 36 on a 44 dp target): quality glyph,
+ * The format key ("LOSSLESS", 132 × 36 on a 48 dp touch target): quality glyph,
  * the tag in Plex Mono, a divider and a chevron that turns up while pressed.
  */
 @Composable
@@ -579,30 +595,48 @@ internal fun NeuFormatPill(
     modifier: Modifier = Modifier,
     pressedOverride: Float? = null,
 ) {
-    val upper = label.uppercase()
+    val upper = label.uppercase(Locale.ROOT)
     val style = plexStyle(10f, palette.ink, tracking = 0.7.sp)
-    val measurer = rememberTextMeasurer()
-    val textWidth = with(LocalDensity.current) { remember(upper, palette) { measurer.measure(upper, style).size.width.toDp() } }
-    val width = max(132f, textWidth.value + 79f).dp
     val source = remember { MutableInteractionSource() }
     val p = pressedOverride ?: pressProgress(source, PressTiming.Lossless)
     Box(
         modifier
-            .size(width, 44.dp)
+            .widthIn(min = 132.dp)
+            .height(44.dp)
             .clickable(interactionSource = source, indication = null, role = Role.Button, onClickLabel = "Show audio details", onClick = onClick)
             .semantics { contentDescription = spoken },
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
+        Row(
             Modifier
-                .offset(y = 4.dp)
+                .widthIn(min = 132.dp)
+                .height(36.dp)
                 .graphicsLayer { translationY = 1.dp.toPx() * p }
-                .size(width, 36.dp)
-                .neuKey(lerp(palette.pill, palette.pressed, p), palette.pillLine, 8.dp),
+                .neuKey(lerp(palette.pill, palette.pressed, p), palette.pillLine, 8.dp)
+                .padding(horizontal = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            NeuIcon(NeuGlyph.Lossless, palette.accent, Modifier.offset(11.dp, 11.dp))
-            Text(upper, style = style, maxLines = 1, modifier = Modifier.offset(33.dp, 11.dp))
-            Box(Modifier.offset(width - 31.dp, 10.dp).size(1.dp, 16.dp).background(palette.pillLine))
-            NeuIcon(NeuGlyph.Chevron, palette.muted, Modifier.offset(width - 21.dp, 13.dp).graphicsLayer { rotationZ = 180f * p })
+            Row(
+                Modifier.weight(1f, fill = false),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                NeuIcon(NeuGlyph.Lossless, palette.accent)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    upper,
+                    style = style,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.offset(y = (-1).dp),
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.width(13.dp))
+                Box(Modifier.size(1.dp, 16.dp).background(palette.pillLine))
+                Spacer(Modifier.width(9.dp))
+                NeuIcon(NeuGlyph.Chevron, palette.muted, Modifier.graphicsLayer { rotationZ = 180f * p })
+            }
         }
     }
 }
@@ -613,9 +647,9 @@ internal class AudioFact(val label: String, val value: String)
 /** The details card's four facts: codec, sample rate, bit depth and bitrate ("—" when unknown). */
 internal fun audioFields(format: String?, sampleRateHz: Int?, bitDepth: Int?, kbps: Int?): List<AudioFact> {
     val rate = sampleRateHz?.takeIf { it > 0 }
-    val khz = rate?.let { if (it % 1000 == 0) "${it / 1000} kHz" else "%.1f kHz".format(java.util.Locale.ROOT, it / 1000.0) }
+    val khz = rate?.let { if (it % 1000 == 0) "${it / 1000} kHz" else "%.1f kHz".format(Locale.ROOT, it / 1000.0) }
     return listOf(
-        AudioFact("CODEC", format?.uppercase() ?: "—"),
+        AudioFact("CODEC", format?.uppercase(Locale.ROOT) ?: "—"),
         AudioFact("SAMPLE RATE", khz ?: "—"),
         AudioFact("BIT DEPTH", bitDepth?.takeIf { it > 0 }?.let { "$it-bit" } ?: "—"),
         AudioFact("BITRATE", kbps?.takeIf { it > 0 }?.let { "$it kbps" } ?: "—"),
@@ -668,6 +702,7 @@ internal fun NeuAudioDetails(
     onDismiss: () -> Unit,
 ) {
     val still = com.harmony.core.ui.theme.reducedMotion
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
     val fade = remember { Animatable(0f) }
     val phases = remember { DetailsPhases() }
     var present by remember { mutableStateOf(false) }
@@ -698,7 +733,7 @@ internal fun NeuAudioDetails(
                 .fillMaxSize()
                 .graphicsLayer { alpha = fade.value }
                 .background(palette.scrim)
-                .pointerInput(Unit) { detectTapGestures { onDismiss() } },
+                .pointerInput(Unit) { detectTapGestures { currentOnDismiss() } },
         ) {
             with(density) {
                 NeuAudioDetailsCard(
@@ -711,7 +746,7 @@ internal fun NeuAudioDetails(
 }
 
 /**
- * The card (345 × 154): a lavender square and "AUDIO DETAILS", ×, a rule,
+ * The card (345 × ~154): a lavender square and "AUDIO DETAILS", ×, a rule,
  * then codec and sample rate, bit depth and bitrate in two columns.
  * [phases] carries it from the 49 dp bar to the whole card.
  */
@@ -727,51 +762,105 @@ internal fun NeuAudioDetailsCard(
     val open = phases.open.value
     val primary = phases.primary.value
     val rest = phases.rest.value
-    Box(modifier.size(width, 154.dp)) {
-        Box(
+    Box(
+        modifier
+            .width(width)
+            .graphicsLayer {
+                translationY = 13.dp.toPx() * (1f - open)
+                alpha = 0.86f + 0.14f * open
+            }
+            .clip(RoundedCornerShape(13.dp))
+            .neuKey(palette.pill, palette.pillLine, 13.dp)
+            .pointerInput(Unit) { detectTapGestures { } }
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Audio details: " + fields.joinToString(", ") { "${it.label.lowercase(Locale.ROOT)} ${it.value}" }
+            },
+    ) {
+        Column(
             Modifier
-                .offset(y = (13f * (1f - open)).dp)
-                .size(width, (49f + 105f * open).dp)
-                .graphicsLayer { alpha = 0.86f + 0.14f * open }
-                .clip(RoundedCornerShape(13.dp))
-                .neuKey(palette.pill, palette.pillLine, 13.dp)
-                .pointerInput(Unit) { detectTapGestures { } }
-                .semantics(mergeDescendants = true) {
-                    contentDescription = "Audio details: " + fields.joinToString(", ") { "${it.label.lowercase()} ${it.value}" }
-                },
+                .fillMaxWidth()
+                .height((48f + 106f * open).dp),
         ) {
-            Box(Modifier.offset(16.dp, 21.dp).size(7.dp).background(palette.accent, RoundedCornerShape(2.dp)))
-            Text("AUDIO DETAILS", style = plexStyle(11f, palette.ink, tracking = 0.33.sp), modifier = Modifier.offset(31.dp, 17.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(47.dp)
+                    .padding(start = 16.dp, end = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(7.dp).background(palette.accent, RoundedCornerShape(2.dp)))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "AUDIO DETAILS",
+                    style = plexStyle(11f, palette.ink, tracking = 0.33.sp),
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onDismiss)
+                        .semantics { contentDescription = "Close audio details" },
+                    contentAlignment = Alignment.Center,
+                ) { NeuIcon(NeuGlyph.Close, palette.ink) }
+            }
             Box(
                 Modifier
-                    .offset(width - 50.dp, 3.dp)
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = onDismiss)
-                    .semantics { contentDescription = "Close audio details" },
-            ) { NeuIcon(NeuGlyph.Close, palette.ink, Modifier.offset(14.dp, 14.dp)) }
-            Box(Modifier.offset(16.dp, 47.dp).size(width - 32.dp, 1.dp).graphicsLayer { alpha = open }.background(palette.pillLine))
-            val half = (width.value / 2f).dp
-            Box(Modifier.offset(half - 0.5.dp, 58.dp).size(1.dp, 76.dp).graphicsLayer { alpha = primary }.background(palette.pillLine))
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .height(1.dp)
+                    .graphicsLayer { alpha = open }
+                    .background(palette.pillLine),
+            )
             @Composable
-            fun Fact(f: AudioFact?, x: Dp, y: Float, alpha: Float, accent: Boolean = false) {
+            fun Fact(f: AudioFact?, alpha: Float, accent: Boolean = false) {
                 if (f == null) return
-                Box(Modifier.offset(x, y.dp).graphicsLayer { this.alpha = alpha }) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            this.alpha = alpha
+                            translationY = 8.dp.toPx() * (1f - alpha)
+                        },
+                ) {
                     Text(f.label, style = plexStyle(9f, palette.muted, tracking = 0.27.sp), maxLines = 1)
+                    Spacer(Modifier.height(3.dp))
                     Text(
                         f.value,
                         style = plexStyle(15f, if (accent) palette.accent else palette.ink),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.offset(y = 13.dp).width(half - 26.dp),
                     )
                 }
             }
-            val right = half + 8.5.dp
-            Fact(fields.getOrNull(0), 16.dp, 65f - 8f * primary, primary, accent = true)
-            Fact(fields.getOrNull(1), right, 65f - 8f * primary, primary)
-            Fact(fields.getOrNull(2), 16.dp, 108f - 8f * rest, rest)
-            Fact(fields.getOrNull(3), right, 108f - 8f * rest, rest)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 14.dp),
+            ) {
+                Column(
+                    Modifier.weight(1f).padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(11.dp),
+                ) {
+                    Fact(fields.getOrNull(0), primary, accent = true)
+                    Fact(fields.getOrNull(2), rest)
+                }
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .width(1.dp)
+                        .graphicsLayer { alpha = primary }
+                        .background(palette.pillLine),
+                )
+                Column(
+                    Modifier.weight(1f).padding(start = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(11.dp),
+                ) {
+                    Fact(fields.getOrNull(1), primary)
+                    Fact(fields.getOrNull(3), rest)
+                }
+            }
         }
     }
 }
@@ -806,7 +895,12 @@ internal fun NeuTimeCard(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     level: Float = 0f,
+    progressProvider: (() -> Float)? = null,
+    levelProvider: (() -> Float)? = null,
 ) {
+    val currentOnScrub by rememberUpdatedState(onScrub)
+    val currentOnScrubFinished by rememberUpdatedState(onScrubFinished)
+    val currentOnScrubCancel by rememberUpdatedState(onScrubCancel)
     val fraction = progress.coerceIn(0f, 1f)
     val timeSize = if (compact) 36f else 56f
     val drop = if (compact) 20f else 0f
@@ -842,23 +936,34 @@ internal fun NeuTimeCard(
                 .semantics {
                     contentDescription = "Playback position"
                     progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
-                    setProgress { target -> onScrubFinished(target.coerceIn(0f, 1f)); true }
+                    setProgress { target -> currentOnScrubFinished(target.coerceIn(0f, 1f)); true }
                 }
                 .pointerInput(Unit) {
-                    detectTapGestures { offset -> onScrubFinished(((offset.x - 14.dp.toPx()) / (size.width - 28.dp.toPx())).coerceIn(0f, 1f)) }
+                    detectTapGestures { offset ->
+                        val trackWidth = size.width - 28.dp.toPx()
+                        if (trackWidth > 0f) {
+                            currentOnScrubFinished(((offset.x - 14.dp.toPx()) / trackWidth).coerceIn(0f, 1f))
+                        }
+                    }
                 }
                 .pointerInput(Unit) {
                     var x = 0f
-                    fun at(v: Float) = ((v - 14.dp.toPx()) / (size.width - 28.dp.toPx())).coerceIn(0f, 1f)
+                    fun at(v: Float): Float? {
+                        val trackWidth = size.width - 28.dp.toPx()
+                        return if (trackWidth > 0f) ((v - 14.dp.toPx()) / trackWidth).coerceIn(0f, 1f) else null
+                    }
                     detectHorizontalDragGestures(
-                        onDragStart = { start -> x = start.x; onScrub(at(x)) },
+                        onDragStart = { start ->
+                            x = start.x
+                            at(x)?.let { currentOnScrub(it) }
+                        },
                         onHorizontalDrag = { change, amount ->
                             change.consume()
                             x += amount
-                            onScrub(at(x))
+                            at(x)?.let { currentOnScrub(it) }
                         },
-                        onDragEnd = { onScrubFinished(at(x)) },
-                        onDragCancel = { onScrubCancel() },
+                        onDragEnd = { at(x)?.let { currentOnScrubFinished(it) } },
+                        onDragCancel = { currentOnScrubCancel() },
                     )
                 },
         ) {
@@ -867,18 +972,20 @@ internal fun NeuTimeCard(
                 // The baseline, 1 dp, under the bars' feet.
                 drawRect(palette.line, topLeft = Offset(14f * u, 36f * u), size = Size(size.width - 28f * u, 1f * u))
                 if (waveform.isEmpty()) return@Canvas
+                val drawFraction = (progressProvider?.invoke() ?: progress).coerceIn(0f, 1f)
+                val drawLevel = levelProvider?.invoke() ?: level
                 val barW = 2.15f * u
                 val step = 4.7f * u
                 val inset = 14f * u
                 val count = ((size.width - 2 * inset - barW) / step).toInt().coerceAtLeast(0) + 1
                 val base = 37f * u
-                val playhead = fraction * (count - 1)
+                val playhead = drawFraction * (count - 1)
                 for (i in 0 until count) {
                     val src = waveform[(i.toFloat() / count * waveform.size).toInt().coerceIn(0, waveform.lastIndex)]
                     val near = (1f - kotlin.math.abs(i - playhead) / 4f).coerceIn(0f, 1f)
-                    val v = (src * (1f + 0.35f * level * near * near)).coerceIn(0f, 1f)
+                    val v = (src * (1f + 0.35f * drawLevel * near * near)).coerceIn(0f, 1f)
                     val h = max(7f * u, v * 34.3f * u)
-                    val played = (i + 0.5f) / count <= fraction
+                    val played = (i + 0.5f) / count <= drawFraction
                     drawRoundRect(
                         if (played) palette.accent else palette.waveRest,
                         topLeft = Offset(inset + i * step, base - h),
@@ -909,14 +1016,18 @@ internal fun NeuMixButton(text: String, palette: NeuPalette, onClick: () -> Unit
         sink = 1.dp,
         modifier = modifier,
     ) {
-        Box(Modifier.size(309.dp, 50.dp)) {
-            NeuIcon(NeuGlyph.Spark, palette.accent, Modifier.offset(18.dp, 15.dp))
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            NeuIcon(NeuGlyph.Spark, palette.accent)
+            Spacer(Modifier.width(13.dp))
             Text(
                 text,
                 style = interStyle(13f, FontWeight.SemiBold, palette.ink),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.offset(51.dp, 16.dp).padding(end = 70.dp),
+                modifier = Modifier.weight(1f),
             )
         }
     }
@@ -932,54 +1043,55 @@ internal class NeuTool(
     val clickLabel: String? = null,
 )
 
-/** The listening tools (Queue, Steer, where it plays, Sound): 89 dp apart, centred. */
+/** The listening tools (Queue, Steer, where it plays, Sound): evenly distributed across the width. */
 @Composable
 internal fun NeuTools(tools: List<NeuTool>, palette: NeuPalette, modifier: Modifier = Modifier) {
     val large = LocalDensity.current.fontScale > 1.3f
-    // 89 dp apart whatever the width: the outer labels may reach into the page's margins, as in the frame.
-    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Row(Modifier.requiredWidth((89 * tools.size).dp)) {
-            tools.forEach { tool ->
-                val source = remember { MutableInteractionSource() }
-                val p = pressProgress(source, PressTiming.Standard)
-                Column(
-                    Modifier
-                        .width(89.dp)
-                        .clickable(
-                            interactionSource = source,
-                            indication = null,
-                            role = Role.Button,
-                            onClickLabel = tool.clickLabel,
-                            onClick = tool.onClick,
-                        )
-                        .semantics(mergeDescendants = true) {},
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    val tint = if (tool.active) palette.accent else palette.ink
-                    Box(
-                        Modifier
-                            .size(42.dp, 34.dp)
-                            .graphicsLayer { translationY = 1.5.dp.toPx() * p }
-                            .neuKey(lerp(if (tool.active) palette.pressed else palette.surface, palette.pressed, p), palette.line, 17.dp),
-                    ) {
-                        val icon = Modifier.offset(11.dp, 7.dp)
-                        when {
-                            tool.glyph != null -> NeuIcon(tool.glyph, tint, icon)
-                            tool.vector != null -> Icon(tool.vector, contentDescription = null, tint = tint, modifier = icon.size(20.dp))
-                        }
-                    }
-                    Spacer(Modifier.height(9.dp))
-                    Text(
-                        tool.label,
-                        style = interStyle(10f, FontWeight.Medium, if (tool.active) palette.accent else palette.muted),
-                        maxLines = if (large) 2 else 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.width(86.dp),
+    Row(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+    ) {
+        tools.forEach { tool ->
+            val source = remember { MutableInteractionSource() }
+            val p = pressProgress(source, PressTiming.Standard)
+            Column(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clickable(
+                        interactionSource = source,
+                        indication = null,
+                        role = Role.Button,
+                        onClickLabel = tool.clickLabel,
+                        onClick = tool.onClick,
                     )
-                    // The row is 60 in the frame: 34 key, 9, the 13 label, 4.
-                    Spacer(Modifier.height(4.dp))
+                    .semantics(mergeDescendants = true) {},
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                val tint = if (tool.active) palette.accent else palette.ink
+                Box(
+                    Modifier
+                        .size(42.dp, 34.dp)
+                        .graphicsLayer { translationY = 1.5.dp.toPx() * p }
+                        .neuKey(lerp(if (tool.active) palette.pressed else palette.surface, palette.pressed, p), palette.line, 17.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when {
+                        tool.glyph != null -> NeuIcon(tool.glyph, tint)
+                        tool.vector != null -> Icon(tool.vector, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                    }
                 }
+                Spacer(Modifier.height(9.dp))
+                Text(
+                    tool.label,
+                    style = interStyle(10f, FontWeight.Medium, if (tool.active) palette.accent else palette.muted),
+                    maxLines = if (large) 2 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                )
+                // The row is 60 in the frame: 34 key, 9, the 13 label, 4.
+                Spacer(Modifier.height(4.dp))
             }
         }
     }

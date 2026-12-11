@@ -1,15 +1,12 @@
 package com.harmony.core.ui.component
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,14 +31,13 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,14 +48,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -69,7 +62,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.harmony.core.model.Song
-import kotlinx.coroutines.launch
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.platform.LocalFocusManager
@@ -199,7 +191,7 @@ fun GlassSearchBar(
                 Row(
                     Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 14.dp),
+                        .padding(start = 14.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
@@ -223,7 +215,7 @@ fun GlassSearchBar(
                                 .fillMaxWidth()
                                 .focusRequester(focusRequester),
                             singleLine = true,
-                            textStyle = TextStyle(color = palette.ink, fontSize = 15.sp),
+                            textStyle = LocalTextStyle.current.copy(color = palette.ink, fontSize = 15.sp),
                             cursorBrush = SolidColor(if (cyber) CyberGlassColors.Cyan else palette.ink),
                             // Search action, and it actually dismisses. The
                             // field had no imeAction at all, so the key read
@@ -243,10 +235,7 @@ fun GlassSearchBar(
                             ),
                         )
                     }
-                    IconButton(
-                        onClick = onClear,
-                        modifier = Modifier.size(28.dp),
-                    ) {
+                    IconButton(onClick = onClear) {
                         Icon(
                             Icons.Rounded.Close,
                             contentDescription = "Clear search",
@@ -307,6 +296,7 @@ fun GlassCircleButton(
     Box(
         modifier = modifier
             .size(size)
+            .semantics { this.contentDescription = contentDescription }
             // Cyber-Glass: a soft glowing ring, brighter while the button is on.
             .then(
                 if (cyber) Modifier.neonGlow(CyberGlassColors.Cyan, 6.dp, (if (filled) 0.40f else 0.16f) * CyberGlassColors.Glow)
@@ -327,11 +317,6 @@ fun GlassCircleButton(
             ) { content() }
         }
     }
-    // contentDescription is applied by the caller's semantics when needed;
-    // kept in the signature so this stays swap-compatible with
-    // EditorialCircleButton.
-    @Suppress("UNUSED_EXPRESSION")
-    contentDescription
 }
 
 // ---------------------------------------------------------------------------
@@ -605,112 +590,31 @@ fun GlassSongCard(
         return
     }
 
-    val scope = rememberCoroutineScope()
-    val haptics = LocalHapticFeedback.current
-    val offsetX = remember { Animatable(0f) }
-    var rowWidth by remember { mutableIntStateOf(1) }
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .onSizeChanged { rowWidth = it.width },
+    val revealInk = if (palette.isCyberGlass) CyberGlassColors.Cyan else palette.ink
+    val revealBg = if (palette.isCyberGlass) CyberGlassColors.Surface else glassFill(palette, strength = 0.5f)
+    SwipeToQueueRow(
+        onQueue = onSwipeToQueue,
+        revealBackground = revealBg,
+        revealContentColor = revealInk,
+        modifier = modifier,
+        labelStyle = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+        icon = Icons.Rounded.QueueMusic,
+        iconSize = 20.dp,
+        labelStartPadding = 10.dp,
     ) {
-        // Behind-the-row affordance, revealed as the row slides right. Tinted
-        // from the section palette rather than a fixed accent, same as every
-        // other glass surface, so it belongs to whichever screen it's on.
-        val progress = (offsetX.value / (rowWidth * SwipeQueueFraction)).coerceIn(0f, 1f)
-        val revealInk = if (palette.isCyberGlass) CyberGlassColors.Cyan else palette.ink
-        if (offsetX.value > 1f) {
-            Row(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(if (palette.isCyberGlass) CyberGlassColors.Surface else glassFill(palette, strength = 0.5f))
-                    .padding(horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Start,
-            ) {
-                Icon(
-                    Icons.Rounded.QueueMusic,
-                    contentDescription = null,
-                    tint = revealInk,
-                    modifier = Modifier.graphicsLayer {
-                        // Icon settles in as the threshold approaches, so the
-                        // commit point is legible before you let go.
-                        scaleX = 0.7f + 0.3f * progress
-                        scaleY = 0.7f + 0.3f * progress
-                        alpha = progress
-                    }.size(20.dp),
-                )
-                Text(
-                    "Play next",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = revealInk,
-                    modifier = Modifier
-                        .padding(start = 10.dp)
-                        .graphicsLayer { alpha = progress },
-                )
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .graphicsLayer { translationX = offsetX.value }
-                .pointerInput(song.id) {
-                    var total = 0f
-                    var committed = false
-                    detectHorizontalDragGestures(
-                        onDragStart = { total = 0f; committed = false },
-                        onHorizontalDrag = { change, amount ->
-                            change.consume()
-                            // Right-only: a leftward drag stays at rest so the
-                            // gesture can't be triggered by accident in the
-                            // opposite direction.
-                            total = (total + amount).coerceAtLeast(0f)
-                            scope.launch { offsetX.snapTo(total) }
-                            if (!committed && total >= rowWidth * SwipeQueueFraction) {
-                                committed = true
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            }
-                        },
-                        onDragEnd = {
-                            val shouldQueue = total >= rowWidth * SwipeQueueFraction
-                            scope.launch {
-                                if (shouldQueue) {
-                                    onSwipeToQueue()
-                                    // Brief settle at the threshold so the
-                                    // confirmation is visible, then return.
-                                    offsetX.animateTo(rowWidth * SwipeQueueFraction, tween(90))
-                                }
-                                offsetX.animateTo(
-                                    0f,
-                                    spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-                                )
-                            }
-                        },
-                        onDragCancel = {
-                            scope.launch { offsetX.animateTo(0f) }
-                        },
-                    )
-                },
-        ) {
-            GlassSongRowContent(
-                song = song,
-                palette = palette,
-                onClick = onClick,
-                modifier = Modifier,
-                onPlayNext = onPlayNext,
-                onAddToPlaylist = onAddToPlaylist,
-                onRemove = onRemove,
-                removeLabel = removeLabel,
-                dragHandle = dragHandle,
-            )
-        }
+        GlassSongRowContent(
+            song = song,
+            palette = palette,
+            onClick = onClick,
+            modifier = Modifier,
+            onPlayNext = onPlayNext,
+            onAddToPlaylist = onAddToPlaylist,
+            onRemove = onRemove,
+            removeLabel = removeLabel,
+            dragHandle = dragHandle,
+        )
     }
 }
-
-/** Fraction of the row width a swipe must cross to commit "add to queue". */
-private const val SwipeQueueFraction = 0.32f
 
 @Composable
 private fun GlassSongRowContent(
@@ -736,7 +640,7 @@ private fun GlassSongRowContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(role = Role.Button, onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(start = 16.dp, end = if (hasMenu) 4.dp else 16.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (dragHandle != null) {
@@ -793,10 +697,7 @@ private fun GlassSongRowContent(
             )
             if (hasMenu) {
                 Box {
-                    IconButton(
-                        onClick = { menuOpen = true },
-                        modifier = Modifier.size(32.dp),
-                    ) {
+                    IconButton(onClick = { menuOpen = true }) {
                         Icon(
                             Icons.Rounded.MoreVert,
                             contentDescription = "More options for ${song.title}",
@@ -871,7 +772,7 @@ fun TrackListItem(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(role = Role.Button, onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(start = 16.dp, end = if (hasMenu) 4.dp else 16.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (dragHandle != null) {
@@ -918,10 +819,7 @@ fun TrackListItem(
             )
             if (hasMenu) {
                 Box {
-                    IconButton(
-                        onClick = { menuOpen = true },
-                        modifier = Modifier.size(32.dp),
-                    ) {
+                    IconButton(onClick = { menuOpen = true }) {
                         Icon(
                             Icons.Rounded.MoreVert,
                             contentDescription = "More options for ${song.title}",

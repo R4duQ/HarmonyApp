@@ -54,6 +54,20 @@ const PI: f32 = std::f32::consts::PI;
 pub const MIN_SAMPLE_RATE: i32 = 8_000;
 pub const MAX_SAMPLE_RATE: i32 = 384_000;
 
+/// Input ceiling (+24 dBFS): no real PCM exceeds this; a corrupt frame might.
+const INPUT_LIMIT: f32 = 16.0;
+
+#[inline]
+fn sanitize_sample(s: f32) -> f32 {
+    if !s.is_finite() {
+        0.0
+    } else if s.abs() > INPUT_LIMIT {
+        s.clamp(-INPUT_LIMIT, INPUT_LIMIT)
+    } else {
+        s
+    }
+}
+
 // ------------------------------------------------------------------ FFT
 // Iterative radix-2 Cooley-Tukey on split re/im. 2048-point real input; a
 // split-radix real FFT would be ~2x faster, but decoding is the bottleneck, so
@@ -364,7 +378,8 @@ impl Analyzer {
 
     /// Feeds mono float PCM in [-1, 1]. Any length, including zero.
     pub fn process(&mut self, samples: &[f32]) {
-        for &s in samples {
+        for &raw in samples {
+            let s = sanitize_sample(raw);
             // Full-signal accumulators.
             self.sum_squares += s as f64 * s as f64;
             self.peak = self.peak.max(s.abs());
@@ -389,7 +404,7 @@ impl Analyzer {
         let mut remaining = samples;
         while !remaining.is_empty() {
             let take = remaining.len().min(FFT_SIZE - self.pending.len());
-            self.pending.extend_from_slice(&remaining[..take]);
+            self.pending.extend(remaining[..take].iter().map(|&s| sanitize_sample(s)));
             remaining = &remaining[take..];
             if self.pending.len() == FFT_SIZE {
                 let frame = std::mem::take(&mut self.pending);
@@ -477,11 +492,15 @@ impl Analyzer {
         let mut bands = 0;
         let nyquist = sr as f32 / 2.0;
         let mut lo = 200.0f32;
-        while lo < nyquist && bands < 6 {
+        for _ in 0..6 {
+            if lo >= nyquist {
+                break;
+            }
             let b0 = (lo * FFT_SIZE as f32 / sr as f32) as i32;
             let b1 = ((lo * 2.0 * FFT_SIZE as f32 / sr as f32) as i32).min(NUM_BINS as i32 - 1);
             if b1 - b0 < 4 {
-                break;
+                lo *= 2.0;
+                continue;
             }
             let (mut mx, mut mn) = (0.0f32, 1e9f32);
             for &m in &self.magnitude[b0 as usize..=b1 as usize] {

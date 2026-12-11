@@ -18,6 +18,7 @@ import com.harmony.domain.analysis.repository.AcousticVectorStore
 import com.harmony.domain.analysis.repository.AnalysisEvent
 import com.harmony.domain.analysis.repository.AnalysisRepository
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import javax.inject.Inject
@@ -135,9 +136,7 @@ class AnalysisRepositoryImpl @Inject constructor(
     }.flowOn(BackgroundPriorityDispatchers.analysis)
 
     private suspend fun awaitPlaybackIdle() {
-        while (playback.playerState.value.isPlaying) {
-            kotlinx.coroutines.delay(PLAYBACK_IDLE_POLL_MS)
-        }
+        playback.playerState.first { !it.isPlaying }
     }
 
     private fun AnalysisResult.toEntity() = AnalysisResultEntity(
@@ -146,7 +145,7 @@ class AnalysisRepositoryImpl @Inject constructor(
         analysisVersion = FeatureLayout.ANALYSIS_VERSION,
         bpm = raw.bpm.takeIf { it > 0f },
         beatConfidence = raw.beatConfidence.takeIf { raw.bpm > 0f },
-        musicalKey = raw.keyIndex.takeIf { it >= 0 }?.let { KEY_NAMES[it] },
+        musicalKey = KEY_NAMES.getOrNull(raw.keyIndex),
         isMajor = raw.isMajor,
         rms = raw.rms,
         lufs = raw.lufs,
@@ -169,9 +168,8 @@ class AnalysisRepositoryImpl @Inject constructor(
         embeddingBlob = EmbeddingCodec.encode(embedding),
     )
 
-   private companion object {
+    private companion object {
         val KEY_NAMES = listOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
         const val MAX_ANALYZED_US = 4L * 60 * 1_000_000 // 4 minutes
-        const val PLAYBACK_IDLE_POLL_MS = 3_000L
     }
 }

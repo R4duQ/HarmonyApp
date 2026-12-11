@@ -13,7 +13,12 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollAction
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import com.harmony.core.model.MixSource
 import com.harmony.core.model.MixState
 import com.harmony.core.model.PlayerState
@@ -231,6 +236,84 @@ class QueueSheetInteractionTest {
         }
         assertEquals(expected, player.upcomingTags())
         assertEquals(41, player.entries.size)
+    }
+
+    @Test fun dragFromScrolledDownQueueAutoScrollsToTrueTop() {
+        val player = show(*(listOf("Now") + (1..30).map { "S$it" }).toTypedArray())
+        // Scroll far enough down that S1 is well off-screen above the viewport.
+        rule.onNode(hasScrollAction()).performScrollToNode(hasContentDescription("Reorder S22"))
+        rule.waitForIdle()
+        assertFalse("S1 should be scrolled out of view before dragging", "S1" in shown())
+
+        val step = rowHeight()
+        val firstVisibleBeforeDrag = shown().first()
+        val node = handle("S20")
+        // Drag S20 up to (and past) the top of the visible queue viewport.
+        val travelUp = (shown().indexOf("S20") + 2).coerceAtLeast(3) * step
+        node.performTouchInput {
+            down(center)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 100)
+            repeat(12) {
+                moveBy(Offset(0f, -travelUp / 12f))
+                advanceEventTime(16)
+            }
+        }
+        // Hold the finger at the top edge while the list auto-scrolls all the way to index 0.
+        rule.mainClock.advanceTimeBy(3_500)
+        rule.waitForIdle()
+        node.performTouchInput { up() }
+        rule.waitForIdle()
+
+        val expected = (1..30).toMutableList().apply {
+            add(0, removeAt(indexOf(20)))
+        }
+        assertEquals(expected, player.upcomingTags())
+        assertTrue("Expected S20 before $firstVisibleBeforeDrag at the true top", shown().first() == "S20")
+        assertEquals(31, player.entries.size)
+    }
+
+    @Test fun dragFromTopOfLongQueueAutoScrollsToBottom() {
+        val player = show(*(listOf("Now") + (1..25).map { "S$it" }).toTypedArray())
+        assertFalse("S25 should start off-screen below the viewport", "S25" in shown())
+
+        val step = rowHeight()
+        val node = handle("S2")
+        // Drag S2 down to the bottom edge of the visible queue viewport.
+        val travelDown = (shown().size + 1) * step
+        node.performTouchInput {
+            down(center)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 100)
+            repeat(12) {
+                moveBy(Offset(0f, travelDown / 12f))
+                advanceEventTime(16)
+            }
+        }
+        rule.mainClock.advanceTimeBy(3_500)
+        rule.waitForIdle()
+        node.performTouchInput { up() }
+        rule.waitForIdle()
+
+        val expected = (1..25).toMutableList().apply {
+            add(lastIndex, removeAt(indexOf(2)))
+        }
+        assertEquals(expected, player.upcomingTags())
+        assertEquals(26, player.entries.size)
+    }
+
+    @Test fun draggingFirstVisibleRowDownDoesNotAutoScrollUp() {
+        val player = show(*(listOf("Now") + (1..30).map { "S$it" }).toTypedArray())
+        rule.onNode(hasScrollAction()).performScrollToNode(hasContentDescription("Reorder S20"))
+        rule.waitForIdle()
+        val topVisible = shown().first()
+        val topTag = topVisible.removePrefix("S").toInt()
+        val startIndex = player.upcomingTags().indexOf(topTag)
+
+        drag(topVisible, 2)
+
+        val expected = (1..30).toMutableList().apply {
+            add(startIndex + 2, removeAt(startIndex))
+        }
+        assertEquals(expected, player.upcomingTags())
     }
 
     // ---- The song changing around a move.

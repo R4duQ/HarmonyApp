@@ -1,5 +1,7 @@
 package com.harmony.core.model
 
+import java.util.Locale
+
 /**
  * Where audio is currently going. [CAR] means Android Auto is connected to the
  * player; [COMPUTER] means it plays on a computer through Harmony Connect.
@@ -98,7 +100,7 @@ object OutputForms {
     }
 
     /** Key under which the listener's own choice for a device is saved. */
-    fun key(name: String): String = name.trim().lowercase()
+    fun key(name: String): String = name.trim().lowercase(Locale.ROOT)
 
     /** The listener's choice for this device wins over the guess. */
     fun effective(output: AudioOutput, chosen: Map<String, OutputForm>): OutputForm? =

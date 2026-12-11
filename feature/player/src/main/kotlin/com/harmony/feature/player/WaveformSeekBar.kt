@@ -8,7 +8,9 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -56,6 +58,9 @@ fun WaveformSeekBar(
     brightness: Float = 0f,
 ) {
     val fraction = progress.coerceIn(0f, 1f)
+    val currentOnScrub by rememberUpdatedState(onScrub)
+    val currentOnScrubFinished by rememberUpdatedState(onScrubFinished)
+    val currentOnScrubCancel by rememberUpdatedState(onScrubCancel)
 
     Canvas(
         modifier = modifier
@@ -66,13 +71,15 @@ fun WaveformSeekBar(
                 contentDescription = "Playback position"
                 progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
                 setProgress { target ->
-                    onScrubFinished(target.coerceIn(0f, 1f))
+                    currentOnScrubFinished(target.coerceIn(0f, 1f))
                     true
                 }
             }
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
-                    onScrubFinished((offset.x / size.width).coerceIn(0f, 1f))
+                    if (size.width > 0) {
+                        currentOnScrubFinished((offset.x / size.width).coerceIn(0f, 1f))
+                    }
                 }
             }
             .pointerInput(Unit) {
@@ -80,15 +87,17 @@ fun WaveformSeekBar(
                 detectHorizontalDragGestures(
                     onDragStart = { start ->
                         x = start.x
-                        onScrub((x / size.width).coerceIn(0f, 1f))
+                        if (size.width > 0) currentOnScrub((x / size.width).coerceIn(0f, 1f))
                     },
                     onHorizontalDrag = { change, amount ->
                         change.consume()
                         x += amount
-                        onScrub((x / size.width).coerceIn(0f, 1f))
+                        if (size.width > 0) currentOnScrub((x / size.width).coerceIn(0f, 1f))
                     },
-                    onDragEnd = { onScrubFinished((x / size.width).coerceIn(0f, 1f)) },
-                    onDragCancel = { onScrubCancel() },
+                    onDragEnd = {
+                        if (size.width > 0) currentOnScrubFinished((x / size.width).coerceIn(0f, 1f))
+                    },
+                    onDragCancel = { currentOnScrubCancel() },
                 )
             },
     ) {

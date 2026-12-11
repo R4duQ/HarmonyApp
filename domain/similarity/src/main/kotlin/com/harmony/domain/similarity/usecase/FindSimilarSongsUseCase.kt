@@ -18,6 +18,7 @@ class FindSimilarSongsUseCase @Inject constructor(
     suspend operator fun invoke(songId: Long, k: Int = 20): List<Song> {
         val neighbors = similarityRepository.findSimilar(songId, SimilarityOptions(k = k))
         if (neighbors.isEmpty()) return emptyList()
-        return libraryRepository.songsByIds(neighbors.map { it.songId })
+        val byId = libraryRepository.songsByIds(neighbors.map { it.songId }).associateBy { it.id }
+        return neighbors.mapNotNull { byId[it.songId] }
     }
 }

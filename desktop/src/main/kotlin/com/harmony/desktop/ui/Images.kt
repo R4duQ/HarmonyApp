@@ -17,55 +17,141 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.harmony.desktop.library.CoverCache
 import com.harmony.desktop.player.Art
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.Collections
 
 /** Covers, decoded once and kept while there's room: from the library's files, or from the phone. */
 class ImageLoader(private val covers: CoverCache) {
-    private val memory = Collections.synchronizedMap(object : LinkedHashMap<String, ImageBitmap?>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap?>?) = size > 300
-    })
+    private class KeyLock {
+        val mutex = Mutex()
+        var waiters = 0
+    }
+
+    private val lock = Any()
+    private val memory = LinkedHashMap<String, ImageBitmap>(64, 0.75f, true)
+    private var cachedBytes = 0L
+    private val inFlight = HashMap<String, KeyLock>()
 
     fun key(art: Art): String = when (art) {
-        is Art.Local -> "f:" + art.track.album + "|" + (art.track.albumArtist ?: art.track.artist) + "|" + art.track.path
+        is Art.Local -> if (!art.track.hasCover) {
+            "f:none"
+        } else if (art.track.album.isNotBlank() && !art.track.album.equals("Unknown album", true)) {
+            "f:" + art.track.album + "|" + (art.track.albumArtist ?: art.track.artist)
+        } else {
+            "f:" + art.track.album + "|" + (art.track.albumArtist ?: art.track.artist) + "|" + art.track.path
+        }
         is Art.Url -> "u:" + art.url
     }
 
-    fun cached(art: Art): ImageBitmap? = memory[key(art)]
+    fun cached(art: Art): ImageBitmap? {
+        if (art is Art.Local && !art.track.hasCover) return null
+        val k = key(art)
+        return synchronized(lock) { memory[k] }
+    }
 
     suspend fun load(art: Art): ImageBitmap? {
+        if (art is Art.Local && !art.track.hasCover) return null
         val k = key(art)
-        if (memory.containsKey(k)) return memory[k]
-        val image = withContext(Dispatchers.IO) {
-            runCatching {
-                val bytes = when (art) {
-                    is Art.Local -> covers.coverFor(art.track)?.readBytes()
-                    is Art.Url -> (URL(art.url).openConnection() as HttpURLConnection).run {
-                        connectTimeout = 4_000
-                        readTimeout = 6_000
-                        try {
-                            if (responseCode == 200) inputStream.use { it.readBytes() } else null
-                        } finally {
-                            disconnect()
-                        }
-                    }
-                }
-                bytes?.let { org.jetbrains.skia.Image.makeFromEncoded(it).toComposeImageBitmap() }
-            }.getOrNull()
+        val keyLock = synchronized(lock) {
+            memory[k]?.let { return it }
+            inFlight.getOrPut(k) { KeyLock() }.also { it.waiters++ }
         }
-        memory[k] = image
-        return image
+        try {
+            return keyLock.mutex.withLock {
+                synchronized(lock) { memory[k] }?.let { return@withLock it }
+                val image = try {
+                    withContext(Dispatchers.IO) {
+                        val bytes = when (art) {
+                            is Art.Local -> covers.coverFor(art.track)?.readBytes()
+                            is Art.Url -> (URL(art.url).openConnection() as HttpURLConnection).run {
+                                connectTimeout = 4_000
+                                readTimeout = 6_000
+                                try {
+                                    if (responseCode == 200) inputStream.use { it.readBytes() } else null
+                                } finally {
+                                    disconnect()
+                                }
+                            }
+                        }
+                        bytes?.let { decodeScaled(it) }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+                if (image != null) put(k, image)
+                image
+            }
+        } finally {
+            synchronized(lock) {
+                keyLock.waiters--
+                if (keyLock.waiters == 0) inFlight.remove(k)
+            }
+        }
+    }
+
+    private fun put(k: String, image: ImageBitmap) {
+        val bytes = imageBytes(image)
+        synchronized(lock) {
+            memory.remove(k)?.let { cachedBytes -= imageBytes(it) }
+            memory[k] = image
+            cachedBytes += bytes
+            val iter = memory.entries.iterator()
+            while ((cachedBytes > MAX_CACHE_BYTES || memory.size > MAX_CACHE_ENTRIES) && memory.size > 1 && iter.hasNext()) {
+                val eldest = iter.next()
+                cachedBytes -= imageBytes(eldest.value)
+                iter.remove()
+            }
+        }
+    }
+
+    private fun decodeScaled(bytes: ByteArray): ImageBitmap {
+        val decoded = org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
+        val w = decoded.width
+        val h = decoded.height
+        val maxSide = maxOf(w, h)
+        if (maxSide <= MAX_IMAGE_DIM || w <= 0 || h <= 0) return decoded
+        val scale = MAX_IMAGE_DIM.toFloat() / maxSide
+        val dstW = (w * scale).toInt().coerceAtLeast(1)
+        val dstH = (h * scale).toInt().coerceAtLeast(1)
+        val dst = ImageBitmap(dstW, dstH)
+        val paint = Paint().apply { filterQuality = FilterQuality.Medium }
+        Canvas(dst).drawImageRect(
+            image = decoded,
+            srcOffset = IntOffset.Zero,
+            srcSize = IntSize(w, h),
+            dstOffset = IntOffset.Zero,
+            dstSize = IntSize(dstW, dstH),
+            paint = paint,
+        )
+        return dst
+    }
+
+    private fun imageBytes(image: ImageBitmap): Long = image.width.toLong() * image.height.toLong() * 4L
+
+    private companion object {
+        const val MAX_IMAGE_DIM = 512
+        const val MAX_CACHE_BYTES = 64L * 1024 * 1024
+        const val MAX_CACHE_ENTRIES = 200
     }
 }
 

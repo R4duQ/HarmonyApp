@@ -29,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,11 +43,14 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -85,7 +89,13 @@ fun Crumb(back: String, here: String, onBack: () -> Unit, modifier: Modifier = M
 @Composable
 fun NumField(value: String, onDone: (String) -> Unit, width: Dp = 64.dp, suffix: String? = null, selected: Boolean = false, tag: String? = null) {
     val c = LocalHarmonyColors.current
-    var text by remember(value) { mutableStateOf(value) }
+    var commit by remember { mutableIntStateOf(0) }
+    var text by remember(value, commit) { mutableStateOf(value) }
+    val latestOnDone by rememberUpdatedState(onDone)
+    fun finish() {
+        latestOnDone(text)
+        commit++
+    }
     Row(
         Modifier.width(width).height(28.dp).clip(RoundedCornerShape(6.dp)).background(c.surface).border(if (selected) 1.5.dp else 1.dp, if (selected) c.ink else c.line, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -94,9 +104,9 @@ fun NumField(value: String, onDone: (String) -> Unit, width: Dp = 64.dp, suffix:
             text, { text = it }, singleLine = true,
             textStyle = TextStyle(fontFamily = PlexMono, fontSize = 12.sp, color = c.ink, textAlign = TextAlign.Center),
             cursorBrush = SolidColor(c.accent),
-            modifier = Modifier.weight(1f).onPreviewKeyEvent { if (it.key == Key.Enter) { onDone(text); true } else false }
+            modifier = Modifier.weight(1f).onPreviewKeyEvent { if (it.key == Key.Enter && it.type == KeyEventType.KeyDown) { finish(); true } else false }
                 .then(if (tag != null) Modifier.testTag(tag) else Modifier)
-                .onFocusLost { if (text != value) onDone(text) },
+                .onFocusLost { if (text != value) finish() },
         )
         if (suffix != null) MonoText(suffix, Modifier.padding(start = 3.dp), size = 10.sp)
     }
@@ -133,12 +143,7 @@ private fun Module(icon: ImageVector, title: String, detail: String, on: Boolean
 /** The saved presets of the person's own: "name" → bands, kept in the user file. */
 private fun customPresets(app: DesktopApp): Map<String, Pair<List<PeqBand>, Float>> =
     app.user.current.prefs.filterKeys { it.startsWith("preset:") }.mapNotNull { (k, v) ->
-        runCatching {
-            val parts = v.split('|')
-            val pre = parts[0].toFloat()
-            val bands = parts.drop(1).filter { it.isNotBlank() }.map { b -> val x = b.split(','); PeqBand(PeqType.valueOf(x[0]), x[1].toFloat(), x[2].toFloat(), x[3].toFloat(), x[4].toBoolean()) }
-            k.removePrefix("preset:") to (bands to pre)
-        }.getOrNull()
+        decodePreset(v)?.let { k.removePrefix("preset:") to it }
     }.toMap()
 
 private fun encodePreset(bands: List<PeqBand>, pre: Float) = (listOf(pre.toString()) + bands.map { "${it.type.name},${it.freqHz},${it.gainDb},${it.q},${it.on}" }).joinToString("|")
@@ -301,13 +306,14 @@ private fun ClipBadge(peakDb: Float) {
 @Composable
 fun Slider01(value: Float, onChange: (Float) -> Unit, modifier: Modifier = Modifier, tag: String? = null) {
     val c = LocalHarmonyColors.current
+    val change by rememberUpdatedState(onChange)
     BoxWithConstraints(
         modifier.height(20.dp).then(if (tag != null) Modifier.testTag(tag) else Modifier)
-            .pointerInput(Unit) { detectTapGestures { onChange((it.x / size.width).coerceIn(0f, 1f)) } }
-            .pointerInput(Unit) { detectDragGestures { ch, _ -> onChange((ch.position.x / size.width).coerceIn(0f, 1f)) } },
+            .pointerInput(Unit) { detectTapGestures { if (size.width > 0) change((it.x / size.width).coerceIn(0f, 1f)) } }
+            .pointerInput(Unit) { detectDragGestures { ch, _ -> if (size.width > 0) change((ch.position.x / size.width).coerceIn(0f, 1f)) } },
         contentAlignment = Alignment.CenterStart,
     ) {
-        val v = value.coerceIn(0f, 1f)
+        val v = if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
         Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(c.waveRest))
         Box(Modifier.fillMaxWidth(v).height(4.dp).clip(RoundedCornerShape(2.dp)).background(c.accentFill))
         Box(Modifier.offset(x = maxWidth * v - 7.dp).size(14.dp).clip(CircleShape).background(c.surface).border(2.dp, c.accentFill, CircleShape))
@@ -324,8 +330,15 @@ private fun LabeledSlider(label: String, value: Float, min: Float, max: Float, u
     }
 }
 
-private fun xOf(f: Double, w: Float) = ((log10(f) - log10(20.0)) / (log10(20_000.0) - log10(20.0)) * w).toFloat()
-private fun fOf(x: Float, w: Float) = 10.0.pow(log10(20.0) + (x / w).toDouble() * (log10(20_000.0) - log10(20.0)))
+private fun xOf(f: Double, w: Float): Float {
+    val safeF = if (f.isFinite()) f.coerceIn(20.0, 20_000.0) else 1_000.0
+    return ((log10(safeF) - log10(20.0)) / (log10(20_000.0) - log10(20.0)) * w).toFloat()
+}
+
+private fun fOf(x: Float, w: Float): Double {
+    if (w <= 0f || !x.isFinite()) return 20.0
+    return 10.0.pow(log10(20.0) + (x / w).coerceIn(0f, 1f).toDouble() * (log10(20_000.0) - log10(20.0)))
+}
 
 @Composable
 private fun MiniCurve(bands: List<PeqBand>, modifier: Modifier) {
@@ -471,7 +484,17 @@ fun PeqPage(app: DesktopApp) {
 
 private fun decodePreset(v: String): Pair<List<PeqBand>, Float>? = runCatching {
     val parts = v.split('|')
-    parts.drop(1).filter { it.isNotBlank() }.map { b -> val x = b.split(','); PeqBand(PeqType.valueOf(x[0]), x[1].toFloat(), x[2].toFloat(), x[3].toFloat(), x[4].toBoolean()) } to parts[0].toFloat()
+    val pre = parts[0].toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(-12f, 0f) ?: return null
+    val bands = parts.drop(1).filter { it.isNotBlank() }.mapNotNull { b ->
+        val x = b.split(',')
+        if (x.size < 5) return@mapNotNull null
+        val type = runCatching { PeqType.valueOf(x[0]) }.getOrNull() ?: return@mapNotNull null
+        val freq = x[1].toFloatOrNull()?.takeIf { it.isFinite() && it > 0f }?.coerceIn(20f, 20_000f) ?: return@mapNotNull null
+        val gain = x[2].toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(-18f, 18f) ?: return@mapNotNull null
+        val q = x[3].toFloatOrNull()?.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.1f, 10f) ?: 0.71f
+        PeqBand(type, freq, gain, q, x[4].toBoolean())
+    }
+    bands to pre
 }.getOrNull()
 
 private fun parseHz(s: String, old: Float): Float? {
@@ -485,18 +508,24 @@ private fun parseHz(s: String, old: Float): Float? {
 @Composable
 private fun PeqGraph(bands: List<PeqBand>, sel: Int, onSelect: (Int) -> Unit, onChange: (List<PeqBand>) -> Unit, modifier: Modifier) {
     val c = LocalHarmonyColors.current
+    val density = LocalDensity.current
     var hover by remember { mutableIntStateOf(-1) }
     var dragging by remember { mutableIntStateOf(-1) }
-    val latest = androidx.compose.runtime.rememberUpdatedState(bands)
+    val latest = rememberUpdatedState(bands)
+    val latestOnSelect = rememberUpdatedState(onSelect)
+    val latestOnChange = rememberUpdatedState(onChange)
     BoxWithConstraints(modifier) {
         val w = constraints.maxWidth.toFloat()
         val h = constraints.maxHeight.toFloat()
-        val left = 36f
-        val gw = w - left
-        fun yOf(db: Float) = h / 2 - db / 12f * (h / 2 - 14f)
-        fun dbOf(y: Float) = ((h / 2 - y) / (h / 2 - 14f) * 12f).coerceIn(-12f, 12f)
-        fun pointOf(b: PeqBand) = Offset(left + xOf(b.freqHz.toDouble(), gw), yOf(b.gainDb))
-        fun hit(p: Offset) = latest.value.indices.minByOrNull { (pointOf(latest.value[it]) - p).getDistance() }?.takeIf { (pointOf(latest.value[it]) - p).getDistance() < 22f } ?: -1
+        val left = with(density) { 36.dp.toPx() }
+        val vPad = with(density) { 14.dp.toPx() }
+        val hitRadius = with(density) { 22.dp.toPx() }
+        val gw = (w - left).coerceAtLeast(1f)
+        val halfH = (h / 2f - vPad).coerceAtLeast(1f)
+        fun yOf(db: Float) = h / 2f - db / 12f * halfH
+        fun dbOf(y: Float) = ((h / 2f - y) / halfH * 12f).coerceIn(-12f, 12f)
+        fun pointOf(b: PeqBand) = Offset(left + xOf(b.freqHz.toDouble(), gw), yOf(b.gainDb.coerceIn(-18f, 18f)))
+        fun hit(p: Offset) = latest.value.indices.minByOrNull { (pointOf(latest.value[it]) - p).getDistance() }?.takeIf { (pointOf(latest.value[it]) - p).getDistance() < hitRadius } ?: -1
         Canvas(
             Modifier.fillMaxSize().testTag("peq_graph")
                 .onPointerEvent(PointerEventType.Move) { hover = hit(it.changes.first().position) }
@@ -504,79 +533,89 @@ private fun PeqGraph(bands: List<PeqBand>, sel: Int, onSelect: (Int) -> Unit, on
                 .onPointerEvent(PointerEventType.Scroll) { e ->
                     val i = hit(e.changes.first().position).takeIf { it >= 0 } ?: return@onPointerEvent
                     val d = e.changes.first().scrollDelta.y
-                    onChange(latest.value.mapIndexed { j, b -> if (j == i) b.copy(q = (b.q * if (d > 0) 0.9f else 1.1f).coerceIn(0.1f, 10f)) else b })
+                    latestOnChange.value(latest.value.mapIndexed { j, b -> if (j == i) b.copy(q = (b.q * if (d > 0) 0.9f else 1.1f).coerceIn(0.1f, 10f)) else b })
                 }
-                .pointerInput(Unit) {
+                .pointerInput(w, h, density) {
                     detectTapGestures(
-                        onTap = { p -> onSelect(hit(p)) },
+                        onTap = { p -> latestOnSelect.value(hit(p)) },
                         onDoubleTap = { p ->
                             if (hit(p) < 0 && latest.value.size < 10) {
                                 val f = fOf(p.x - left, gw).toFloat().coerceIn(20f, 20_000f)
-                                onChange(latest.value + PeqBand(PeqType.PEAK, f, kotlin.math.round(dbOf(p.y) * 2) / 2, 1f)); onSelect(latest.value.size)
+                                latestOnChange.value(latest.value + PeqBand(PeqType.PEAK, f, kotlin.math.round(dbOf(p.y) * 2) / 2, 1f))
+                                latestOnSelect.value(latest.value.size)
                             }
                         },
                     )
                 }
-                .pointerInput(Unit) {
+                .pointerInput(w, h, density) {
                     detectDragGestures(
-                        onDragStart = { p -> dragging = hit(p); if (dragging >= 0) onSelect(dragging) },
+                        onDragStart = { p -> dragging = hit(p); if (dragging >= 0) latestOnSelect.value(dragging) },
                         onDragEnd = { dragging = -1 }, onDragCancel = { dragging = -1 },
                     ) { ch, _ ->
                         val i = dragging
                         if (i >= 0) {
                             val p = ch.position
                             val f = fOf((p.x - left).coerceIn(0f, gw), gw).toFloat().coerceIn(20f, 20_000f)
-                            onChange(latest.value.mapIndexed { j, b -> if (j == i) b.copy(freqHz = (kotlin.math.round(f / 1f) * 1f), gainDb = kotlin.math.round(dbOf(p.y) * 10) / 10) else b })
+                            latestOnChange.value(latest.value.mapIndexed { j, b -> if (j == i) b.copy(freqHz = (kotlin.math.round(f / 1f) * 1f), gainDb = kotlin.math.round(dbOf(p.y) * 10) / 10) else b })
                         }
                     }
                 },
         ) {
             // The grid.
-            listOf(12, 6, 0, -6, -12).forEach { d -> drawLine(if (d == 0) c.ink.copy(alpha = 0.25f) else c.line, Offset(left, yOf(d.toFloat())), Offset(w, yOf(d.toFloat())), pathEffect = if (d == 0) null else PathEffect.dashPathEffect(floatArrayOf(4f, 4f))) }
-            listOf(20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 20_000).forEach { f -> drawLine(c.line, Offset(left + xOf(f.toDouble(), gw), 0f), Offset(left + xOf(f.toDouble(), gw), h), pathEffect = PathEffect.dashPathEffect(floatArrayOf(2f, 5f))) }
+            val hDash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+            val vDash = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 5.dp.toPx()))
+            listOf(12, 6, 0, -6, -12).forEach { d -> drawLine(if (d == 0) c.ink.copy(alpha = 0.25f) else c.line, Offset(left, yOf(d.toFloat())), Offset(w, yOf(d.toFloat())), pathEffect = if (d == 0) null else hDash) }
+            listOf(20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 20_000).forEach { f -> drawLine(c.line, Offset(left + xOf(f.toDouble(), gw), 0f), Offset(left + xOf(f.toDouble(), gw), h), pathEffect = vDash) }
             // The selected band's width.
             if (sel in bands.indices) {
                 val b = bands[sel]
-                val bw = (b.freqHz / (2 * b.q)).coerceAtLeast(5f)
-                val x0 = left + xOf((b.freqHz - bw).coerceAtLeast(20f).toDouble(), gw)
-                val x1 = left + xOf((b.freqHz + bw).coerceAtMost(20_000f).toDouble(), gw)
+                val safeQ = b.q.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.1f, 10f) ?: 0.71f
+                val safeFreq = b.freqHz.takeIf { it.isFinite() }?.coerceIn(20f, 20_000f) ?: 1_000f
+                val bw = (safeFreq / (2f * safeQ)).coerceAtLeast(5f)
+                val x0 = left + xOf((safeFreq - bw).coerceAtLeast(20f).toDouble(), gw)
+                val x1 = left + xOf((safeFreq + bw).coerceAtMost(20_000f).toDouble(), gw)
                 drawRect(bandTone(sel, c).copy(alpha = 0.1f), Offset(x0, 0f), androidx.compose.ui.geometry.Size(x1 - x0, h))
             }
             // The curve and its fill.
             val path = Path()
             val fill = Path()
+            val step = 3.dp.toPx().coerceAtLeast(1f)
             var x = 0f
             while (x <= gw) {
                 val y = yOf(Parametric.responseDb(bands, fOf(x, gw)))
                 if (x == 0f) { path.moveTo(left + x, y); fill.moveTo(left + x, yOf(0f)); fill.lineTo(left + x, y) } else { path.lineTo(left + x, y); fill.lineTo(left + x, y) }
-                x += 3f
+                x += step
             }
             fill.lineTo(w, yOf(0f)); fill.close()
             drawPath(fill, c.accentFill.copy(alpha = 0.1f))
-            drawPath(path, c.accentFill, style = Stroke(2.5f))
+            drawPath(path, c.accentFill, style = Stroke(2.5.dp.toPx()))
             bands.forEachIndexed { i, b ->
                 val p = pointOf(b)
-                val r = if (i == sel || i == hover) 12f else 10f
-                drawCircle(Color.White, r + 2f, p)
+                val r = (if (i == sel || i == hover) 12.dp else 10.dp).toPx()
+                drawCircle(Color.White, r + 2.dp.toPx(), p)
                 drawCircle(bandTone(i, c).copy(alpha = if (b.on) 1f else 0.4f), r, p)
             }
         }
         // Labels.
         listOf(12, 6, 0, -6, -12).forEach { d ->
-            MonoText((if (d > 0) "+$d" else "$d"), Modifier.offset(y = with(androidx.compose.ui.platform.LocalDensity.current) { (yOf(d.toFloat()) - 7f).toDp() }), size = 9.sp)
+            MonoText((if (d > 0) "+$d" else "$d"), Modifier.offset(y = with(density) { yOf(d.toFloat()).toDp() - 7.dp }), size = 9.sp)
         }
         bands.forEachIndexed { i, b ->
             val p = pointOf(b)
-            with(androidx.compose.ui.platform.LocalDensity.current) {
-                MonoText("${i + 1}", Modifier.offset(x = (p.x - 4f).toDp(), y = (p.y - 7f).toDp()), size = 10.sp, color = Color.White)
+            with(density) {
+                Box(Modifier.offset(x = p.x.toDp() - 12.dp, y = p.y.toDp() - 12.dp).size(24.dp), contentAlignment = Alignment.Center) {
+                    MonoText("${i + 1}", size = 10.sp, color = Color.White)
+                }
             }
         }
         val tip = if (hover >= 0) hover else if (dragging >= 0) dragging else -1
         if (tip in bands.indices) {
             val b = bands[tip]
             val p = pointOf(b)
-            with(androidx.compose.ui.platform.LocalDensity.current) {
-                Column(Modifier.offset(x = (p.x - 20f).coerceAtMost(w - 300f).toDp(), y = (p.y + 18f).coerceAtMost(h - 60f).toDp()).clip(RoundedCornerShape(6.dp)).background(c.inkFill).padding(horizontal = 10.dp, vertical = 6.dp)) {
+            with(density) {
+                val maxTipX = (w.toDp() - 220.dp).coerceAtLeast(0.dp)
+                val maxTipY = (h.toDp() - 56.dp).coerceAtLeast(0.dp)
+                Column(Modifier.offset(x = (p.x.toDp() - 20.dp).coerceIn(0.dp, maxTipX), y = (p.y.toDp() + 18.dp).coerceIn(0.dp, maxTipY)).clip(RoundedCornerShape(6.dp)).background(c.inkFill).padding(horizontal = 10.dp, vertical = 6.dp)) {
                     Body("Band ${tip + 1} · ${b.type.label}", size = 12.sp, weight = FontWeight.SemiBold, color = c.onInkFill)
                     MonoText("${hz(b.freqHz)} · ${db(b.gainDb)} · Q ${f1(b.q)}", size = 10.sp, color = c.onInkFill.copy(alpha = 0.8f))
                 }
@@ -593,11 +632,16 @@ private fun importApo(app: DesktopApp, eq: EqConfig, fx: PlayerFx) {
     var pre = 0f
     val bands = mutableListOf<PeqBand>()
     val num = """(-?\d+(?:\.\d+)?)"""
+    val preampRe = Regex("""Preamp:\s*$num""", RegexOption.IGNORE_CASE)
+    val filterRe = Regex("""Filter\s*\d*:\s*(ON|OFF)\s+(PK|PEQ|LS|LSC|HS|HSC)\s+Fc\s+$num\s*Hz\s+Gain\s+$num\s*dB(?:\s+Q\s+$num)?""", RegexOption.IGNORE_CASE)
     text.lines().forEach { l ->
-        Regex("""Preamp:\s*$num""", RegexOption.IGNORE_CASE).find(l)?.let { pre = it.groupValues[1].toFloat() }
-        val m = Regex("""Filter\s*\d*:\s*(ON|OFF)\s+(PK|PEQ|LS|LSC|HS|HSC)\s+Fc\s+$num\s*Hz\s+Gain\s+$num\s*dB(?:\s+Q\s+$num)?""", RegexOption.IGNORE_CASE).find(l) ?: return@forEach
-        val type = when (m.groupValues[2].uppercase()) { "LS", "LSC" -> PeqType.LOW_SHELF; "HS", "HSC" -> PeqType.HIGH_SHELF; else -> PeqType.PEAK }
-        bands += PeqBand(type, m.groupValues[3].toFloat(), m.groupValues[4].toFloat(), m.groupValues[5].toFloatOrNull() ?: 0.71f, m.groupValues[1].equals("ON", true))
+        preampRe.find(l)?.groupValues?.get(1)?.toFloatOrNull()?.takeIf { it.isFinite() }?.let { pre = it }
+        val m = filterRe.find(l) ?: return@forEach
+        val freq = m.groupValues[3].toFloatOrNull()?.takeIf { it.isFinite() && it > 0f }?.coerceIn(20f, 20_000f) ?: return@forEach
+        val gain = m.groupValues[4].toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(-18f, 18f) ?: return@forEach
+        val q = (m.groupValues[5].toFloatOrNull()?.takeIf { it.isFinite() && it > 0f } ?: 0.71f).coerceIn(0.1f, 10f)
+        val type = when (m.groupValues[2].uppercase(Locale.ROOT)) { "LS", "LSC" -> PeqType.LOW_SHELF; "HS", "HSC" -> PeqType.HIGH_SHELF; else -> PeqType.PEAK }
+        bands += PeqBand(type, freq, gain, q, m.groupValues[1].equals("ON", true))
     }
     if (bands.isEmpty()) return fx.toast("No filters in ${f.name}", RichIcons.X)
     app.setEq(eq.copy(enabled = true, peqOn = true, peq = bands.take(10), peqPreampDb = pre.coerceIn(-12f, 0f)))
@@ -670,7 +714,17 @@ fun DeviceSetupPage(app: DesktopApp) {
                         val comfort = user.int("comfortLimit", 100)
                         val safety = user.int("safetyLimit", 100)
                         SetupRow("Comfort limit", "The slider stops here. Push past it on purpose to go higher.") { NumField("$comfort", { s -> s.toIntOrNull()?.let { app.user.setPref("comfortLimit", it.coerceIn(10, safety)) } }, 52.dp, tag = "limit_comfort") }
-                        SetupRow("Safety limit", "Never goes above this, even by mistake.") { NumField("$safety", { s -> s.toIntOrNull()?.let { app.user.setPref("safetyLimit", it.coerceIn(comfort, 100)); if (settings.volume * 100 > it) app.setVolumeLimited(settings.volume) } }, 52.dp, tag = "limit_safety") }
+                        SetupRow("Safety limit", "Never goes above this, even by mistake.") {
+                            NumField("$safety", { s ->
+                                s.toIntOrNull()?.let { raw ->
+                                    val clamped = raw.coerceIn(10, 100)
+                                    app.user.setPref("safetyLimit", clamped)
+                                    if (comfort > clamped) app.user.setPref("comfortLimit", clamped)
+                                    if (user.int("startupLevel", 40) > clamped) app.user.setPref("startupLevel", clamped)
+                                    if (settings.volume * 100 > clamped) app.setVolumeLimited(settings.volume)
+                                }
+                            }, 52.dp, tag = "limit_safety")
+                        }
                         SetupRow("Volume at startup", "Start quietly after a restart.", last = true) {
                             val mode = user.pref("startupVolume", "Last used")
                             RSegmented(listOf("Last used", "Set"), if (mode == "Set") 1 else 0, { app.user.setPref("startupVolume", if (it == 1) "Set" else "Last used") }, tag = "startup_mode")

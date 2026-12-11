@@ -131,8 +131,8 @@ fun RoomColors.amoled(): RoomColors = copy(
  */
 fun RoomColors.withWallpaper(primary: Color, onPrimary: Color, container: Color, onContainer: Color): RoomColors =
     copy(
-        amber = if (isDark) primary else container,
-        onAmber = if (isDark) onPrimary else onContainer,
+        amber = primary,
+        onAmber = onPrimary,
         amberText = primary,
         amberSoft = container,
         onAmberSoft = onContainer,

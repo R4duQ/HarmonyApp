@@ -93,14 +93,21 @@ fun rememberPosition(playing: Boolean, read: () -> Long): State<Long> {
     val reader by rememberUpdatedState(read)
     LaunchedEffect(playing) {
         position.longValue = reader()
-        val every = if (playing) 33L else 250L
-        var last = 0L
-        while (true) {
-            withFrameMillis { now ->
-                if (now - last >= every) {
-                    last = now
-                    position.longValue = reader()
+        if (playing) {
+            var last = 0L
+            while (true) {
+                withFrameMillis { now ->
+                    if (now - last >= 33L) {
+                        last = now
+                        position.longValue = reader()
+                    }
                 }
+            }
+        } else {
+            while (true) {
+                kotlinx.coroutines.delay(250L)
+                val next = reader()
+                if (position.longValue != next) position.longValue = next
             }
         }
     }
@@ -119,31 +126,47 @@ fun HSlider(
 ) {
     val c = LocalHarmonyColors.current
     val change by rememberUpdatedState(onChange)
-    var width by remember { mutableFloatStateOf(1f) }
-    fun valueAt(x: Float) = range.start + ((x - 8f) / (width - 16f)).coerceIn(0f, 1f) * (range.endInclusive - range.start)
+    val rangeSpan = range.endInclusive - range.start
+    fun valueAt(x: Float, widthPx: Float, padPx: Float): Float? {
+        val span = widthPx - 2f * padPx
+        if (span <= 0f || !x.isFinite()) return null
+        val t = ((x - padPx) / span).coerceIn(0f, 1f)
+        if (!t.isFinite()) return null
+        return range.start + t * rangeSpan
+    }
     Canvas(
         modifier
             .pointerHoverIcon(PointerIcon.Hand)
-            .pointerInput(range) { detectTapGestures { change(valueAt(it.x)) } }
             .pointerInput(range) {
-                detectHorizontalDragGestures { ch, _ -> ch.consume(); change(valueAt(ch.position.x)) }
+                detectTapGestures { o ->
+                    val pad = 8.dp.toPx()
+                    valueAt(o.x, size.width.toFloat(), pad)?.let(change)
+                }
+            }
+            .pointerInput(range) {
+                detectHorizontalDragGestures { ch, _ ->
+                    ch.consume()
+                    val pad = 8.dp.toPx()
+                    valueAt(ch.position.x, size.width.toFloat(), pad)?.let(change)
+                }
             },
     ) {
-        width = size.width
-        val pad = 8f
-        val mid = size.height / 2
-        val t = ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
-        val x = pad + (size.width - 2 * pad) * t
-        val origin = if (bipolar) pad + (size.width - 2 * pad) / 2 else pad
+        val pad = 8.dp.toPx()
+        val span = (size.width - 2f * pad).coerceAtLeast(0f)
+        val mid = size.height / 2f
+        val safeValue = if (value.isFinite()) value else range.start
+        val t = if (rangeSpan == 0f) 0f else ((safeValue - range.start) / rangeSpan).coerceIn(0f, 1f)
+        val x = pad + span * t
+        val origin = if (bipolar) pad + span / 2f else pad
         val thick = 4.dp.toPx()
-        drawLine(c.ink.copy(alpha = if (c.dark) 0.12f else 0.1f), Offset(pad, mid), Offset(size.width - pad, mid), strokeWidth = thick, cap = StrokeCap.Round)
+        drawLine(c.ink.copy(alpha = if (c.dark) 0.12f else 0.1f), Offset(pad, mid), Offset(pad + span, mid), strokeWidth = thick, cap = StrokeCap.Round)
         // The middle, for controls that go both ways.
         if (bipolar) drawLine(c.ink.copy(alpha = 0.3f), Offset(origin, mid - 6.dp.toPx()), Offset(origin, mid + 6.dp.toPx()), strokeWidth = 1.5.dp.toPx(), cap = StrokeCap.Round)
         if (kotlin.math.abs(x - origin) > 0.5f) {
             drawLine(Brush.horizontalGradient(colors, startX = minOf(x, origin), endX = maxOf(x, origin)), Offset(origin, mid), Offset(x, mid), strokeWidth = thick, cap = StrokeCap.Round)
         }
         val r = 8.dp.toPx()
-        drawCircle(Color.Black.copy(alpha = 0.22f), radius = r + 1f, center = Offset(x, mid + 1.5.dp.toPx()))
+        drawCircle(Color.Black.copy(alpha = 0.22f), radius = r + 1.dp.toPx(), center = Offset(x, mid + 1.5.dp.toPx()))
         drawCircle(Color.White, radius = r, center = Offset(x, mid))
         drawCircle(colors.last(), radius = r - 1.dp.toPx(), center = Offset(x, mid), style = Stroke(2.dp.toPx()))
     }

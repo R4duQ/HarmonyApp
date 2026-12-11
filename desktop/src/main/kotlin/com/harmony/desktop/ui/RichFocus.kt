@@ -25,9 +25,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -141,11 +141,15 @@ private val LIVE = Regex("""\b(live|live at|live from|in concert|unplugged)\b"""
 
 /** Whether the song passes Focus. */
 fun FocusState.accepts(t: LocalTrack, index: LibraryIndex, user: UserData, favorites: Set<String>, folders: List<String>): Boolean {
-    val g = t.genre?.let { LibraryIndex.normalizeGenre(it) }
+    val trackGenres = LibraryIndex.normalizeGenres(t.genre)
     if (genresIn.isNotEmpty()) {
-        if (matchAll) { if (genresIn.size > 1 || g !in genresIn) return false } else if (g !in genresIn) return false
+        if (matchAll) {
+            if (!genresIn.all { it in trackGenres }) return false
+        } else {
+            if (trackGenres.none { it in genresIn }) return false
+        }
     }
-    if (g != null && g in genresOut) return false
+    if (genresOut.isNotEmpty() && trackGenres.any { it in genresOut }) return false
     if (formats.isNotEmpty() && formatFamily(t) !in formats) return false
     if (rates.isNotEmpty() && t.sampleRate !in rates) return false
     if (depths.isNotEmpty() && t.bitDepth !in depths) return false
@@ -155,7 +159,7 @@ fun FocusState.accepts(t: LocalTrack, index: LibraryIndex, user: UserData, favor
         if (user.tags.none { it.name in tags && (t.path in it.tracks || key in it.albums || (t.albumArtist ?: t.artist) in it.artists) }) return false
     }
     if (picks && t.path !in favorites) return false
-    if (performers.isNotEmpty() && performers.none { t.artist.contains(it, true) || (t.albumArtist ?: "").equals(it, true) }) return false
+    if (performers.isNotEmpty() && performers.none { LibraryIndex.hasArtist(t, it) }) return false
     if (minPlays > 0 && index.plays(t.path) < minPlays) return false
     if (addedDays > 0 && t.modified < System.currentTimeMillis() - addedDays * 86_400_000L) return false
     if (this.folders.isNotEmpty() && this.folders.none { t.path.startsWith(it) }) return false
@@ -232,7 +236,10 @@ fun FocusPanel(state: FocusState, onChange: (FocusState) -> Unit, tracks: List<L
             Column(Modifier.weight(1f).padding(18.dp)) {
                 when (kind) {
                     FocusKind.GENRES -> {
-                        val counts = remember(tracks) { tracks.mapNotNull { it.genre?.let { g -> LibraryIndex.normalizeGenre(g) } }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value } }
+                        val counts = remember(tracks) {
+                            tracks.flatMap { LibraryIndex.normalizeGenres(it.genre) }
+                                .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Heading("Genres", 19.sp)
                             MonoText("${counts.size} IN THESE $unit".uppercase(), Modifier.padding(start = 8.dp).weight(1f))
@@ -358,26 +365,30 @@ private fun YearHistogram(years: List<Int>, lo: Int, hi: Int, range: IntRange, o
     val c = LocalHarmonyColors.current
     val counts = remember(years) { years.groupingBy { it }.eachCount() }
     val max = (counts.values.maxOrNull() ?: 1).coerceAtLeast(1)
-    var width by remember { mutableFloatStateOf(1f) }
+    val latestRange by rememberUpdatedState(range)
+    val latestOnRange by rememberUpdatedState(onRange)
     var dragEnd by remember { mutableStateOf(0) }
     Canvas(
-        modifier.pointerInput(lo, hi, range) {
+        modifier.pointerInput(lo, hi) {
             detectHorizontalDragGestures(
                 onDragStart = { o ->
+                    if (size.width <= 0) return@detectHorizontalDragGestures
                     val span = (hi - lo).coerceAtLeast(1)
-                    val y = lo + ((o.x / size.width) * span).toInt()
-                    dragEnd = if (kotlin.math.abs(y - range.first) <= kotlin.math.abs(y - range.last)) 0 else 1
+                    val y = (lo + ((o.x / size.width) * span).toInt()).coerceIn(lo, hi)
+                    val r = latestRange
+                    dragEnd = if (kotlin.math.abs(y - r.first) <= kotlin.math.abs(y - r.last)) 0 else 1
                 },
                 onHorizontalDrag = { ch, _ ->
                     ch.consume()
+                    if (size.width <= 0) return@detectHorizontalDragGestures
                     val span = (hi - lo).coerceAtLeast(1)
                     val y = (lo + ((ch.position.x / size.width) * span).toInt()).coerceIn(lo, hi)
-                    onRange(if (dragEnd == 0) minOf(y, range.last)..range.last else range.first..maxOf(y, range.first))
+                    val r = latestRange
+                    latestOnRange(if (dragEnd == 0) minOf(y, r.last)..r.last else r.first..maxOf(y, r.first))
                 },
             )
         },
     ) {
-        width = size.width
         val span = (hi - lo + 1).coerceAtLeast(1)
         val bw = size.width / span
         val base = size.height - 14.dp.toPx()

@@ -68,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -745,27 +746,17 @@ private fun HeroRecord(
             Modifier
                 .align(Alignment.CenterStart)
                 .padding(start = slide)
-                .size(disc)
-                .graphicsLayer { rotationZ = angle.floatValue },
+                .size(disc),
         ) {
-            Canvas(Modifier.fillMaxSize()) {
-                val r = size.minDimension / 2f
-                val c = Offset(size.width / 2f, size.height / 2f)
-                drawCircle(color = VINYL, radius = r, center = c)
-                val grooves = 18
-                for (i in 0 until grooves) {
-                    val t = i / (grooves - 1f)
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.09f),
-                        radius = r * (0.42f + 0.55f * t * t),
-                        center = c,
-                        style = Stroke(width = r * 0.009f),
-                    )
-                }
-                // A sheen that stays put while the disc turns under it.
-                rotate(-angle.floatValue, c) {
-                    drawCircle(
-                        brush = Brush.sweepGradient(
+            Spacer(
+                Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val r = size.minDimension / 2f
+                        val c = Offset(size.width / 2f, size.height / 2f)
+                        val grooveStroke = Stroke(width = r * 0.009f)
+                        val grooveColor = Color.White.copy(alpha = 0.09f)
+                        val sheen = Brush.sweepGradient(
                             0f to Color.Transparent,
                             0.12f to Color.White.copy(alpha = 0.10f),
                             0.25f to Color.Transparent,
@@ -773,33 +764,51 @@ private fun HeroRecord(
                             0.75f to Color.White.copy(alpha = 0.06f),
                             0.88f to Color.Transparent,
                             center = c,
-                        ),
-                        radius = r,
-                        center = c,
-                    )
-                }
+                        )
+                        onDrawBehind {
+                            drawCircle(color = VINYL, radius = r, center = c)
+                            val grooves = 18
+                            for (i in 0 until grooves) {
+                                val t = i / (grooves - 1f)
+                                drawCircle(
+                                    color = grooveColor,
+                                    radius = r * (0.42f + 0.55f * t * t),
+                                    center = c,
+                                    style = grooveStroke,
+                                )
+                            }
+                            // A sheen that stays put while the disc turns under it.
+                            drawCircle(brush = sheen, radius = r, center = c)
+                        }
+                    },
+            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { rotationZ = angle.floatValue },
+            ) {
+                val label = disc * 0.36f
+                Artwork(
+                    artworkUri = artworkUri,
+                    contentDescription = null,
+                    modifier = Modifier.align(Alignment.Center).size(label),
+                    cornerRadius = label / 2,
+                )
+                Box(
+                    Modifier
+                        .align(Alignment.Center)
+                        .size(label)
+                        .clip(CircleShape)
+                        .background(VINYL.copy(alpha = 0.22f)),
+                )
+                Box(
+                    Modifier
+                        .align(Alignment.Center)
+                        .size(disc * 0.045f)
+                        .clip(CircleShape)
+                        .background(palette.field),
+                )
             }
-            val label = disc * 0.36f
-            Artwork(
-                artworkUri = artworkUri,
-                contentDescription = null,
-                modifier = Modifier.align(Alignment.Center).size(label),
-                cornerRadius = label / 2,
-            )
-            Box(
-                Modifier
-                    .align(Alignment.Center)
-                    .size(label)
-                    .clip(CircleShape)
-                    .background(VINYL.copy(alpha = 0.22f)),
-            )
-            Box(
-                Modifier
-                    .align(Alignment.Center)
-                    .size(disc * 0.045f)
-                    .clip(CircleShape)
-                    .background(palette.field),
-            )
         }
         Box(
             Modifier

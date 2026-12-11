@@ -122,13 +122,21 @@ jobs:
         run: >-
           ./gradlew
           :core:database:compileReleaseKotlin
+          :core:database:testReleaseUnitTest
+          :core:model:test
+          :core:remote:test
+          :core:eq-engine:testReleaseUnitTest
+          :domain:playback:test
+          :domain:online:test
           :domain:shuffle:test
+          :domain:library:test
+          :data:library:testReleaseUnitTest
+          :data:shuffle:testReleaseUnitTest
+          :playback:service:testReleaseUnitTest
+          :feature:home:testReleaseUnitTest
           :feature:player:compileReleaseKotlin
           :feature:downloads:compileReleaseKotlin
           :feature:downloads:testReleaseUnitTest
-          :playback:service:testReleaseUnitTest
-          :domain:library:test
-          :data:library:testReleaseUnitTest
           :feature:discover:compileReleaseKotlin
           :feature:discover:testReleaseUnitTest
           :feature:library:testReleaseUnitTest

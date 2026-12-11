@@ -43,6 +43,8 @@ class PhoneLinks(
     private var lastSeen = 0L
     private var seq = 0L
     private val pending = ArrayDeque<Pair<LinkCommand, Long>>()
+    private var notifying = false
+    private var pendingNotify = false
 
     /** The linked phone now, or null. */
     val linked: LinkedPhone? get() = synchronized(lock) { current }
@@ -50,7 +52,7 @@ class PhoneLinks(
     /** The phone of [token] says what it plays. */
     fun state(token: String, nowPlaying: PhoneNowPlaying) {
         val now = clock()
-        val changed = synchronized(lock) {
+        synchronized(lock) {
             val before = current
             if (before == null || before.token != token) {
                 log("link: ${nowPlaying.phoneName} linked")
@@ -59,9 +61,10 @@ class PhoneLinks(
             }
             current = LinkedPhone(token, nowPlaying, now)
             lastSeen = now
-            current
+            pendingNotify = true
+            lock.notifyAll()
         }
-        onChange(changed)
+        drainChanges()
     }
 
     /**
@@ -73,16 +76,31 @@ class PhoneLinks(
         val wait = waitMs.coerceIn(0, PhoneLinkPaths.MAX_WAIT_MS)
         synchronized(lock) {
             val start = clock()
-            if (current?.token == token) lastSeen = start
+            var wasCurrent = current?.token == token
+            if (wasCurrent) lastSeen = start
             if (after < 0) return LinkCommands(emptyList(), seq)
             while (true) {
-                drop(clock())
-                if (current?.token != token) return LinkCommands(emptyList(), seq)
-                val due = pending.map { it.first }.filter { it.seq > after }
-                if (due.isNotEmpty()) return LinkCommands(due, due.last().seq).also { lastSeen = clock() }
-                val left = wait - (clock() - start)
-                if (left <= 0) return LinkCommands(emptyList(), maxOf(after, seq)).also { lastSeen = clock() }
-                lock.wait(left.coerceAtLeast(1))
+                val now = clock()
+                drop(now)
+                val isCurrent = current?.token == token
+                if (isCurrent) {
+                    wasCurrent = true
+                    val due = pending.map { it.first }.filter { it.seq > after }
+                    if (due.isNotEmpty()) return LinkCommands(due, due.last().seq).also { lastSeen = clock() }
+                } else if (wasCurrent) {
+                    return LinkCommands(emptyList(), seq)
+                }
+                val left = wait - (now - start)
+                if (left <= 0) {
+                    if (isCurrent) lastSeen = now
+                    return LinkCommands(emptyList(), maxOf(after, seq))
+                }
+                try {
+                    lock.wait(left.coerceAtLeast(1))
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return LinkCommands(emptyList(), maxOf(after, seq))
+                }
             }
         }
     }
@@ -94,10 +112,11 @@ class PhoneLinks(
             log("link: ${current?.phoneName} let go")
             current = null
             pending.clear()
+            pendingNotify = true
             lock.notifyAll()
             true
         }
-        if (ended) onChange(null)
+        if (ended) drainChanges()
     }
 
     /**
@@ -125,10 +144,40 @@ class PhoneLinks(
             log("link: ${c.phoneName} silent ${now - lastSeen} ms, gone")
             current = null
             pending.clear()
+            pendingNotify = true
             lock.notifyAll()
             true
         }
-        if (gone) onChange(null)
+        if (gone) drainChanges()
+    }
+
+    private fun drainChanges() {
+        var next: LinkedPhone?
+        synchronized(lock) {
+            if (notifying || !pendingNotify) return
+            notifying = true
+            pendingNotify = false
+            next = current
+        }
+        while (true) {
+            var delivered = false
+            try {
+                onChange(next)
+                delivered = true
+            } finally {
+                val more = synchronized(lock) {
+                    if (delivered && pendingNotify) {
+                        pendingNotify = false
+                        next = current
+                        true
+                    } else {
+                        notifying = false
+                        false
+                    }
+                }
+                if (!more) return
+            }
+        }
     }
 
     /** The phone of [token] was forgotten here. */

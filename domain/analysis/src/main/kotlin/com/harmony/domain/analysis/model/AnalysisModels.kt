@@ -8,7 +8,7 @@ package com.harmony.domain.analysis.model
  * from different pipelines would poison similarity search).
  */
 object FeatureLayout {
-    const val ANALYSIS_VERSION = 1
+    const val ANALYSIS_VERSION = 2
     const val FEATURE_COUNT = 55
 
     const val RMS = 0
@@ -90,6 +90,22 @@ data class AnalysisResult(
     /** L2-normalized, EMBEDDING_DIM long. */
     val embedding: FloatArray,
 ) {
-    override fun equals(other: Any?) = other is AnalysisResult && other.songId == songId
-    override fun hashCode() = songId.hashCode()
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is AnalysisResult) return false
+        return songId == other.songId &&
+            fileHash == other.fileHash &&
+            raw == other.raw &&
+            perceptual == other.perceptual &&
+            embedding.contentEquals(other.embedding)
+    }
+
+    override fun hashCode(): Int {
+        var result = songId.hashCode()
+        result = 31 * result + fileHash.hashCode()
+        result = 31 * result + raw.hashCode()
+        result = 31 * result + perceptual.hashCode()
+        result = 31 * result + embedding.contentHashCode()
+        return result
+    }
 }

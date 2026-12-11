@@ -53,6 +53,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -88,6 +89,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.CompositionLocalProvider
 import com.harmony.core.ui.component.LocalFloatingChromeHeight
+import com.harmony.core.ui.component.ReadableContentMaxWidth
 import com.harmony.core.ui.component.ReadableWidth
 import com.harmony.core.ui.component.isWideWindow
 import androidx.navigation.NamedNavArgument
@@ -147,7 +149,10 @@ private fun NavGraphBuilder.page(
     arguments: List<NamedNavArgument> = emptyList(),
     content: @Composable (NavBackStackEntry) -> Unit,
 ) = composable(route, arguments = arguments) { entry ->
-    if (isWideWindow()) ReadableWidth { content(entry) } else content(entry)
+    // Single call site so resizing across the wide-window threshold keeps screen state intact.
+    ReadableWidth(maxWidth = if (isWideWindow()) ReadableContentMaxWidth else Dp.Unspecified) {
+        content(entry)
+    }
 }
 
 /** On a tablet the mini player and download banner stop growing at this width. */
@@ -305,7 +310,7 @@ fun HarmonyApp(
                 page(Routes.LIBRARY) {
                     LibraryScreen(
                         onAlbumClick = { navController.navigate("album/$it") },
-                        onArtistClick = { navController.navigate("artist/${android.net.Uri.encode(it)}") },
+                        onArtistClick = { if (it.isNotBlank()) navController.navigate("artist/${android.net.Uri.encode(it)}") },
                         openSearchSignal = librarySearchSignal,
                         requestedSearchQuery = librarySearchText,
                         resetSearchSignal = librarySearchResetSignal,
@@ -348,17 +353,17 @@ fun HarmonyApp(
                 ) { entry ->
                     AlbumDetailScreen(
                         onBack = { navController.popIfCurrent(entry) },
-                        onOpenArtist = { navController.navigate("artist/${android.net.Uri.encode(it)}") },
+                        onOpenArtist = { if (it.isNotBlank()) navController.navigate("artist/${android.net.Uri.encode(it)}") },
                         onOpenAlbum = { navController.navigate("album/$it") },
                     )
                 }
                 page(
                     "artist/{artistName}",
                     arguments = listOf(navArgument("artistName") { type = NavType.StringType }),
-                ) {
+                ) { entry ->
                     com.harmony.feature.library.ArtistDetailScreen(
                         onAlbumClick = { navController.navigate("album/$it") },
-                        onBack = { navController.popBackStack() },
+                        onBack = { navController.popIfCurrent(entry) },
                     )
                 }
                 page(Routes.PLAYLISTS) {
@@ -368,9 +373,9 @@ fun HarmonyApp(
                         onSpotifyTransfer = { open(Routes.SPOTIFY_TRANSFER) },
                     )
                 }
-                page(Routes.SPOTIFY_TRANSFER) {
+                page(Routes.SPOTIFY_TRANSFER) { entry ->
                     SpotifyPlaylistTransferScreen(
-                        onBack = { navController.popBackStack() },
+                        onBack = { navController.popIfCurrent(entry) },
                         onOpenDownloads = { open(Routes.DOWNLOADS) },
                         onOpenPlaylist = { playlistId -> navController.navigate("playlist/$playlistId") },
                         verificationReturnSignal = playlistVerificationReturnSignal,
@@ -388,15 +393,15 @@ fun HarmonyApp(
                 ) { entry ->
                     PlaylistDetailScreen(onBack = { navController.popIfCurrent(entry) })
                 }
-                page(Routes.EQUALIZER) {
-                    EqualizerScreen(onBack = { navController.popBackStack() })
+                page(Routes.EQUALIZER) { entry ->
+                    EqualizerScreen(onBack = { navController.popIfCurrent(entry) })
                 }
                 page(
                     Routes.DOWNLOADS_PATTERN,
                     arguments = listOf(navArgument("q") { type = NavType.StringType; nullable = true; defaultValue = null }),
                 ) { entry ->
                     DownloadsScreen(
-                        onOpenAlbum = { open("album_download/${android.net.Uri.encode(it)}") },
+                        onOpenAlbum = { if (it.isNotBlank()) open("album_download/${android.net.Uri.encode(it)}") },
                         onOpenRecognize = { open(Routes.RECOGNIZE) },
                         initialQuery = entry.arguments?.getString("q"),
                         onBack = { navController.popIfCurrent(entry) },
@@ -407,25 +412,25 @@ fun HarmonyApp(
                     val id = entry.arguments?.getString("discoverId").orEmpty()
                     val album = ShflAlbumCatalog.albums.firstOrNull { it.id == id }
                     AlbumDownloadScreen(id, album?.title ?: "Album", album?.artist.orEmpty(),
-                        onBack = { navController.popBackStack() },
+                        onBack = { navController.popIfCurrent(entry) },
                         onOpenDownloads = { open(Routes.DOWNLOADS) },
                         onReview = libraryActions::openReview, artistAliases = album?.artistAliases.orEmpty())
                 }
-                page(Routes.SETTINGS) {
+                page(Routes.SETTINGS) { entry ->
                     SettingsScreen(
                         onOpenFlacCheck = { open(Routes.FLAC_CHECK) },
                         onOpenTagEditor = { open(Routes.TAG_EDITOR) },
                         onOpenEqualizer = { open(Routes.EQUALIZER) },
-                        onBack = { navController.popBackStack() },
+                        onBack = { navController.popIfCurrent(entry) },
                         storageSection = {
                             // The Soulseek account still lives on Get music until it moves here (C3).
                             com.harmony.feature.downloads.settings.StorageSettingsSection(onConnectSoulseek = { open(Routes.DOWNLOADS) })
                         },
                     )
                 }
-                page(Routes.RECOGNIZE) {
+                page(Routes.RECOGNIZE) { entry ->
                     com.harmony.feature.downloads.RecognizeScreen(
-                        onBack = { navController.popBackStack() },
+                        onBack = { navController.popIfCurrent(entry) },
                         // A recognised song opens the sources page already searching for it.
                         onOpenDownloads = { open(Routes.DOWNLOADS) },
                         onSearchLibrary = { query ->
@@ -461,7 +466,7 @@ fun HarmonyApp(
                     },
                 ) { entry ->
                     NowPlayingScreen(
-                        onBack = { navController.popBackStack() },
+                        onBack = { navController.popIfCurrent(entry) },
                         onOpenEqualizer = { open(Routes.EQUALIZER) },
                         openPlayOn = entry.arguments?.getBoolean("playOn") == true,
                     )
@@ -502,6 +507,7 @@ fun HarmonyApp(
                             tabs = glassTabs,
                             selectedIndex = topLevelIndex,
                             onSelect = onSelectTopLevel,
+                            notchColor = Room.ground,
                         )
                     } else {
                         Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))

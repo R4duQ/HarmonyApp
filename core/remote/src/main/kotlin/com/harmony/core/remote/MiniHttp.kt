@@ -12,6 +12,9 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 import java.net.URLDecoder
+import java.util.Collections
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
@@ -28,8 +31,9 @@ class MiniHttpServer(
     private val name: String,
     private val handler: (HttpRequest) -> HttpResponse,
 ) : Closeable {
-    private var socket: ServerSocket? = null
+    @Volatile private var socket: ServerSocket? = null
     private var pool: ExecutorService? = null
+    private val activeClients = Collections.newSetFromMap(ConcurrentHashMap<Socket, Boolean>())
 
     /** The port actually bound: [port], or a free one when [port] is 0. */
     val boundPort: Int get() = socket?.localPort ?: -1
@@ -60,26 +64,44 @@ class MiniHttpServer(
     override fun close() {
         runCatching { socket?.close() }
         socket = null
+        activeClients.forEach { runCatching { it.close() } }
+        activeClients.clear()
         pool?.shutdownNow()
         pool = null
     }
 
     private fun serve(client: Socket) {
-        client.use { s ->
-            try {
-                s.soTimeout = READ_TIMEOUT_MS
-                val input = BufferedInputStream(s.getInputStream())
-                val request = readRequest(input, s.inetAddress) ?: return
-                val response = try {
-                    handler(request)
-                } catch (e: Exception) {
-                    HttpResponse.text(500, e.message ?: "error")
+        activeClients.add(client)
+        try {
+            client.use { s ->
+                if (socket == null) return
+                try {
+                    s.soTimeout = READ_TIMEOUT_MS
+                    val input = BufferedInputStream(s.getInputStream())
+                    when (val parsed = readRequestResult(input, s.inetAddress)) {
+                        ReadResult.Closed -> return
+                        is ReadResult.Error -> {
+                            val stub = HttpRequest("GET", "/", emptyMap(), emptyMap(), ByteArray(0), s.inetAddress)
+                            writeResponse(s.getOutputStream(), stub, HttpResponse.text(parsed.status, parsed.message))
+                            return
+                        }
+                        is ReadResult.Ok -> {
+                            val request = parsed.request
+                            val response = try {
+                                handler(request)
+                            } catch (e: Exception) {
+                                HttpResponse.text(500, e.message ?: "error")
+                            }
+                            writeResponse(s.getOutputStream(), request, response)
+                        }
+                    }
+                } catch (_: SocketException) {
+                    // The other end went away mid-song (a seek, a skip): nothing to do.
+                } catch (_: IOException) {
                 }
-                writeResponse(s.getOutputStream(), request, response)
-            } catch (_: SocketException) {
-                // The other end went away mid-song (a seek, a skip): nothing to do.
-            } catch (_: IOException) {
             }
+        } finally {
+            activeClients.remove(client)
         }
     }
 
@@ -88,33 +110,52 @@ class MiniHttpServer(
         private const val MAX_HEADER_BYTES = 16 * 1024
         private const val MAX_BODY_BYTES = 1 shl 20
 
-        internal fun readRequest(input: InputStream, from: InetAddress?): HttpRequest? {
-            val requestLine = readLine(input) ?: return null
+        private sealed interface ReadResult {
+            class Ok(val request: HttpRequest) : ReadResult
+            class Error(val status: Int, val message: String) : ReadResult
+            data object Closed : ReadResult
+        }
+
+        internal fun readRequest(input: InputStream, from: InetAddress?): HttpRequest? =
+            (readRequestResult(input, from) as? ReadResult.Ok)?.request
+
+        private fun readRequestResult(input: InputStream, from: InetAddress?): ReadResult {
+            val requestLine = readLine(input) ?: return ReadResult.Closed
             val parts = requestLine.split(' ')
-            if (parts.size < 2) return null
+            if (parts.size < 2) return ReadResult.Error(400, "bad request")
             val headers = mutableMapOf<String, String>()
             var total = 0
             while (true) {
-                val line = readLine(input) ?: return null
+                val line = readLine(input) ?: return ReadResult.Closed
                 if (line.isEmpty()) break
                 total += line.length
-                if (total > MAX_HEADER_BYTES) return null
+                if (total > MAX_HEADER_BYTES) return ReadResult.Error(431, "headers too large")
                 val colon = line.indexOf(':')
-                if (colon > 0) headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+                if (colon > 0) headers[line.substring(0, colon).trim().lowercase(Locale.ROOT)] = line.substring(colon + 1).trim()
             }
-            val length = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
+            val lengthHeader = headers["content-length"]
+            val length = if (lengthHeader == null) {
+                0
+            } else {
+                val parsed = lengthHeader.toLongOrNull()
+                when {
+                    parsed == null || parsed < 0L -> return ReadResult.Error(400, "bad content-length")
+                    parsed > MAX_BODY_BYTES -> return ReadResult.Error(413, "payload too large")
+                    else -> parsed.toInt()
+                }
+            }
             val body = ByteArray(length)
             var read = 0
             while (read < length) {
                 val n = input.read(body, read, length - read)
-                if (n < 0) break
+                if (n < 0) return ReadResult.Closed
                 read += n
             }
             val target = parts[1]
             val q = target.indexOf('?')
             val path = if (q >= 0) target.substring(0, q) else target
             val query = if (q >= 0) parseQuery(target.substring(q + 1)) else emptyMap()
-            return HttpRequest(parts[0].uppercase(), decode(path), query, headers, body, from)
+            return ReadResult.Ok(HttpRequest(parts[0].uppercase(Locale.ROOT), decode(path), query, headers, body, from))
         }
 
         private fun readLine(input: InputStream): String? {
@@ -158,7 +199,14 @@ class MiniHttpServer(
             400 -> "Bad Request"
             403 -> "Forbidden"
             404 -> "Not Found"
+            405 -> "Method Not Allowed"
+            409 -> "Conflict"
+            410 -> "Gone"
+            413 -> "Payload Too Large"
             416 -> "Range Not Satisfiable"
+            431 -> "Request Header Fields Too Large"
+            500 -> "Internal Server Error"
+            503 -> "Service Unavailable"
             else -> "Error"
         }
 
@@ -179,7 +227,7 @@ class HttpRequest(
     val from: InetAddress?,
 ) {
     val text: String get() = String(body, Charsets.UTF_8)
-    fun header(name: String): String? = headers[name.lowercase()]
+    fun header(name: String): String? = headers[name.lowercase(Locale.ROOT)]
 }
 
 /** A response with a body of known [length], written by [writeBody]. */

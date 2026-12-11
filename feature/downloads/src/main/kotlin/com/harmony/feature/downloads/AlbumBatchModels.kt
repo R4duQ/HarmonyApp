@@ -261,7 +261,7 @@ internal fun transferSpeedLabel(bytesPerSecond: Long): String = when {
  * Measures a transfer's speed from its byte counts, smoothed so the label
  * doesn't jump with every progress callback.
  */
-internal class TransferSpeedMeter(private val clock: () -> Long = System::currentTimeMillis) {
+internal class TransferSpeedMeter(private val clock: () -> Long = { System.nanoTime() / 1_000_000L }) {
     private var lastBytes = -1L
     private var lastAt = 0L
     private var smoothed = 0.0
@@ -274,6 +274,10 @@ internal class TransferSpeedMeter(private val clock: () -> Long = System::curren
             return 0L
         }
         val elapsed = now - lastAt
+        if (elapsed < 0L) {
+            lastBytes = downloadedBytes; lastAt = now
+            return smoothed.toLong()
+        }
         if (elapsed < MIN_INTERVAL_MS) return smoothed.toLong()
         val instant = (downloadedBytes - lastBytes) * 1000.0 / elapsed
         smoothed = if (smoothed == 0.0) instant else smoothed * 0.6 + instant * 0.4

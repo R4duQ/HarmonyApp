@@ -176,11 +176,17 @@ class DiscoveryFlowViewModel @Inject constructor(
         }
         // Genres to pick from: Deezer's list when reachable, the library's own tags otherwise.
         viewModelScope.launch {
-            val fromLibrary = index.filterNotNull().first().songs.mapNotNull { it.genre }.flatMap(Genres::split)
-                .filter(Genres::valid).groupingBy { Genres.display(it) }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
+            val librarySongs = index.filterNotNull().first().songs
+            val fromLibrary = withContext(Dispatchers.Default) {
+                librarySongs.mapNotNull { it.genre }.flatMap(Genres::split)
+                    .filter(Genres::valid).groupingBy { Genres.display(it) }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
+            }
             val online = try { if (connectivity.state.value.ready) catalog.genres().map { it.name } else emptyList() }
                 catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
-            transient.update { it.copy(genres = (online + fromLibrary + DEFAULT_GENRES).distinctBy(Genres::family).take(40)) }
+            val merged = withContext(Dispatchers.Default) {
+                (online + fromLibrary + DEFAULT_GENRES).distinctBy(Genres::family).take(40)
+            }
+            transient.update { it.copy(genres = merged) }
         }
         // Songs that became available (downloaded, scanned) join their playlist, even after a restart.
         viewModelScope.launch {
@@ -204,12 +210,16 @@ class DiscoveryFlowViewModel @Inject constructor(
         if (draft.step == DraftStep.SONGS && draft.items.isNotEmpty()) {
             if (target < draft.items.size) {
                 // Shrink: drop songs that aren't kept, from the end.
-                val drop = draft.items.size - target
-                val removable = draft.items.withIndex().filter { !it.value.kept }.map { it.index }.takeLast(drop).toSet()
-                editDraft { d -> d.copy(size = target, items = d.items.filterIndexed { i, _ -> i !in removable }) }
+                editDraft { d ->
+                    val drop = (d.items.size - target).coerceAtLeast(0)
+                    val removable = d.items.withIndex().filter { !it.value.kept }.map { it.index }.takeLast(drop).toSet()
+                    d.copy(size = target, items = d.items.filterIndexed { i, _ -> i !in removable })
+                }
             } else {
-                editDraft { it.copy(size = target) }
-                fill()
+                viewModelScope.launch {
+                    write { s -> s.draft?.let { s.copy(draft = it.copy(size = target)) } ?: s } ?: return@launch
+                    fillInternal()
+                }
             }
         } else editDraft { it.copy(size = target) }
     }
@@ -233,9 +243,12 @@ class DiscoveryFlowViewModel @Inject constructor(
         if (query.isBlank()) { transient.update { it.copy(artistResults = emptyList()) }; return }
         searchJob = viewModelScope.launch {
             delay(350)
-            val local = index.value?.songs.orEmpty().asSequence().map { it.artist }
-                .filter { it.contains(query, ignoreCase = true) && TrackIdentity.primaryArtist(it) !in Genres.unknownArtists }
-                .distinctBy(TrackIdentity::primaryArtist).take(6).toList()
+            val songs = index.value?.songs.orEmpty()
+            val local = withContext(Dispatchers.Default) {
+                songs.asSequence().map { it.artist }
+                    .filter { it.contains(query, ignoreCase = true) && TrackIdentity.primaryArtist(it) !in Genres.unknownArtists }
+                    .distinctBy(TrackIdentity::primaryArtist).take(6).toList()
+            }
             val remote = if (connectivity.state.value.ready) try { catalog.searchArtists(query, 8).map { it.name } }
                 catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() } else emptyList()
             if (transient.value.artistQuery == query) {
@@ -325,15 +338,17 @@ class DiscoveryFlowViewModel @Inject constructor(
 
     /** Tops the selection back up to its size after removals. */
     fun fill() {
-        viewModelScope.launch {
-            val draft = repository.state.value.draft ?: return@launch
-            val candidates = candidatesFor(draft) ?: return@launch
-            val declined = repository.state.value.declined
-            write { s ->
-                val d = s.draft ?: return@write s
-                val filled = RecommendationMixer.fill(d.items, d.size, candidates, d.level, declined, stale(s, d), seed())
-                s.copy(draft = d.copy(items = filled, shown = d.shown + filled.map { it.identity }))
-            }
+        viewModelScope.launch { fillInternal() }
+    }
+
+    private suspend fun fillInternal() {
+        val draft = repository.state.value.draft ?: return
+        val candidates = candidatesFor(draft) ?: return
+        val declined = repository.state.value.declined
+        write { s ->
+            val d = s.draft ?: return@write s
+            val filled = RecommendationMixer.fill(d.items, d.size, candidates, d.level, declined, stale(s, d), seed())
+            s.copy(draft = d.copy(items = filled, shown = d.shown + filled.map { it.identity }))
         }
     }
 
@@ -435,7 +450,7 @@ class DiscoveryFlowViewModel @Inject constructor(
             try {
                 val idx = index.filterNotNull().first()
                 val current = repository.state.value.batches.firstOrNull { it.id == batch.id } ?: return@launch
-                val progress = PlaylistPlacement.progress(current, idx)
+                val progress = withContext(Dispatchers.Default) { PlaylistPlacement.progress(current, idx) }
                 val ids = PlaylistPlacement.toCreate(current, progress)
                 if (ids.isEmpty()) { message("None of these songs is in your library yet. Download them first."); return@launch }
                 val id = playlists.saveDiscoveryBatch(current.id, current.name, ids)
@@ -594,7 +609,9 @@ class DiscoveryFlowViewModel @Inject constructor(
         for (batch in batches) {
             val id = batch.playlistId ?: continue
             if (batch.playlistDeleted) continue
-            val additions = PlaylistPlacement.toAppend(batch, PlaylistPlacement.progress(batch, idx))
+            val additions = withContext(Dispatchers.Default) {
+                PlaylistPlacement.toAppend(batch, PlaylistPlacement.progress(batch, idx))
+            }
             if (additions.isEmpty()) continue
             try {
                 val exists = playlists.observePlaylists().first().any { it.id == id }

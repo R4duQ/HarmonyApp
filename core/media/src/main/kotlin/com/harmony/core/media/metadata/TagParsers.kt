@@ -2,6 +2,7 @@ package com.harmony.core.media.metadata
 
 import java.io.InputStream
 import java.nio.charset.Charset
+import java.util.Locale
 
 /**
  * Why hand-rolled parsers exist here at all:
@@ -28,11 +29,13 @@ object TagParsers {
 
     /** Case-insensitive key -> value map of the textual tags we care about. */
     fun parse(displayName: String, open: () -> InputStream?): Map<String, String> {
-        val ext = displayName.substringAfterLast('.', "").lowercase()
+        val ext = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
         return try {
             when (ext) {
                 "flac" -> open()?.use(::parseFlacVorbisComments) ?: emptyMap()
-                "mp3", "aiff", "aif", "wav" -> open()?.use(::parseId3v2) ?: emptyMap()
+                "mp3" -> open()?.use(::parseId3v2) ?: emptyMap()
+                "wav" -> open()?.use(::parseWavId3v2) ?: emptyMap()
+                "aiff", "aif" -> open()?.use(::parseAiffId3v2) ?: emptyMap()
                 else -> emptyMap()
             }
         } catch (_: Exception) {
@@ -49,13 +52,12 @@ object TagParsers {
      * count x ([4B len LE]["KEY=value" UTF-8]).
      */
     internal fun parseFlacVorbisComments(input: InputStream): Map<String, String> {
-        val magic = ByteArray(4)
-        if (input.read(magic) != 4 || String(magic) != "fLaC") return emptyMap()
+        val magic = readExactly(input, 4) ?: return emptyMap()
+        if (String(magic, Charsets.ISO_8859_1) != "fLaC") return emptyMap()
 
         val tags = HashMap<String, String>()
         while (true) {
-            val header = ByteArray(4)
-            if (input.read(header) != 4) break
+            val header = readExactly(input, 4) ?: break
             val isLast = (header[0].toInt() and 0x80) != 0
             val type = header[0].toInt() and 0x7F
             val length = ((header[1].toInt() and 0xFF) shl 16) or
@@ -63,7 +65,7 @@ object TagParsers {
                 (header[3].toInt() and 0xFF)
 
             if (type == 4) { // VORBIS_COMMENT
-                val block = readExactly(input, length) ?: break
+                val block = readExactly(input, length, MAX_TEXT_FRAME_BYTES) ?: break
                 var pos = 0
                 fun u32le(): Long {
                     if (pos + 4 > block.size) return -1
@@ -86,7 +88,7 @@ object TagParsers {
                     pos += len.toInt()
                     val eq = comment.indexOf('=')
                     if (eq > 0) {
-                        tags[comment.substring(0, eq).uppercase()] = comment.substring(eq + 1)
+                        tags[comment.substring(0, eq).uppercase(Locale.ROOT)] = comment.substring(eq + 1)
                     }
                 }
                 return tags // comments found; no need to read further blocks
@@ -98,13 +100,47 @@ object TagParsers {
         return tags
     }
 
+    // --------------------------------------------------------- WAV / AIFF ID3
+
+    /** Walks RIFF/WAVE chunks to locate an embedded "id3 " or "ID3 " chunk. */
+    internal fun parseWavId3v2(input: InputStream): Map<String, String> {
+        val header = readExactly(input, 12) ?: return emptyMap()
+        val riff = String(header, 0, 4, Charsets.ISO_8859_1)
+        val wave = String(header, 8, 4, Charsets.ISO_8859_1)
+        if ((riff != "RIFF" && riff != "RF64") || wave != "WAVE") return emptyMap()
+        return walkContainerForId3(input, bigEndian = false)
+    }
+
+    /** Walks IFF FORM/AIFF chunks to locate an embedded "ID3 " or "id3 " chunk. */
+    internal fun parseAiffId3v2(input: InputStream): Map<String, String> {
+        val header = readExactly(input, 12) ?: return emptyMap()
+        val form = String(header, 0, 4, Charsets.ISO_8859_1)
+        val aiff = String(header, 8, 4, Charsets.ISO_8859_1)
+        if (form != "FORM" || (aiff != "AIFF" && aiff != "AIFC")) return emptyMap()
+        return walkContainerForId3(input, bigEndian = true)
+    }
+
+    private fun walkContainerForId3(input: InputStream, bigEndian: Boolean): Map<String, String> {
+        repeat(MAX_CONTAINER_CHUNKS) {
+            val chunkHeader = readExactly(input, 8) ?: return emptyMap()
+            val chunkId = String(chunkHeader, 0, 4, Charsets.ISO_8859_1)
+            val chunkSize = if (bigEndian) u32be(chunkHeader, 4) else u32le(chunkHeader, 4)
+            if (chunkId == "id3 " || chunkId == "ID3 ") {
+                return parseId3v2(input)
+            }
+            val paddedSize = chunkSize + (chunkSize and 1L)
+            if (skipExactly(input, paddedSize) < paddedSize) return emptyMap()
+        }
+        return emptyMap()
+    }
+
     // ----------------------------------------------------------------- ID3v2
 
     /**
      * ID3v2.3/2.4 header: "ID3" [2B version] [1B flags] [4B syncsafe size].
      * Frames: [4B id][4B size (syncsafe in v2.4, plain BE in v2.3)][2B flags].
-     * We extract TXXX (user text: RG values live here by convention), USLT
-     * (lyrics), and TBPM.
+     * Streams frame-by-frame so large binary frames (especially APIC cover art)
+     * are skipped without allocating multi-megabyte buffers on the heap.
      */
     internal fun parseId3v2(input: InputStream): Map<String, String> {
         val header = readExactly(input, 10) ?: return emptyMap()
@@ -116,79 +152,166 @@ object TagParsers {
         val flags = header[5].toInt()
         if (flags and 0x80 != 0) return emptyMap() // unsynchronisation: bail out safely
         val tagSize = syncsafe(header, 6)
-        val body = readExactly(input, tagSize) ?: return emptyMap()
+        if (tagSize <= 0) return emptyMap()
+
+        var remaining = tagSize.toLong()
+        // Skip extended header if present.
+        if (flags and 0x40 != 0) {
+            if (remaining < 4) return emptyMap()
+            val extLen = readExactly(input, 4) ?: return emptyMap()
+            remaining -= 4
+            val extSize = if (majorVersion == 4) syncsafe(extLen, 0) else be32(extLen, 0)
+            val extraSkip = if (majorVersion == 4) extSize - 4 else extSize
+            if (extraSkip < 0 || extraSkip.toLong() > remaining) return emptyMap()
+            if (extraSkip > 0) {
+                if (skipExactly(input, extraSkip.toLong()) < extraSkip.toLong()) return emptyMap()
+                remaining -= extraSkip.toLong()
+            }
+        }
 
         val tags = HashMap<String, String>()
-        var pos = 0
-        // Skip extended header if present.
-        if (flags and 0x40 != 0 && body.size >= 4) {
-            val extSize = if (majorVersion == 4) syncsafe(body, 0) else be32(body, 0)
-            pos += extSize + if (majorVersion == 3) 4 else 0
-        }
-        while (pos + 10 <= body.size) {
-            val id = String(body, pos, 4, Charsets.ISO_8859_1)
-            if (id[0] == '\u0000') break // padding reached
-            val frameSize = if (majorVersion == 4) syncsafe(body, pos + 4) else be32(body, pos + 4)
-            val frameStart = pos + 10
-            if (frameSize <= 0 || frameStart + frameSize > body.size) break
-            when (id) {
-                "TXXX" -> parseTxxx(body, frameStart, frameSize)?.let { (k, v) ->
-                    tags[k.uppercase()] = v
-                }
-                "USLT" -> parseUslt(body, frameStart, frameSize)?.let { tags["LYRICS"] = it }
-                "TBPM" -> decodeTextFrame(body, frameStart, frameSize)?.let { tags["BPM"] = it }
-                // The standard text frames, kept under their own frame ids.
-                // MediaMetadataRetriever normally reads these, so nothing here
-                // is used unless it comes back empty — see MetadataExtractor,
-                // which prefers MMR and falls back to this map. The FLAC side
-                // has always exposed the equivalent Vorbis comments; this just
-                // stops MP3 from being the format without a safety net.
-                "TIT2", "TPE1", "TPE2", "TALB", "TCON", "TCOM",
-                "TDRC", "TYER", "TRCK", "TPOS",
-                -> decodeTextFrame(body, frameStart, frameSize)?.let { tags[id] = it }
+        while (remaining >= 10) {
+            val frameHeader = readExactly(input, 10) ?: break
+            remaining -= 10
+            if (frameHeader[0] == 0.toByte()) break // padding reached
+            val id = String(frameHeader, 0, 4, Charsets.ISO_8859_1)
+            val frameSize = if (majorVersion == 4) {
+                syncsafe(frameHeader, 4)
+            } else {
+                be32(frameHeader, 4)
             }
-            pos = frameStart + frameSize
+            if (frameSize <= 0 || frameSize.toLong() > remaining) break
+            remaining -= frameSize.toLong()
+
+            if (id in ID3_TEXT_FRAMES && frameSize <= MAX_TEXT_FRAME_BYTES) {
+                val payload = readExactly(input, frameSize, MAX_TEXT_FRAME_BYTES) ?: break
+                when (id) {
+                    "TXXX" -> parseTxxx(payload, 0, payload.size)?.let { (k, v) ->
+                        tags[k.uppercase(Locale.ROOT)] = v
+                    }
+                    "USLT" -> parseUslt(payload, 0, payload.size)?.let { tags["LYRICS"] = it }
+                    "TBPM" -> decodeTextFrame(payload, 0, payload.size)?.let { tags["BPM"] = it }
+                    // The standard text frames, kept under their own frame ids.
+                    // MediaMetadataRetriever normally reads these, so nothing here
+                    // is used unless it comes back empty — see MetadataExtractor,
+                    // which prefers MMR and falls back to this map. The FLAC side
+                    // has always exposed the equivalent Vorbis comments; this just
+                    // stops MP3 from being the format without a safety net.
+                    else -> decodeTextFrame(payload, 0, payload.size)?.let { tags[id] = it }
+                }
+            } else {
+                if (skipExactly(input, frameSize.toLong()) < frameSize.toLong()) break
+            }
         }
         return tags
     }
 
     private fun parseTxxx(body: ByteArray, start: Int, size: Int): Pair<String, String>? {
-        val text = decodePair(body, start, size) ?: return null
-        return text
+        return decodePair(body, start, size)
     }
 
     private fun parseUslt(body: ByteArray, start: Int, size: Int): String? {
         if (size < 5) return null
         // [1B encoding][3B language][descriptor \0 lyrics]
         val encoding = body[start].toInt()
-        val charset = charsetFor(encoding) ?: return null
-        val content = String(body, start + 4, size - 4, charset)
-        val sep = content.indexOf('\u0000')
-        return if (sep >= 0) content.substring(sep + 1).trimStart('\uFEFF') else content
+        if (charsetFor(encoding) == null) return null
+        val dataStart = start + 4
+        val end = start + size
+        val termLen = terminatorLength(encoding)
+        val sep = findTerminator(body, dataStart, end, termLen)
+        return if (sep >= 0) {
+            val descCharset = detectUtf16BomCharset(body, dataStart, sep - dataStart)
+            val valueStart = sep + termLen
+            decodeEncodedString(body, valueStart, end - valueStart, encoding, descCharset)
+                .trimEnd('\u0000')
+                .trimStart('\uFEFF')
+        } else {
+            decodeEncodedString(body, dataStart, end - dataStart, encoding, fallbackUtf16 = null)
+                .trimEnd('\u0000')
+                .trimStart('\uFEFF')
+        }
     }
 
     private fun decodeTextFrame(body: ByteArray, start: Int, size: Int): String? {
         if (size < 2) return null
-        val charset = charsetFor(body[start].toInt()) ?: return null
-        return String(body, start + 1, size - 1, charset).trim('\u0000', '\uFEFF')
+        val encoding = body[start].toInt()
+        if (charsetFor(encoding) == null) return null
+        return decodeEncodedString(body, start + 1, size - 1, encoding, fallbackUtf16 = null)
+            .trim('\u0000', '\uFEFF')
     }
 
     /** Decodes "[1B enc] description \0 value" used by TXXX. */
     private fun decodePair(body: ByteArray, start: Int, size: Int): Pair<String, String>? {
         if (size < 2) return null
-        val charset = charsetFor(body[start].toInt()) ?: return null
-        val text = String(body, start + 1, size - 1, charset)
-        val sep = text.indexOf('\u0000')
+        val encoding = body[start].toInt()
+        if (charsetFor(encoding) == null) return null
+        val dataStart = start + 1
+        val end = start + size
+        val termLen = terminatorLength(encoding)
+        val sep = findTerminator(body, dataStart, end, termLen)
         if (sep < 0) return null
-        val key = text.substring(0, sep).trim('\uFEFF')
-        val value = text.substring(sep + 1).trim('\u0000', '\uFEFF')
+        val descCharset = detectUtf16BomCharset(body, dataStart, sep - dataStart)
+        val key = decodeEncodedString(body, dataStart, sep - dataStart, encoding, fallbackUtf16 = null)
+            .trim('\u0000', '\uFEFF')
+        val valueStart = sep + termLen
+        val value = decodeEncodedString(body, valueStart, end - valueStart, encoding, descCharset)
+            .trim('\u0000', '\uFEFF')
         return key to value
+    }
+
+    private fun terminatorLength(encodingByte: Int): Int =
+        if (encodingByte == 1 || encodingByte == 2) 2 else 1
+
+    private fun findTerminator(body: ByteArray, start: Int, end: Int, termLen: Int): Int {
+        if (termLen == 2) {
+            var i = start
+            while (i + 1 < end) {
+                if (body[i] == 0.toByte() && body[i + 1] == 0.toByte()) return i
+                i += 2
+            }
+            return -1
+        }
+        for (i in start until end) {
+            if (body[i] == 0.toByte()) return i
+        }
+        return -1
+    }
+
+    private fun detectUtf16BomCharset(bytes: ByteArray, offset: Int, length: Int): Charset? {
+        if (length < 2) return null
+        val b0 = bytes[offset].toInt() and 0xFF
+        val b1 = bytes[offset + 1].toInt() and 0xFF
+        return when {
+            b0 == 0xFF && b1 == 0xFE -> Charsets.UTF_16LE
+            b0 == 0xFE && b1 == 0xFF -> Charsets.UTF_16BE
+            else -> null
+        }
+    }
+
+    private fun decodeEncodedString(
+        bytes: ByteArray,
+        offset: Int,
+        length: Int,
+        encodingByte: Int,
+        fallbackUtf16: Charset?,
+    ): String {
+        if (length <= 0) return ""
+        if (encodingByte == 1) {
+            val bomCharset = detectUtf16BomCharset(bytes, offset, length)
+            return if (bomCharset != null) {
+                String(bytes, offset + 2, length - 2, bomCharset)
+            } else {
+                String(bytes, offset, length, fallbackUtf16 ?: Charsets.UTF_16BE)
+            }
+        }
+        val charset = charsetFor(encodingByte) ?: Charsets.ISO_8859_1
+        return String(bytes, offset, length, charset)
     }
 
     private fun charsetFor(encodingByte: Int): Charset? = when (encodingByte) {
         0 -> Charsets.ISO_8859_1
         1 -> Charsets.UTF_16
-        2 -> Charset.forName("UTF-16BE")
+        2 -> Charsets.UTF_16BE
         3 -> Charsets.UTF_8
         else -> null
     }
@@ -207,8 +330,20 @@ object TagParsers {
             ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
             (bytes[offset + 3].toInt() and 0xFF)
 
-    private fun readExactly(input: InputStream, count: Int): ByteArray? {
-        if (count < 0 || count > MAX_TAG_BYTES) return null
+    private fun u32be(bytes: ByteArray, offset: Int): Long =
+        ((bytes[offset].toLong() and 0xFF) shl 24) or
+            ((bytes[offset + 1].toLong() and 0xFF) shl 16) or
+            ((bytes[offset + 2].toLong() and 0xFF) shl 8) or
+            (bytes[offset + 3].toLong() and 0xFF)
+
+    private fun u32le(bytes: ByteArray, offset: Int): Long =
+        (bytes[offset].toLong() and 0xFF) or
+            ((bytes[offset + 1].toLong() and 0xFF) shl 8) or
+            ((bytes[offset + 2].toLong() and 0xFF) shl 16) or
+            ((bytes[offset + 3].toLong() and 0xFF) shl 24)
+
+    private fun readExactly(input: InputStream, count: Int, maxBytes: Int = MAX_TEXT_FRAME_BYTES): ByteArray? {
+        if (count < 0 || count > maxBytes) return null
         val buffer = ByteArray(count)
         var read = 0
         while (read < count) {
@@ -221,18 +356,31 @@ object TagParsers {
 
     private fun skipExactly(input: InputStream, count: Long): Long {
         var remaining = count
+        var scratch: ByteArray? = null
         while (remaining > 0) {
             val skipped = input.skip(remaining)
             if (skipped <= 0) {
-                if (input.read() < 0) break
-                remaining -= 1
-            } else remaining -= skipped
+                val buf = scratch ?: ByteArray(8192).also { scratch = it }
+                val toRead = minOf(remaining, buf.size.toLong()).toInt()
+                val n = input.read(buf, 0, toRead)
+                if (n <= 0) break
+                remaining -= n
+            } else {
+                remaining -= skipped
+            }
         }
         return count - remaining
     }
 
+    private val ID3_TEXT_FRAMES = setOf(
+        "TXXX", "USLT", "TBPM",
+        "TIT2", "TPE1", "TPE2", "TALB", "TCON", "TCOM",
+        "TDRC", "TYER", "TRCK", "TPOS",
+    )
+
     private const val MAX_COMMENTS = 512
-    private const val MAX_TAG_BYTES = 16 * 1024 * 1024 // artwork can inflate ID3 tags
+    private const val MAX_CONTAINER_CHUNKS = 256
+    private const val MAX_TEXT_FRAME_BYTES = 1024 * 1024 // cap per-frame text allocation at 1 MiB
 }
 
 /** Interprets ReplayGain values out of a parsed tag map. */

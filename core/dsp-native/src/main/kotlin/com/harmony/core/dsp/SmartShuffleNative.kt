@@ -131,7 +131,12 @@ data class ShuffleWeights(
  * frees it. Ids are library song ids.
  */
 class NativeShuffleEngine : Closeable {
-    private var handle: Long = SmartShuffleNative.nativeCreate()
+    private var handle: Long = run {
+        check(SmartShuffleNative.available) { "Native Smart Shuffle library (harmonyshuffle) is not available" }
+        SmartShuffleNative.nativeCreate().also {
+            require(it != 0L) { "Failed to create native Smart Shuffle engine" }
+        }
+    }
     private val lock = Any()
 
     private inline fun <T> withHandle(block: (Long) -> T): T = synchronized(lock) {
@@ -242,9 +247,10 @@ class NativeShuffleEngine : Closeable {
         nowMs: Long,
         seed: Long,
     ): LongArray = withHandle {
-        val out = LongArray(count.coerceAtLeast(0))
-        val written = SmartShuffleNative.nativeGenerateQueue(it, currentId, prefix, exclude, replacedTail, count, nowMs, seed, out)
-        out.copyOf(written)
+        val safeCount = count.coerceAtLeast(0)
+        val out = LongArray(safeCount)
+        val written = SmartShuffleNative.nativeGenerateQueue(it, currentId, prefix, exclude, replacedTail, safeCount, nowMs, seed, out)
+        out.copyOf(written.coerceIn(0, out.size))
     }
 
     /**
@@ -261,9 +267,10 @@ class NativeShuffleEngine : Closeable {
         nowMs: Long,
         seed: Long,
     ): LongArray = withHandle {
-        val out = LongArray(count.coerceAtLeast(0))
-        val written = SmartShuffleNative.nativeGenerateRadio(it, seedId, currentId, prefix, exclude, count, nowMs, seed, out)
-        out.copyOf(written)
+        val safeCount = count.coerceAtLeast(0)
+        val out = LongArray(safeCount)
+        val written = SmartShuffleNative.nativeGenerateRadio(it, seedId, currentId, prefix, exclude, safeCount, nowMs, seed, out)
+        out.copyOf(written.coerceIn(0, out.size))
     }
 
     /** The stages of the last [generateRadio] batch. */
@@ -296,7 +303,7 @@ class NativeShuffleEngine : Closeable {
     /** The TrackDecisionTraces of the last queue or journey step. */
     fun lastTraces(): List<TrackDecisionTrace> = withHandle { h ->
         val count = SmartShuffleNative.nativeTraceCount(h)
-        if (count == 0) return@withHandle emptyList()
+        if (count <= 0) return@withHandle emptyList()
         val ids = LongArray(count)
         val floats = FloatArray(count * SmartShuffleNative.TRACE_FLOATS)
         val ints = IntArray(count * SmartShuffleNative.TRACE_INTS)
@@ -366,7 +373,10 @@ class NativeShuffleEngine : Closeable {
 
     companion object {
         /** The built-in self-test (100 virtual tracks); the report ends with "RESULT: PASS" or "RESULT: FAIL". */
-        fun runSyntheticBrainSimulation(): String = SmartShuffleNative.nativeRunSyntheticSimulation()
+        fun runSyntheticBrainSimulation(): String {
+            check(SmartShuffleNative.available) { "Native Smart Shuffle library (harmonyshuffle) is not available" }
+            return SmartShuffleNative.nativeRunSyntheticSimulation()
+        }
 
         private fun event(code: Int): SessionEvent = SessionEvent.entries.getOrElse(code) { SessionEvent.NONE }
     }
@@ -377,7 +387,10 @@ class NativeShuffleEngine : Closeable {
  * fed from the same decode loop as [NativeAnalyzer].
  */
 class NativeAcousticExtractor(sampleRate: Int) : Closeable {
-    private var handle: Long = SmartShuffleNative.nativeExtractorCreate(sampleRate)
+    private var handle: Long = run {
+        check(SmartShuffleNative.available) { "Native Smart Shuffle library (harmonyshuffle) is not available" }
+        SmartShuffleNative.nativeExtractorCreate(sampleRate)
+    }
 
     init {
         require(handle != 0L) { "Unsupported sample rate: $sampleRate" }
@@ -386,7 +399,10 @@ class NativeAcousticExtractor(sampleRate: Int) : Closeable {
     /** Mono float PCM in [-1, 1]; [count] may be less than the array size. */
     fun process(monoSamples: FloatArray, count: Int = monoSamples.size) {
         check(handle != 0L) { "Extractor already closed" }
-        SmartShuffleNative.nativeExtractorProcess(handle, monoSamples, count)
+        val safeCount = count.coerceIn(0, monoSamples.size)
+        if (safeCount > 0) {
+            SmartShuffleNative.nativeExtractorProcess(handle, monoSamples, safeCount)
+        }
     }
 
     /** The 24 raw features, or null when there were under two seconds of sound. */

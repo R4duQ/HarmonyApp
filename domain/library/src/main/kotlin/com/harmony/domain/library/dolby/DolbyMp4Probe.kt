@@ -48,7 +48,7 @@ object DolbyMp4Probe {
         probe(object : Source {
             override val size = bytes.size.toLong()
             override fun read(position: Long, length: Int): ByteArray {
-                require(position >= 0 && position + length <= bytes.size) { "out of range" }
+                require(length >= 0 && position >= 0 && position <= bytes.size - length) { "out of range" }
                 return bytes.copyOfRange(position.toInt(), position.toInt() + length)
             }
         })
@@ -62,7 +62,7 @@ object DolbyMp4Probe {
         for (trak in children(source, moov.bodyStart, moov.end).filter { it.type == "trak" }) {
             val mdia = child(source, trak, "mdia") ?: continue
             val hdlr = child(source, mdia, "hdlr")
-            if (hdlr != null && hdlr.size >= 20) {
+            if (hdlr != null && hdlr.end - hdlr.bodyStart >= 12) {
                 // version/flags (4) + pre_defined (4) + handler_type
                 val handler = ascii(source.read(hdlr.bodyStart + 8, 4))
                 if (handler != "soun") continue
@@ -94,13 +94,13 @@ object DolbyMp4Probe {
             // sinf/frma names the format underneath.
             boxes.firstOrNull { it.type == "sinf" }
                 ?.let { sinf -> children(source, sinf.bodyStart, sinf.end).firstOrNull { it.type == "frma" } }
-                ?.takeIf { it.size >= 12 }
+                ?.takeIf { it.end - it.bodyStart >= 4 }
                 ?.let { format = ascii(source.read(it.bodyStart, 4)) }
         }
         return when (format) {
             "ec-3" -> {
                 val dec3 = boxes.firstOrNull { it.type == "dec3" }
-                    ?.let { source.read(it.bodyStart, (it.end - it.bodyStart).toInt().coerceAtMost(64)) }
+                    ?.let { source.read(it.bodyStart, (it.end - it.bodyStart).coerceIn(0L, 64L).toInt()) }
                 val parsed = dec3?.let(::parseDec3)
                 Info(
                     format = format,
@@ -158,7 +158,7 @@ object DolbyMp4Probe {
             if (mdat.type != "mdat") continue
             val remaining = FRAME_SCAN_BYTES - scanned
             if (remaining < 8) break
-            val length = (mdat.end - mdat.bodyStart).coerceAtMost(remaining.toLong()).toInt()
+            val length = (mdat.end - mdat.bodyStart).coerceIn(0L, remaining.toLong()).toInt()
             if (length < 8) continue
             scanned += length
             if (eac3FramesCarryAtmos(source.read(mdat.bodyStart, length))) return true
@@ -257,20 +257,20 @@ object DolbyMp4Probe {
     }
 
     private fun header(source: Source, at: Long, limit: Long): Box? {
-        if (at + 8 > limit) return null
+        if (at < 0 || limit < at || limit - at < 8) return null
         val head = source.read(at, 8)
         var size = u32(head, 0)
         val type = ascii(head.copyOfRange(4, 8))
         var bodyStart = at + 8
         if (size == 1L) {
-            if (at + 16 > limit) return null
+            if (limit - at < 16) return null
             val large = source.read(at + 8, 8)
             size = (u32(large, 0) shl 32) or u32(large, 4)
             bodyStart = at + 16
         } else if (size == 0L) {
             size = limit - at
         }
-        if (size < bodyStart - at || at + size > limit) return null
+        if (size < bodyStart - at || size > limit - at) return null
         return Box(type, at, bodyStart, at + size)
     }
 

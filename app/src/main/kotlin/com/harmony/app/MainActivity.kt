@@ -8,19 +8,21 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.harmony.app.navigation.HarmonyApp
 import com.harmony.core.datastore.SettingsRepository
 import com.harmony.core.datastore.ThemeMode
-import com.harmony.core.datastore.UserSettings
 import com.harmony.core.ui.theme.HarmonyTheme
 import com.harmony.feature.downloads.SpotiFlacDownloadEngine
 import com.harmony.feature.downloads.SpotiFlacRequestOwner
 import com.harmony.feature.downloads.SpotifyPlaylistClient
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.util.Locale
 import javax.inject.Inject
 
@@ -39,21 +41,33 @@ class MainActivity : ComponentActivity() {
     private val playlistVerificationReturnSignal = MutableStateFlow(0)
     private val spotifyAuthorizationReturnSignal = MutableStateFlow(0)
 
+    private data class ThemePrefs(
+        val themeMode: ThemeMode,
+        val amoledDark: Boolean,
+        val dynamicColors: Boolean,
+    )
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        handleIncomingIntent(intent)
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            handleIncomingIntent(intent)
+        }
         setContent {
             // Null until the saved settings are read. Composing with the
             // defaults meanwhile drew the first frame in the system's theme
             // even when the listener had chosen the other one; the window's
             // own background (the theme's Home field) shows for those few
             // milliseconds instead.
-            val loaded by settingsRepository.settings
-                .collectAsStateWithLifecycle<UserSettings?>(initialValue = null)
-            val settings = loaded ?: return@setContent
+            val themeFlow = remember {
+                settingsRepository.settings
+                    .map { ThemePrefs(it.themeMode, it.amoledDark, it.dynamicColors) }
+                    .distinctUntilChanged()
+            }
+            val loaded by themeFlow.collectAsStateWithLifecycle<ThemePrefs?>(initialValue = null)
+            val theme = loaded ?: return@setContent
 
-            val dark = when (settings.themeMode) {
+            val dark = when (theme.themeMode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
@@ -68,7 +82,7 @@ class MainActivity : ComponentActivity() {
             // field. Re-asserting the style explicitly, keyed to our own
             // `dark`, keeps the icons correct regardless of what the OS
             // itself is set to.
-            SideEffect {
+            LaunchedEffect(dark) {
                 enableEdgeToEdge(
                     statusBarStyle = if (dark) {
                         SystemBarStyle.dark(Color.TRANSPARENT)
@@ -89,8 +103,8 @@ class MainActivity : ComponentActivity() {
             val spotifyReturnSignal by spotifyAuthorizationReturnSignal.collectAsStateWithLifecycle()
             HarmonyTheme(
                 darkTheme = dark,
-                amoled = settings.amoledDark,
-                dynamicColors = settings.dynamicColors,
+                amoled = theme.amoledDark,
+                dynamicColors = theme.dynamicColors,
             ) {
                 HarmonyApp(
                     verificationReturnSignal = returnSignal,
@@ -123,6 +137,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(sourceIntent: Intent?) {
+        if (sourceIntent == null || (sourceIntent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         handleSpotiFlacVerificationIntent(sourceIntent)
         handleSpotifyPlaylistAuthorizationIntent(sourceIntent)
     }

@@ -17,10 +17,12 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -152,8 +154,13 @@ private fun PhoneRow(app: DesktopApp, loader: ImageLoader, l: PhoneRemote.Librar
 @Composable
 fun PhoneAlbumPage(app: DesktopApp, loader: ImageLoader, albumId: Long, onBack: () -> Unit) {
     val lib by app.remote.library.collectAsState()
-    val l = lib ?: return onBack()
-    val album = remember(l, albumId) { phoneAlbums(l.library.songs).firstOrNull { it.id == albumId } } ?: return onBack()
+    val latestOnBack by rememberUpdatedState(onBack)
+    val l = lib
+    val album = remember(l, albumId) { l?.let { phoneAlbums(it.library.songs).firstOrNull { a -> a.id == albumId } } }
+    if (l == null || album == null) {
+        LaunchedEffect(Unit) { latestOnBack() }
+        return
+    }
     val playing = playingOnPhone(app)
     ListPage(tag = "phone_album") {
         item { PageTopSized("${l.phoneName}  /  Phone library", album.title) }
@@ -175,7 +182,12 @@ fun PhoneAlbumPage(app: DesktopApp, loader: ImageLoader, albumId: Long, onBack: 
 @Composable
 fun PhoneArtistPage(app: DesktopApp, loader: ImageLoader, artist: String, onBack: () -> Unit) {
     val lib by app.remote.library.collectAsState()
-    val l = lib ?: return onBack()
+    val latestOnBack by rememberUpdatedState(onBack)
+    val l = lib
+    if (l == null) {
+        LaunchedEffect(Unit) { latestOnBack() }
+        return
+    }
     val songs = remember(l, artist) {
         l.library.songs.filter { (it.albumArtist ?: it.artist) == artist || it.artist == artist }
             .sortedWith(compareBy({ it.album.lowercase() }, { it.disc ?: 0 }, { it.track ?: 0 }))

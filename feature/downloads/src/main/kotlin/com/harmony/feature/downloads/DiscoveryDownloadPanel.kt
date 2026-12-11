@@ -154,7 +154,9 @@ fun DiscoveryDownloadPanel(batch: DiscoveryBatch, onOpenDownloads: () -> Unit, v
     var browserError by remember { mutableStateOf<String?>(null) }
     val active = jobs.firstOrNull { !it.state.isFinished }
     val thisActive = active?.tags?.contains(batch.id) == true
-    val source = DownloadSource.valueOf(sourceName)
+    val source = DownloadSource.entries.firstOrNull {
+        it.name == sourceName && it != DownloadSource.YTCONVERTER
+    } ?: DownloadSource.SPOTIFLAC
     val current = transfer?.takeIf { it.batchId == batch.id && thisActive }
     // Songs the worker may still fetch. The library match happens in the worker, so this can overcount;
     // it is only used to tell "nothing ticked" apart, and the exact count is on the review card.

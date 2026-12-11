@@ -64,7 +64,11 @@ class QueueLink(
 
     @Volatile private var open = true
     private val wake = Object()
+    private val stateLock = Any()
+    private val stateQueue = ArrayDeque<State>()
+    private var notifyingState = false
     private var shown: QueueState? = null
+    private var publishing = false
 
     private val sender = Thread(::sendLoop, "harmony-queue-send").apply { isDaemon = true }
     private val poller = Thread(::pollLoop, "harmony-queue-poll").apply { isDaemon = true }
@@ -87,7 +91,11 @@ class QueueLink(
         while (open) {
             val outbox = replica.outbox
             if (outbox.isEmpty()) {
-                synchronized(wake) { if (open && replica.outbox.isEmpty()) wake.wait(RESEND_IDLE_MS) }
+                try {
+                    synchronized(wake) { if (open && replica.outbox.isEmpty()) wake.wait(RESEND_IDLE_MS) }
+                } catch (_: InterruptedException) {
+                    if (!open) return
+                }
                 continue
             }
             try {
@@ -151,19 +159,71 @@ class QueueLink(
         if (state != State.CONNECTED) setState(State.CONNECTED)
     }
 
-    @Synchronized
     private fun setState(s: State) {
-        if (state == s || state == State.ENDED || state == State.UNSUPPORTED) return
-        state = s
-        onState(s)
+        synchronized(stateLock) {
+            if (state == s || state == State.ENDED || state == State.UNSUPPORTED) return
+            state = s
+            stateQueue.addLast(s)
+        }
+        drainStates()
     }
 
-    @Synchronized
+    private fun drainStates() {
+        var next: State? = synchronized(stateLock) {
+            if (notifyingState || stateQueue.isEmpty()) return
+            notifyingState = true
+            stateQueue.removeFirst()
+        }
+        while (next != null) {
+            var delivered = false
+            try {
+                onState(next)
+                delivered = true
+            } finally {
+                next = synchronized(stateLock) {
+                    if (!delivered || stateQueue.isEmpty()) {
+                        notifyingState = false
+                        null
+                    } else {
+                        stateQueue.removeFirst()
+                    }
+                }
+            }
+        }
+    }
+
     private fun publish() {
-        val view = replica.view
-        if (view == shown) return
-        shown = view
-        onChange(view)
+        var next: QueueState? = synchronized(stateLock) {
+            if (publishing) return
+            val view = replica.view
+            if (view == shown) return
+            publishing = true
+            shown = view
+            view
+        }
+        while (next != null) {
+            var delivered = false
+            try {
+                onChange(next)
+                delivered = true
+            } finally {
+                next = synchronized(stateLock) {
+                    if (!delivered) {
+                        publishing = false
+                        null
+                    } else {
+                        val view = replica.view
+                        if (view == shown) {
+                            publishing = false
+                            null
+                        } else {
+                            shown = view
+                            view
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun pause(ms: Long) {
@@ -178,6 +238,9 @@ class QueueLink(
         open = false
         synchronized(wake) { wake.notifyAll() }
         poller.interrupt()
+        sender.interrupt()
+        client.cancelThread(poller)
+        client.cancelThread(sender)
     }
 
     private companion object {

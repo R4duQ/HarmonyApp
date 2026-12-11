@@ -5,6 +5,7 @@ import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.security.MessageDigest
+import java.util.Locale
 
 /** Why an item couldn't be finished, in words for the person and as a [reason]. */
 class TransferFailure(val reason: FailReason, message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -85,10 +86,13 @@ class TransferRunner(
     private class Changed : Exception()
 
     private val statuses = LinkedHashMap<String, ItemStatus>()
+    private val unsentFinal = LinkedHashMap<String, ItemStatus>()
     private var offer: TransferOffer? = null
-    private var lastReportAt = 0L
+    private var lastReportAtNs: Long? = null
 
     fun run(offerId: String): RunResult {
+        unsentFinal.clear()
+        lastReportAtNs = null
         val first = try {
             client.offer(offerId)
         } catch (e: IOException) {
@@ -117,6 +121,12 @@ class TransferRunner(
                 return RunResult(RunOutcome.RETRY_LATER, statuses, offer)
             }
         }
+        if (unsentFinal.isNotEmpty() && !cancelled()) {
+            val pending = unsentFinal.entries.map { (id, st) -> ItemReport(id, st) }
+            runCatching {
+                if (client.report(offerId, pending)) unsentFinal.clear()
+            }
+        }
         progress(null, first.items.size, 0)
         return RunResult(RunOutcome.FINISHED, statuses, offer)
     }
@@ -134,10 +144,12 @@ class TransferRunner(
 
         // Already here: this very item (a run repeated after a restart), the same file sent before, or the library has it.
         ledger.savedItem(offerId(), item.id)?.let { address ->
-            if (library.stillThere(address)) return set(ItemState.DONE, item.sizeBytes) else ledger.forget(address)
+            if (library.stillThere(address)) return set(ItemState.DONE, item.sizeBytes)
+            runCatching { ledger.forget(address) }.onFailure { log("transfer: couldn't update ledger (${it.message})") }
         }
         ledger.savedHash(item.sha256)?.let { address ->
-            if (library.stillThere(address)) return set(ItemState.DONE, item.sizeBytes, note = ItemNote.ALREADY_ON_PHONE) else ledger.forget(address)
+            if (library.stillThere(address)) return set(ItemState.DONE, item.sizeBytes, note = ItemNote.ALREADY_ON_PHONE)
+            runCatching { ledger.forget(address) }.onFailure { log("transfer: couldn't update ledger (${it.message})") }
         }
         library.findInLibrary(item)?.let { return set(ItemState.DONE, item.sizeBytes, note = ItemNote.IN_LIBRARY) }
 
@@ -161,8 +173,12 @@ class TransferRunner(
                 // The file changed on the computer: its new version, from the start, at most twice.
                 part.delete(); meta.delete()
                 if (++changes > 2) return set(ItemState.FAILED, reason = FailReason.SOURCE_CHANGED, message = "The file kept changing on the computer.")
-                val fresh = try { client.offer(offerId()) } catch (e: IOException) { null }
-                    ?: return set(ItemState.FAILED, reason = FailReason.SOURCE_MISSING, message = "The computer no longer offers this file.")
+                val fresh = try {
+                    refreshOffer(item, attempt)
+                } catch (e: TransferFailure) {
+                    return set(ItemState.FAILED, reason = e.reason, message = e.message)
+                } ?: return set(ItemState.FAILED, reason = FailReason.SOURCE_MISSING, message = "The computer no longer offers this file.")
+                if (fresh.cancelled) throw Gone()
                 offer = fresh
                 item = fresh.items.firstOrNull { it.id == item.id }
                     ?: return set(ItemState.FAILED, reason = FailReason.SOURCE_MISSING, message = "The computer no longer offers this file.")
@@ -187,24 +203,61 @@ class TransferRunner(
             } catch (e: Exception) {
                 return set(ItemState.FAILED, item.sizeBytes, reason = FailReason.OTHER, message = "Couldn't save the file: ${e.message}")
             }
-            ledger.record(offerId(), item.id, item.sha256, address)
+            try {
+                ledger.record(offerId(), item.id, item.sha256, address)
+            } catch (e: IOException) {
+                log("transfer: couldn't record ${item.id.take(8)} in ledger (${e.message})")
+            }
             part.delete(); meta.delete()
             return set(ItemState.DONE, item.sizeBytes, note = if (item.playableOnPhone) ItemNote.NONE else ItemNote.UNSUPPORTED_FORMAT)
+        }
+    }
+
+    /** Refreshes the offer after a file changed on the computer; retries transient network errors. */
+    private fun refreshOffer(item: TransferItem, attempt: Int): TransferOffer? {
+        var failures = 0
+        while (true) {
+            checkCancelled()
+            try {
+                return client.offer(offerId())
+            } catch (e: TransferHttpException) {
+                when (e.code) {
+                    410 -> throw Gone()
+                    403 -> throw TransferFailure(FailReason.OTHER, "The computer no longer knows this phone. Pair them again.", e)
+                    else -> {
+                        failures++
+                        if (failures > maxNetworkRetries) {
+                            statuses[item.id] = ItemStatus(ItemState.INTERRUPTED, 0L, attempt, FailReason.DISCONNECTED, message = "The computer can't be reached.")
+                            runCatching { client.report(offerId(), listOf(ItemReport(item.id, statuses.getValue(item.id)))) }
+                            throw Interrupted()
+                        }
+                        sleep(backoff(failures))
+                    }
+                }
+            } catch (e: IOException) {
+                failures++
+                if (failures > maxNetworkRetries) {
+                    statuses[item.id] = ItemStatus(ItemState.INTERRUPTED, 0L, attempt, FailReason.DISCONNECTED, message = "The computer can't be reached.")
+                    runCatching { client.report(offerId(), listOf(ItemReport(item.id, statuses.getValue(item.id)))) }
+                    throw Interrupted()
+                }
+                sleep(backoff(failures))
+            }
         }
     }
 
     /** The item's bytes onto its part file; returns their SHA-256. Network trouble is retried here. */
     private fun download(index: Int, item: TransferItem, attempt: Int): String {
         var failures = 0
-        var busySince = 0L
+        var busySinceNs: Long? = null
         while (true) {
             checkCancelled()
             try {
                 return downloadOnce(index, item, attempt)
             } catch (e: Busy) {
-                val now = System.currentTimeMillis()
-                if (busySince == 0L) busySince = now
-                if (now - busySince > maxBusyWaitMs) throw TransferFailure(FailReason.OTHER, "The computer took too long to get the file ready.")
+                val now = System.nanoTime()
+                val since = busySinceNs ?: now.also { busySinceNs = it }
+                if ((now - since) / 1_000_000L > maxBusyWaitMs) throw TransferFailure(FailReason.OTHER, "The computer took too long to get the file ready.")
                 sleep(e.waitMs)
             } catch (e: IOException) {
                 if (isNoSpace(e)) throw TransferFailure(FailReason.NO_SPACE, "The phone's storage filled up.", e)
@@ -259,7 +312,7 @@ class TransferRunner(
                 val buf = ByteArray(BUFFER)
                 val started = System.nanoTime()
                 var sent = 0L
-                var lastProgress = 0L
+                var lastProgress = started - PROGRESS_NS
                 while (have < item.sizeBytes) {
                     checkCancelled()
                     val n = r.body.read(buf, 0, minOf(BUFFER.toLong(), item.sizeBytes - have).toInt())
@@ -291,16 +344,30 @@ class TransferRunner(
     }
 
     private fun report(item: TransferItem, status: ItemStatus, force: Boolean) {
-        val now = System.currentTimeMillis()
-        if (!force && now - lastReportAt < REPORT_EVERY_MS) return
-        lastReportAt = now
-        val kept = try {
-            client.report(offerId(), listOf(ItemReport(item.id, status)))
-        } catch (e: IOException) {
-            // The computer will hear at the next report; the file itself carries on.
-            return
+        val now = System.nanoTime()
+        if (!force && lastReportAtNs != null && now - lastReportAtNs!! < REPORT_EVERY_NS) return
+        lastReportAtNs = now
+        val batch = ArrayList<ItemReport>(unsentFinal.size + 1)
+        for ((id, st) in unsentFinal) {
+            if (id != item.id) batch += ItemReport(id, st)
         }
-        if (!kept) throw Gone()
+        batch += ItemReport(item.id, status)
+        val attempts = if (status.state.final) FINAL_REPORT_ATTEMPTS else 1
+        var kept: Boolean? = null
+        for (tryIndex in 0 until attempts) {
+            try {
+                kept = client.report(offerId(), batch)
+                unsentFinal.clear()
+                break
+            } catch (e: IOException) {
+                if (tryIndex + 1 < attempts && !cancelled()) {
+                    sleep(FINAL_REPORT_BACKOFF_MS * (tryIndex + 1))
+                } else if (status.state.final) {
+                    unsentFinal[item.id] = status
+                }
+            }
+        }
+        if (kept == false) throw Gone()
         if (force) progress(item, offer?.items?.indexOfFirst { it.id == item.id } ?: 0, status.bytes)
     }
 
@@ -344,12 +411,15 @@ class TransferRunner(
         private const val BUFFER = 64 * 1024
         private const val PROGRESS_NS = 250_000_000L
         private const val REPORT_EVERY_MS = 2_000L
+        private const val REPORT_EVERY_NS = REPORT_EVERY_MS * 1_000_000L
+        private const val FINAL_REPORT_ATTEMPTS = 3
+        private const val FINAL_REPORT_BACKOFF_MS = 250L
         /** Room kept free besides the file twice over (its part, then its saved copy). */
         const val SPACE_MARGIN = 50L * 1024 * 1024
 
         private fun backoff(failures: Int) = (1_000L shl (failures - 1).coerceIn(0, 4)).coerceAtMost(16_000)
         private fun mb(bytes: Long) = (bytes + (1 shl 20) - 1) / (1 shl 20)
-        private fun hex(d: MessageDigest) = d.digest().joinToString("") { "%02x".format(it) }
+        private fun hex(d: MessageDigest) = d.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
         private fun safeDir(id: String) = id.filter { it.isLetterOrDigit() || it == '-' }.take(64).ifEmpty { "x" }
 
         /** ENOSPC, as the JVM and Android word it. */
@@ -357,7 +427,7 @@ class TransferRunner(
             var t: Throwable? = e
             while (t != null) {
                 val m = t.message.orEmpty()
-                if ("ENOSPC" in m || "No space left" in m || "not enough space" in m.lowercase()) return true
+                if ("ENOSPC" in m || "No space left" in m || "not enough space" in m.lowercase(Locale.ROOT)) return true
                 t = t.cause
             }
             return false

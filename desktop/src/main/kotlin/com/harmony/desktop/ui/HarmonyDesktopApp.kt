@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -25,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
@@ -153,6 +155,10 @@ fun DesktopApp.queue(tracks: List<LocalTrack>, fx: PlayerFx, from: Offset? = nul
     else fx.addedToQueue(tracks[0].art(), from, tracks[0].title, tracks.size)
 }
 
+private val BookmarkKeys = listOf(
+    Key.One, Key.Two, Key.Three, Key.Four, Key.Five, Key.Six, Key.Seven, Key.Eight, Key.Nine,
+)
+
 /**
  * Harmony for Windows, Rich (Figma "Harmony · Rich"): the title bar with
  * back, forward, search and bookmarks; the sidebar; the page; and the player
@@ -178,9 +184,11 @@ fun HarmonyDesktopApp(app: DesktopApp, chrome: WindowChrome? = null) {
     val phoneLibrary by app.remote.library.collectAsState()
     val place = nav.place
     var under by remember { mutableStateOf<Place>(Place.Top(Section.HOME)) }
-    if (place !is Place.NowPlaying && under != place) under = place
     var lastNpTab by remember { mutableStateOf(0) }
-    if (place is Place.NowPlaying) lastNpTab = place.tab
+    SideEffect {
+        if (place !is Place.NowPlaying && under != place) under = place
+        if (place is Place.NowPlaying && lastNpTab != place.tab) lastNpTab = place.tab
+    }
     val np by app.deck.nowPlaying.collectAsState()
     val queue by app.player.queue.collectAsState()
     val qIndex by app.player.index.collectAsState()
@@ -204,12 +212,12 @@ fun HarmonyDesktopApp(app: DesktopApp, chrome: WindowChrome? = null) {
     // Ctrl+B for Bookmarks, Ctrl+1…9 to open one, Esc to close what's open.
     androidx.compose.runtime.DisposableEffect(nav) {
         Shortcuts.handler = { e ->
+            val bookmarkIdx = if (e.isCtrlPressed) BookmarkKeys.indexOf(e.key) else -1
             if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) false
-            else if (e.isCtrlPressed && e.key == androidx.compose.ui.input.key.Key.B) { bookmarksOpen = !bookmarksOpen; popover = null; true }
-            else if (e.isCtrlPressed && e.key.keyCode in androidx.compose.ui.input.key.Key.One.keyCode..androidx.compose.ui.input.key.Key.Nine.keyCode) {
-                val i = (e.key.keyCode - androidx.compose.ui.input.key.Key.One.keyCode).toInt()
-                app.user.current.bookmarks.getOrNull(i)?.let { openBookmark(it, nav); bookmarksOpen = false; true } ?: false
-            } else if (e.key == androidx.compose.ui.input.key.Key.Escape) when {
+            else if (e.isCtrlPressed && e.key == Key.B) { bookmarksOpen = !bookmarksOpen; popover = null; true }
+            else if (bookmarkIdx >= 0) {
+                app.user.current.bookmarks.getOrNull(bookmarkIdx)?.let { openBookmark(it, nav); bookmarksOpen = false; true } ?: false
+            } else if (e.key == Key.Escape) when {
                 fileInfo != null -> { fileInfo = null; true }
                 popover != null || bookmarksOpen -> { popover = null; bookmarksOpen = false; true }
                 nav.place is Place.NowPlaying -> { nav.back(); true }

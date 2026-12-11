@@ -4,9 +4,11 @@ import android.content.Context
 import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import com.google.common.util.concurrent.ListenableFuture
 import com.harmony.domain.library.repository.AlbumJourney
 import com.harmony.domain.library.repository.AlbumJourneyRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,11 +18,14 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
+import java.util.concurrent.ExecutionException
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * The album download queue: one place that starts, pauses, resumes,
@@ -63,7 +68,17 @@ class AlbumDownloadQueue @Inject constructor(
         format: SpotiFlacOutputFormat,
         wifiOnly: Boolean = false,
         trackIds: Set<String> = emptySet(),
-    ) = mutex.withLock {
+    ): Int = mutex.withLock {
+        queueLocked(albumId, source, format, wifiOnly, trackIds)
+    }
+
+    private suspend fun queueLocked(
+        albumId: String,
+        source: DownloadSource,
+        format: SpotiFlacOutputFormat,
+        wifiOnly: Boolean = false,
+        trackIds: Set<String> = emptySet(),
+    ): Int {
         val outputFormat = AlbumDownloadPolicy.formatFor(source, format)
         if (source == DownloadSource.SOULSEEK) check(soulseek.connectionState.value.status == SoulseekConnectionStatus.CONNECTED) {
             "Connect Soulseek in Downloads first, then download the album."
@@ -86,25 +101,25 @@ class AlbumDownloadQueue @Inject constructor(
             },
         ))
         ensureWorker(wifiOnly)
-        selection.size
+        return selection.size
     }
 
     /** Queues it again as it was: resume after a pause, or retry the failed tracks. */
-    suspend fun resume(albumId: String) {
+    suspend fun resume(albumId: String): Unit = mutex.withLock {
         val album = album(albumId)
         // Still queued, its job stopped (the notification's Pause, or Android): just run the queue again.
         if (album.queuedAt > 0L) {
-            mutex.withLock { ensureWorker(wifiOnly = false) }
-            return
+            ensureWorker(wifiOnly = false)
+            return@withLock
         }
-        queue(albumId, AlbumDownloadPolicy.source(album.source), SpotiFlacOutputFormat.fromName(album.format))
+        queueLocked(albumId, AlbumDownloadPolicy.source(album.source), SpotiFlacOutputFormat.fromName(album.format))
     }
 
     /** One track, back into the album (after a failure, or a skip). */
-    suspend fun retryTrack(albumId: String, trackId: String) {
+    suspend fun retryTrack(albumId: String, trackId: String): Unit = mutex.withLock {
         val album = album(albumId)
         check(album.queuedAt == 0L) { "Wait for this album to finish or pause it, then retry the track." }
-        queue(albumId, AlbumDownloadPolicy.source(album.source), SpotiFlacOutputFormat.fromName(album.format), trackIds = setOf(trackId))
+        queueLocked(albumId, AlbumDownloadPolicy.source(album.source), SpotiFlacOutputFormat.fromName(album.format), trackIds = setOf(trackId))
     }
 
     /**
@@ -112,29 +127,31 @@ class AlbumDownloadQueue @Inject constructor(
      * rest wait for Resume. Albums queued after it carry on.
      */
     suspend fun pause(albumId: String) = mutex.withLock {
+        pauseLocked(albumId)
+    }
+
+    private suspend fun pauseLocked(albumId: String) {
         val album = album(albumId)
-        if (album.queuedAt == 0L) return@withLock
+        if (album.queuedAt == 0L) return
         val processing = AlbumBatches.processingId(albums.journeys.value) == albumId
         albums.save(album.copy(queuedAt = 0L, tracks = album.tracks.map {
             if (it.selectedForDownload && it.uri == null && (it.status == AlbumTrackStatus.MISSING || it.status == AlbumTrackStatus.DOWNLOADING))
                 it.copy(status = AlbumTrackStatus.PAUSED, error = null) else it
         }))
         if (processing) {
-            withContext(Dispatchers.IO) { work.cancelUniqueWork(AlbumDownloadWorker.WORK).result.get() }
+            work.cancelUniqueWork(AlbumDownloadWorker.WORK).result.awaitResult()
             if (albums.journeys.value.any { it.queuedAt > 0L }) ensureWorker(wifiOnly = false)
         }
     }
 
     /** Pause, and take the album's missing tracks out of it. Saved tracks stay on the phone. */
-    suspend fun cancel(albumId: String) {
-        pause(albumId)
-        mutex.withLock {
-            val album = album(albumId)
-            albums.save(album.copy(tracks = album.tracks.map {
-                if (it.uri == null && it.selectedForDownload) it.copy(selectedForDownload = false, status = AlbumTrackStatus.CANCELLED, error = null)
-                else it
-            }))
-        }
+    suspend fun cancel(albumId: String) = mutex.withLock {
+        pauseLocked(albumId)
+        val album = album(albumId)
+        albums.save(album.copy(tracks = album.tracks.map {
+            if (it.uri == null && it.selectedForDownload) it.copy(selectedForDownload = false, status = AlbumTrackStatus.CANCELLED, error = null)
+            else it
+        }))
     }
 
     /** Leaves out a track that hasn't started, even while its album downloads. */
@@ -163,14 +180,43 @@ class AlbumDownloadQueue @Inject constructor(
      * looked at the queue just before this album joined it).
      */
     private suspend fun ensureWorker(wifiOnly: Boolean) {
-        withContext(Dispatchers.IO) {
-            val infos = work.getWorkInfosForUniqueWork(AlbumDownloadWorker.WORK).get()
-            val policy = when {
-                infos.none { !it.state.isFinished } -> ExistingWorkPolicy.REPLACE
-                infos.none { it.state == WorkInfo.State.BLOCKED } -> ExistingWorkPolicy.APPEND_OR_REPLACE
-                else -> null
+        val infos = work.getWorkInfosForUniqueWork(AlbumDownloadWorker.WORK).awaitResult()
+        val policy = when {
+            infos.none { !it.state.isFinished } -> ExistingWorkPolicy.REPLACE
+            infos.none { it.state == WorkInfo.State.BLOCKED } -> ExistingWorkPolicy.APPEND_OR_REPLACE
+            else -> null
+        }
+        if (policy != null) {
+            work.enqueueUniqueWork(AlbumDownloadWorker.WORK, policy, AlbumDownloadWorker.request(wifiOnly))
+                .result.awaitResult()
+        }
+    }
+
+    private suspend fun <T> ListenableFuture<T>.awaitResult(): T {
+        if (isDone) {
+            return try {
+                get()
+            } catch (e: ExecutionException) {
+                throw e.cause ?: e
             }
-            if (policy != null) work.enqueueUniqueWork(AlbumDownloadWorker.WORK, policy, AlbumDownloadWorker.request(wifiOnly)).result.get()
+        }
+        return suspendCancellableCoroutine { cont ->
+            addListener(
+                {
+                    try {
+                        val value = get()
+                        if (cont.isActive) cont.resume(value)
+                    } catch (e: ExecutionException) {
+                        if (cont.isActive) cont.resumeWithException(e.cause ?: e)
+                    } catch (e: CancellationException) {
+                        cont.cancel(e)
+                    } catch (t: Throwable) {
+                        if (cont.isActive) cont.resumeWithException(t)
+                    }
+                },
+                { runnable -> runnable.run() },
+            )
+            cont.invokeOnCancellation { cancel(false) }
         }
     }
 

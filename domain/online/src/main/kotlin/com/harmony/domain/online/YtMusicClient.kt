@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -171,18 +172,54 @@ class YtMusicClient(
                 return null
             }
             if (reply.status != 200) return null
-            // The page is large; a regex engine that gives up on it (Android's ICU can) means no id, not a crash.
-            val found = runCatching {
-                YTCFG.findAll(reply.body).firstNotNullOfOrNull { m ->
-                    runCatching {
-                        val cfg = json.parseToJsonElement(m.groupValues[1]).jsonObject
-                        (cfg["VISITOR_DATA"] as? JsonPrimitive)?.content
-                    }.getOrNull()
-                }
-            }.getOrNull()
+            // The page is large; parse ytcfg.set({...}) with brace matching instead of a backtracking regex.
+            val found = runCatching { extractYtcfgVisitorData(reply.body) }.getOrNull()
             // An empty id is remembered too: ytmusicapi sends the header empty and the calls still work.
             (found ?: "").also { visitorId = it }
         }
+    }
+
+    private fun extractYtcfgVisitorData(html: String): String? {
+        var searchFrom = 0
+        while (searchFrom < html.length) {
+            val match = YTCFG_START.find(html, searchFrom) ?: return null
+            val openBrace = match.range.last
+            val closeBrace = findMatchingBrace(html, openBrace)
+            if (closeBrace < 0) return null
+            val jsonSlice = html.substring(openBrace, closeBrace + 1)
+            val visitor = runCatching {
+                val cfg = json.parseToJsonElement(jsonSlice).jsonObject
+                (cfg["VISITOR_DATA"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf { it.isNotEmpty() }
+            }.getOrNull()
+            if (visitor != null) return visitor
+            searchFrom = closeBrace + 1
+        }
+        return null
+    }
+
+    private fun findMatchingBrace(text: String, openIndex: Int): Int {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in openIndex until text.length) {
+            val ch = text[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> if (--depth == 0) return i
+                }
+            }
+        }
+        return -1
     }
 
     private fun context(): Map<String, JsonElement> = buildJsonObject {
@@ -216,7 +253,7 @@ class YtMusicClient(
     }
 
     private fun retryAfterMs(value: String?): Long? =
-        value?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.times(1000L)
+        value?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.coerceAtMost(Long.MAX_VALUE / 1000L)?.times(1000L)
 
     companion object {
         /** The ytmusicapi release this client follows (its parsers and request bodies). */
@@ -235,7 +272,7 @@ class YtMusicClient(
         const val MAX_RADIO_PAGES = 3
         const val DEFAULT_TIMEOUT_MS = 10_000
         private val CONTINUATION = Regex("^[A-Za-z0-9%_-]{8,512}$")
-        private val YTCFG = Regex("ytcfg\\.set\\s*\\(\\s*(\\{.+?\\})\\s*\\)\\s*;")
+        private val YTCFG_START = Regex("ytcfg\\.set\\s*\\(\\s*\\{")
         private val DATE = DateTimeFormatter.ofPattern("yyyyMMdd")
     }
 }

@@ -41,32 +41,73 @@ class PhoneRemote(
     val libraryLoading: StateFlow<Boolean> = _libraryLoading.asStateFlow()
 
     private val fetcher = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "harmony-phone-library").apply { isDaemon = true } }
-    @Volatile private var fetching: String? = null
+    private val libraryLock = Any()
+    private var currentLinked: LinkedPhone? = null
+    private var fetching: String? = null
+    private var failedVersion: String? = null
+    private var failedAttempts = 0
+    private var retryAfterMs = 0L
 
     /** The phone's word about its library: fetch it again only when its version changed. */
     private fun libraryWord(linked: LinkedPhone?) {
-        if (linked == null) {
-            _library.value = _library.value?.copy(linked = false, offer = null)
-            return
-        }
-        val offer = linked.nowPlaying.library ?: return
-        val have = _library.value
-        if (have != null && have.library.version == offer.version) {
-            if (have.offer != offer || !have.linked) _library.value = have.copy(offer = offer, linked = true, phoneName = linked.phoneName)
-            return
-        }
-        if (fetching == offer.version) return
-        fetching = offer.version
-        _libraryLoading.value = true
-        fetcher.execute {
-            runCatching { fetchLibrary(offer) }
-                .onSuccess { lib ->
-                    log("phone library: ${lib.songs.size} songs, version ${lib.version}")
-                    _library.value = Library(linked.phoneName, lib, offer, linked = true)
+        val offerToFetch: com.harmony.core.remote.LibraryOffer
+        synchronized(libraryLock) {
+            currentLinked = linked
+            if (linked == null) {
+                _library.value = _library.value?.copy(linked = false, offer = null)
+                failedVersion = null
+                failedAttempts = 0
+                retryAfterMs = 0L
+                return
+            }
+            val offer = linked.nowPlaying.library ?: return
+            val have = _library.value
+            if (have != null && have.library.version == offer.version) {
+                if (have.offer != offer || !have.linked || have.phoneName != linked.phoneName) {
+                    _library.value = have.copy(offer = offer, linked = true, phoneName = linked.phoneName)
                 }
-                .onFailure { log("phone library: couldn't fetch (${it.message})") }
-            fetching = null
-            _libraryLoading.value = false
+                failedVersion = null
+                failedAttempts = 0
+                retryAfterMs = 0L
+                return
+            }
+            if (fetching == offer.version) return
+            if (failedVersion == offer.version && clock() < retryAfterMs) return
+            fetching = offer.version
+            _libraryLoading.value = true
+            offerToFetch = offer
+        }
+        fetcher.execute {
+            val result = runCatching { fetchLibrary(offerToFetch) }
+            synchronized(libraryLock) {
+                if (fetching == offerToFetch.version) {
+                    fetching = null
+                    _libraryLoading.value = false
+                }
+                result
+                    .onSuccess { lib ->
+                        log("phone library: ${lib.songs.size} songs, version ${lib.version}")
+                        failedVersion = null
+                        failedAttempts = 0
+                        retryAfterMs = 0L
+                        val stillLinked = currentLinked
+                        if (stillLinked != null && stillLinked.nowPlaying.library == offerToFetch) {
+                            _library.value = Library(stillLinked.phoneName, lib, offerToFetch, linked = true)
+                        }
+                    }
+                    .onFailure {
+                        log("phone library: couldn't fetch (${it.message})")
+                        if (failedVersion == offerToFetch.version) {
+                            failedAttempts++
+                        } else {
+                            failedVersion = offerToFetch.version
+                            failedAttempts = 1
+                        }
+                        val shift = (failedAttempts - 1).coerceAtMost(5)
+                        val delayMs = (RETRY_BASE_MS shl shift).coerceAtMost(RETRY_MAX_MS)
+                        retryAfterMs = clock() + delayMs
+                    }
+            }
         }
     }
     /** Set by the app: where the presses go (the link's routes on this computer). */
@@ -154,5 +195,7 @@ class PhoneRemote(
     private companion object {
         /** How long a press here outweighs the phone's older word. */
         const val EXPECT_MS = 1_500L
+        const val RETRY_BASE_MS = 2_000L
+        const val RETRY_MAX_MS = 60_000L
     }
 }

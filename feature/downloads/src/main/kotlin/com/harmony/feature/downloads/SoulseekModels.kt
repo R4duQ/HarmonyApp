@@ -114,7 +114,7 @@ data class SoulseekSearchCandidate(
 
     val qualityLabel: String
         get() = buildList {
-            add(extension.uppercase())
+            add(extension.uppercase(Locale.ROOT))
             bitDepth?.takeIf { it > 0 }?.let { add("$it-bit") }
             // Bit depth is meaningless for MP3 and bitrate is the number that
             // actually tells you what you are getting, so show it there.
@@ -124,7 +124,7 @@ data class SoulseekSearchCandidate(
 
     private fun formatSampleRate(rate: Int): String {
         val khz = rate / 1000.0
-        return if (khz % 1.0 == 0.0) "%.0f".format(khz) else "%.1f".format(khz)
+        return if (khz % 1.0 == 0.0) "%.0f".format(Locale.ROOT, khz) else "%.1f".format(Locale.ROOT, khz)
     }
 }
 

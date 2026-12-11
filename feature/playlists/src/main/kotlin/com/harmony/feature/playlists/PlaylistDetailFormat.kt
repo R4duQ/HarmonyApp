@@ -127,7 +127,7 @@ internal object PlaylistDetailFormat {
         songs = songs.size,
         totalMs = songs.sumOf { it.durationMs.coerceAtLeast(0) },
         artists = songs.mapNotNull { artistKey(it.artist) }.distinct().size,
-        albums = songs.map { if (it.albumId > 0) it.albumId.toString() else it.album.trim().lowercase() }
+        albums = songs.map { if (it.albumId > 0) it.albumId.toString() else it.album.trim().lowercase(Locale.ROOT) }
             .filter { it.isNotEmpty() && it != "<unknown>" }.distinct().size,
     )
 
@@ -153,8 +153,8 @@ internal object PlaylistDetailFormat {
         val top = mix.maxBy { it.second }
         val share = top.second.toFloat() / songs.size
         val lead = when {
-            mix.size == 1 && top.second == songs.size -> "All ${top.first.label.lowercase()}"
-            share >= 0.5f -> "Mostly ${top.first.label.lowercase()}"
+            mix.size == 1 && top.second == songs.size -> "All ${top.first.label.lowercase(Locale.ROOT)}"
+            share >= 0.5f -> "Mostly ${top.first.label.lowercase(Locale.ROOT)}"
             else -> "A mix of qualities"
         }
         val best = songs.filter { (it.bitDepth ?: 0) > 0 && (it.sampleRateHz ?: 0) > 0 && quality(it) != Quality.LOSSY }
@@ -170,7 +170,7 @@ internal object PlaylistDetailFormat {
         val order = LinkedHashMap<String, Pair<String, Int>>()
         songs.forEach { song ->
             val name = song.genre?.trim()?.takeIf { it.isNotEmpty() && !it.equals("<unknown>", true) } ?: return@forEach
-            val key = name.lowercase()
+            val key = name.lowercase(Locale.ROOT)
             val (shown, n) = order[key] ?: (name to 0)
             order[key] = shown to n + 1
         }
@@ -219,7 +219,7 @@ internal object PlaylistDetailFormat {
     }
 
     private fun artistKey(name: String): String? =
-        name.trim().takeIf { it.isNotEmpty() && !it.equals("<unknown>", true) }?.lowercase()
+        name.trim().takeIf { it.isNotEmpty() && !it.equals("<unknown>", true) }?.lowercase(Locale.ROOT)
 
     /** "Created 12 March 2025". */
     fun created(epochMs: Long, zone: ZoneId = ZoneId.systemDefault()): String? {

@@ -39,7 +39,7 @@ class FlatEmbeddingIndex(private val dim: Int) {
     private var energies = FloatArray(capacity)
     private var bpms = FloatArray(capacity) { Float.NaN }
     private var perceptuals = FloatArray(capacity * PERCEPTUAL_DIM)
-    private val positionBySongId = HashMap<Long, Int>()
+    private var positionBySongId = HashMap<Long, Int>()
 
     val size: Int get() = synchronized(lock) { count }
 
@@ -108,20 +108,49 @@ class FlatEmbeddingIndex(private val dim: Int) {
     }
 
     fun replaceAll(entries: List<IndexEntry>) {
-        synchronized(lock) {
-            count = 0
-            positionBySongId.clear()
-            if (entries.size > capacity) {
-                capacity = Integer.highestOneBit(entries.size - 1) shl 1
-                vectors = FloatArray(capacity * dim)
-                songIds = LongArray(capacity)
-                albumIds = LongArray(capacity)
-                energies = FloatArray(capacity)
-                bpms = FloatArray(capacity) { Float.NaN }
-                perceptuals = FloatArray(capacity * PERCEPTUAL_DIM)
+        for (entry in entries) {
+            require(entry.vector.size == dim) { "Expected dim $dim, got ${entry.vector.size}" }
+            require(entry.perceptual.size == PERCEPTUAL_DIM) {
+                "Expected perceptual dim $PERCEPTUAL_DIM, got ${entry.perceptual.size}"
             }
         }
-        entries.forEach(::upsert)
+        val newCapacity = if (entries.size > 1024) {
+            Integer.highestOneBit(entries.size - 1) shl 1
+        } else {
+            1024
+        }
+        val newVectors = FloatArray(newCapacity * dim)
+        val newSongIds = LongArray(newCapacity)
+        val newAlbumIds = LongArray(newCapacity)
+        val newEnergies = FloatArray(newCapacity)
+        val newBpms = FloatArray(newCapacity) { Float.NaN }
+        val newPerceptuals = FloatArray(newCapacity * PERCEPTUAL_DIM)
+        val newPositionBySongId = HashMap<Long, Int>((entries.size * 4) / 3 + 1)
+        var newCount = 0
+        for (entry in entries) {
+            val existing = newPositionBySongId[entry.songId]
+            val pos = if (existing != null) existing else {
+                newPositionBySongId[entry.songId] = newCount
+                newCount++
+            }
+            entry.vector.copyInto(newVectors, pos * dim)
+            entry.perceptual.copyInto(newPerceptuals, pos * PERCEPTUAL_DIM)
+            newSongIds[pos] = entry.songId
+            newAlbumIds[pos] = entry.albumId
+            newEnergies[pos] = entry.energy
+            newBpms[pos] = entry.bpm ?: Float.NaN
+        }
+        synchronized(lock) {
+            capacity = newCapacity
+            count = newCount
+            vectors = newVectors
+            songIds = newSongIds
+            albumIds = newAlbumIds
+            energies = newEnergies
+            bpms = newBpms
+            perceptuals = newPerceptuals
+            positionBySongId = newPositionBySongId
+        }
     }
 
     /**
@@ -162,8 +191,11 @@ class FlatEmbeddingIndex(private val dim: Int) {
         exclude: Set<Long> = emptySet(),
         dedupeThreshold: Float = 2f, // no dedupe vs synthetic targets by default
         maxPerAlbum: Int = 2,
-    ): List<Neighbor> = synchronized(lock) {
-        findNearestVectorLocked(query, k, exclude, dedupeThreshold, maxPerAlbum)
+    ): List<Neighbor> {
+        require(query.size == dim) { "Expected dim $dim, got ${query.size}" }
+        return synchronized(lock) {
+            findNearestVectorLocked(query, k, exclude, dedupeThreshold, maxPerAlbum)
+        }
     }
 
     private fun findNearestVectorLocked(
@@ -175,7 +207,7 @@ class FlatEmbeddingIndex(private val dim: Int) {
     ): List<Neighbor> {
         if (count == 0 || k <= 0) return emptyList()
 
-        val want = (k * 4).coerceAtMost(count)
+        val want = (k.toLong() * 4L).coerceAtMost(count.toLong()).toInt()
         val heapScores = FloatArray(want)
         var heapSize = 0
         val heapPos = IntArray(want)
@@ -207,9 +239,11 @@ class FlatEmbeddingIndex(private val dim: Int) {
         }
 
         for (i in 0 until count) {
+            if (songIds[i] in exclude) continue
             var dot = 0f
             val base = i * dim
             for (d in 0 until dim) dot += vectors[base + d] * query[d]
+            if (!dot.isFinite() || dot >= dedupeThreshold) continue
             if (heapSize < want) {
                 heapScores[heapSize] = dot
                 heapPos[heapSize] = i
@@ -222,20 +256,15 @@ class FlatEmbeddingIndex(private val dim: Int) {
             }
         }
 
-        val order = (0 until heapSize)
-            .sortedByDescending { heapScores[it] }
-            .map { heapPos[it] }
-        val scores = FloatArray(count)
-        for (j in 0 until heapSize) scores[heapPos[j]] = heapScores[j]
+        val order = (0 until heapSize).sortedByDescending { heapScores[it] }
 
-        val result = ArrayList<Neighbor>(k)
+        val result = ArrayList<Neighbor>(k.coerceAtMost(heapSize))
         val perAlbum = HashMap<Long, Int>()
-        for (i in order) {
+        for (heapIdx in order) {
             if (result.size >= k) break
+            val i = heapPos[heapIdx]
             val id = songIds[i]
-            if (id in exclude) continue
-            val sim = scores[i]
-            if (sim >= dedupeThreshold) continue
+            val sim = heapScores[heapIdx]
             val album = albumIds[i]
             val albumCount = perAlbum.getOrDefault(album, 0)
             if (albumCount >= maxPerAlbum) continue

@@ -29,6 +29,7 @@ import com.harmony.domain.playback.ConnectComputer
 import com.harmony.domain.playback.ConnectController
 import com.harmony.domain.playback.ConnectState
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -47,6 +48,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.util.Locale
 import java.util.concurrent.Executors
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -78,13 +80,14 @@ class ConnectSession @Inject constructor(
     private val net = Executors.newSingleThreadExecutor { Thread(it, "harmony-connect").apply { isDaemon = true } }
         .asCoroutineDispatcher()
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val pairedLock = Any()
     private val files = PhoneFileServer(context)
 
     init {
         ConnectDiagnostics.init(context)
     }
 
-    private val _state = MutableStateFlow(ConnectState(computers = loadPaired().map { it.computer }))
+    private val _state = MutableStateFlow(ConnectState(computers = synchronized(pairedLock) { loadPaired() }.map { it.computer }))
     override val state: StateFlow<ConnectState> = _state
 
     private var exo: Player? = null
@@ -140,6 +143,7 @@ class ConnectSession @Inject constructor(
     private var lockJob: Job? = null
     private var pollJob: Job? = null
     private var searchJob: Job? = null
+    private var startJob: Job? = null
 
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -204,7 +208,25 @@ class ConnectSession @Inject constructor(
     }
 
     fun detach() {
-        if (isActive) end(error = null, tellComputer = true)
+        val hadPending = startJob?.isActive == true || handoffJob?.isActive == true
+        startJob?.cancel()
+        startJob = null
+        handoffJob?.cancel()
+        handoffJob = null
+        searchJob?.cancel()
+        searchJob = null
+        refreshJob?.cancel()
+        refreshJob = null
+        if (isActive) {
+            end(error = null, tellComputer = true)
+        } else {
+            releaseLocks()
+            if (hadPending) {
+                scope.launch(net) { files.stop() }
+                _state.update { it.copy(busyWith = null) }
+            }
+        }
+        _state.update { it.copy(searching = false) }
         exo?.removeListener(exoListener)
         exo = null
         player = null
@@ -217,28 +239,35 @@ class ConnectSession @Inject constructor(
         if (searchJob?.isActive == true) return
         _state.update { it.copy(searching = true) }
         searchJob = scope.launch {
-            val found = withContext(Dispatchers.IO) { runCatching { Discovery.find(SEARCH_MS) }.getOrDefault(emptyList()) }
-            val saved = loadPaired()
-            // A paired computer may have a new address since; keep it current.
-            var changed = false
-            val updated = saved.map { s ->
-                val now = found.firstOrNull { it.id == s.computer.id } ?: return@map s
-                if (now.host == s.computer.host && now.port == s.computer.port && now.name == s.computer.name) s
-                else s.copy(computer = s.computer.copy(host = now.host, port = now.port, name = now.name)).also { changed = true }
+            try {
+                val found = withContext(Dispatchers.IO) { runCatching { Discovery.find(SEARCH_MS) }.getOrDefault(emptyList()) }
+                val updated = synchronized(pairedLock) {
+                    val saved = loadPaired()
+                    // A paired computer may have a new address since; keep it current.
+                    var changed = false
+                    val next = saved.map { s ->
+                        val now = found.firstOrNull { it.id == s.computer.id } ?: return@map s
+                        if (now.host == s.computer.host && now.port == s.computer.port && now.name == s.computer.name) s
+                        else s.copy(computer = s.computer.copy(host = now.host, port = now.port, name = now.name)).also { changed = true }
+                    }
+                    if (changed) savePaired(next)
+                    next
+                }
+                val pairedIds = updated.map { it.computer.id }.toSet()
+                val nearbyIds = found.map { it.id }.toSet()
+                val list = updated.map { it.computer.copy(nearby = it.computer.id in nearbyIds) } +
+                    found.filter { it.id !in pairedIds }.map { ConnectComputer(it.id, it.name, it.host, it.port, paired = false, nearby = true) }
+                _state.update { it.copy(searching = false, computers = list.sortedWith(compareByDescending<ConnectComputer> { it.nearby }.thenBy { it.name.lowercase(Locale.ROOT) })) }
+            } finally {
+                _state.update { if (it.searching) it.copy(searching = false) else it }
             }
-            if (changed) savePaired(updated)
-            val pairedIds = updated.map { it.computer.id }.toSet()
-            val nearbyIds = found.map { it.id }.toSet()
-            val list = updated.map { it.computer.copy(nearby = it.computer.id in nearbyIds) } +
-                found.filter { it.id !in pairedIds }.map { ConnectComputer(it.id, it.name, it.host, it.port, paired = false, nearby = true) }
-            _state.update { it.copy(searching = false, computers = list.sortedWith(compareByDescending<ConnectComputer> { it.nearby }.thenBy { it.name.lowercase() })) }
         }
     }
 
     override fun connect(computer: ConnectComputer) {
         if (_state.value.busyWith != null) return
         if (this.computer?.id == computer.id && isActive) return
-        val token = loadPaired().firstOrNull { it.computer.id == computer.id }?.token
+        val token = synchronized(pairedLock) { loadPaired().firstOrNull { it.computer.id == computer.id }?.token }
         if (token == null) {
             _state.update { it.copy(needsCode = computer, error = null) }
             return
@@ -255,7 +284,9 @@ class ConnectSession @Inject constructor(
             }
             token.onSuccess { t ->
                 val paired = computer.copy(paired = true)
-                savePaired(loadPaired().filter { it.computer.id != computer.id } + Saved(paired, t))
+                synchronized(pairedLock) {
+                    savePaired(loadPaired().filter { it.computer.id != computer.id } + Saved(paired, t))
+                }
                 _state.update { s ->
                     s.copy(
                         needsCode = null, busyWith = null,
@@ -292,9 +323,13 @@ class ConnectSession @Inject constructor(
                 _state.update { it.copy(error = "No Harmony computer answered at $text.") }
                 return@launch
             }
-            val known = loadPaired().firstOrNull { it.computer.id == info.id }
-            val found = ConnectComputer(info.id, info.name, h, p, paired = known != null, nearby = true)
-            if (known != null) savePaired(loadPaired().map { if (it.computer.id == info.id) it.copy(computer = found) else it })
+            val found = synchronized(pairedLock) {
+                val saved = loadPaired()
+                val known = saved.firstOrNull { it.computer.id == info.id }
+                val resolved = ConnectComputer(info.id, info.name, h, p, paired = known != null, nearby = true)
+                if (known != null) savePaired(saved.map { if (it.computer.id == info.id) it.copy(computer = resolved) else it })
+                resolved
+            }
             _state.update { s -> s.copy(computers = s.computers.filter { it.id != info.id } + found) }
             connect(found)
         }
@@ -315,7 +350,9 @@ class ConnectSession @Inject constructor(
 
     override fun forget(computer: ConnectComputer) {
         if (this.computer?.id == computer.id && isActive) end(error = null, tellComputer = true)
-        savePaired(loadPaired().filter { it.computer.id != computer.id })
+        synchronized(pairedLock) {
+            savePaired(loadPaired().filter { it.computer.id != computer.id })
+        }
         _state.update { s ->
             s.copy(computers = s.computers.mapNotNull { if (it.id != computer.id) it else if (it.nearby) it.copy(paired = false) else null })
         }
@@ -362,7 +399,7 @@ class ConnectSession @Inject constructor(
 
     private fun askUnsure(case: UnsureCase, name: String) {
         unsureCase = case
-        ConnectDiagnostics.log("handoff unsure (${case.name.lowercase()}): asking whether to continue here")
+        ConnectDiagnostics.log("handoff unsure (${case.name.lowercase(Locale.ROOT)}): asking whether to continue here")
         _state.update { it.copy(unsure = com.harmony.domain.playback.UnsureHandoff(name, mayPlayThere = true), error = null) }
     }
 
@@ -393,7 +430,7 @@ class ConnectSession @Inject constructor(
             _state.update { it.copy(error = "Start playing something first.") }
             return
         }
-        if (handoffJob?.isActive == true) return
+        if (handoffJob?.isActive == true || startJob?.isActive == true) return
         clearUnsure("a new start")
         // Playing here: the computer gets the song ready first and takes over at a set point
         // (Universal Queue, stage 7), instead of the phone going silent while it loads.
@@ -417,22 +454,43 @@ class ConnectSession @Inject constructor(
         val shuffle = shuffleOn(exo)
         val repeat = repeatOf(exo)
         _state.update { it.copy(busyWith = target.id, error = null, needsCode = null) }
-        scope.launch {
+        startJob?.cancel()
+        startJob = scope.launch {
             // A new id for every session, so the computer can refuse what a late
             // request from an earlier one would do.
             val fresh = ConnectClient(target.host, target.port, token, session = java.util.UUID.randomUUID().toString())
-            val result = withContext(net) {
-                runCatching {
-                    previous?.disconnect()
-                    files.start()
-                    if (item != null) fresh.play(playRequest(fresh, item, position, playing, duration, upNext, canAdvance, followUp = false, shuffle, repeat)) else fresh.status()
+            val result = try {
+                withContext(net) {
+                    runCatching {
+                        previous?.disconnect()
+                        files.start()
+                        if (item != null) fresh.play(playRequest(fresh, item, position, playing, duration, upNext, canAdvance, followUp = false, shuffle, repeat)) else fresh.status()
+                    }
                 }
+            } catch (e: CancellationException) {
+                scope.launch(net) {
+                    runCatching { fresh.disconnect() }
+                    if (!isActive) files.stop()
+                }
+                _state.update { if (it.busyWith == target.id) it.copy(busyWith = null) else it }
+                throw e
+            }
+            if (this@ConnectSession.exo !== exo) {
+                scope.launch(net) {
+                    if (result.isSuccess) runCatching { fresh.disconnect() }
+                    if (!isActive) files.stop()
+                }
+                _state.update { if (it.busyWith == target.id) it.copy(busyWith = null) else it }
+                return@launch
             }
             result.onFailure { e ->
                 ConnectDiagnostics.log("start on ${target.name} failed: ${e.javaClass.simpleName}")
                 if (previous != null) end(error = null, tellComputer = false)
                 if (e is ConnectRefused) {
-                    savePaired(loadPaired().filter { it.computer.id != target.id })
+                    if (previous == null) withContext(net) { files.stop() }
+                    synchronized(pairedLock) {
+                        savePaired(loadPaired().filter { it.computer.id != target.id })
+                    }
                     _state.update { s ->
                         s.copy(
                             busyWith = null, needsCode = target.copy(paired = false),
@@ -444,6 +502,14 @@ class ConnectSession @Inject constructor(
                     if (previous == null) withContext(net) { files.stop() }
                     _state.update { it.copy(busyWith = null, error = "Couldn't reach ${target.name}. Is Harmony open on it, on the same Wi-Fi?") }
                 }
+                return@launch
+            }
+            if (this@ConnectSession.exo !== exo) {
+                scope.launch(net) {
+                    runCatching { fresh.disconnect() }
+                    if (!isActive) files.stop()
+                }
+                _state.update { if (it.busyWith == target.id) it.copy(busyWith = null) else it }
                 return@launch
             }
             ConnectDiagnostics.log("session with ${target.name} started (direct) · playing=$playing at $position ms")
@@ -520,6 +586,7 @@ class ConnectSession @Inject constructor(
         _state.update { it.copy(busyWith = target.id, error = null, needsCode = null) }
         val fresh = ConnectClient(target.host, target.port, token, session = java.util.UUID.randomUUID().toString())
         val pc = ComputerSide(fresh, item.mediaId) { position ->
+            if (this@ConnectSession.exo !== exo) throw CancellationException("detached")
             val upNext = upNextItems(exo)
             val canAdvance = exo.repeatMode != Player.REPEAT_MODE_ONE
             val duration = knownDuration(exo)
@@ -535,41 +602,63 @@ class ConnectSession @Inject constructor(
         ConnectDiagnostics.log("handoff phone -> ${target.name}: starting (song ${item.mediaId.take(24)} at ${exo.currentPosition} ms)")
         val handoff = com.harmony.core.remote.handoff.Handoff(phone, pc, began, leadMs = HANDOFF_LEAD_MS)
         handoffJob = scope.launch {
-            pc.watch(this)
-            var result: com.harmony.core.remote.handoff.HandoffResult?
-            while (true) {
-                result = handoff.tick(SystemClock.elapsedRealtime())
-                if (result != null) break
-                delay(HANDOFF_TICK_MS)
-            }
-            pc.close()
-            when (result) {
-                is com.harmony.core.remote.handoff.HandoffResult.Moved,
-                is com.harmony.core.remote.handoff.HandoffResult.Unsure -> {
-                    val at = (result as? com.harmony.core.remote.handoff.HandoffResult.Moved)?.atMs
-                        ?: (result as com.harmony.core.remote.handoff.HandoffResult.Unsure).atMs
-                    ConnectDiagnostics.log(
-                        "handoff phone -> ${target.name}: $result · computer ready ${since(began, pc.readyAt)} · " +
-                            "silence ≈ ${if (pc.playingAt > 0 && phone.stoppedAt > 0) "${pc.playingAt - phone.stoppedAt} ms" else "?"} " +
-                            "(phone stop -> computer seen playing; its status is read every ${HANDOFF_POLL_MS} ms)",
-                    )
-                    becomeActive(fresh, target, item, at, playing = true, state = RemoteState.PLAYING)
-                    if (result is com.harmony.core.remote.handoff.HandoffResult.Unsure) askUnsure(UnsureCase.MOVED, target.name)
+            try {
+                pc.watch(this)
+                var result: com.harmony.core.remote.handoff.HandoffResult? = null
+                while (true) {
+                    if (this@ConnectSession.exo !== exo) break
+                    result = handoff.tick(SystemClock.elapsedRealtime())
+                    if (result != null) break
+                    delay(HANDOFF_TICK_MS)
                 }
-                is com.harmony.core.remote.handoff.HandoffResult.Stayed -> {
-                    ConnectDiagnostics.log("handoff phone -> ${target.name}: stayed (${result.why}) after ${SystemClock.elapsedRealtime() - began} ms · reached=${pc.reached}")
-                    val reached = pc.reached
-                    scope.launch(net) { runCatching { fresh.disconnect() } }
-                    if (!reached || result.why != com.harmony.core.remote.handoff.HandoffResult.Why.NOT_READY &&
-                        result.why != com.harmony.core.remote.handoff.HandoffResult.Why.TARGET_FAILED
-                    ) {
-                        // Not reached (or the moment passed): the usual way, with its own messages.
-                        startDirect(target, token)
-                    } else {
-                        withContext(net) { files.stop() }
-                        _state.update { it.copy(busyWith = null, error = "${target.name} couldn't play this song. It carries on on this phone.") }
+                pc.close()
+                if (this@ConnectSession.exo !== exo) {
+                    scope.launch(net) {
+                        runCatching { fresh.disconnect() }
+                        if (!isActive) files.stop()
+                    }
+                    _state.update { if (it.busyWith == target.id) it.copy(busyWith = null) else it }
+                    return@launch
+                }
+                val outcome = result ?: return@launch
+                when (outcome) {
+                    is com.harmony.core.remote.handoff.HandoffResult.Moved,
+                    is com.harmony.core.remote.handoff.HandoffResult.Unsure -> {
+                        val at = (outcome as? com.harmony.core.remote.handoff.HandoffResult.Moved)?.atMs
+                            ?: (outcome as com.harmony.core.remote.handoff.HandoffResult.Unsure).atMs
+                        ConnectDiagnostics.log(
+                            "handoff phone -> ${target.name}: $outcome · computer ready ${since(began, pc.readyAt)} · " +
+                                "silence ≈ ${if (pc.playingAt > 0 && phone.stoppedAt > 0) "${pc.playingAt - phone.stoppedAt} ms" else "?"} " +
+                                "(phone stop -> computer seen playing; its status is read every ${HANDOFF_POLL_MS} ms)",
+                        )
+                        becomeActive(fresh, target, item, at, playing = true, state = RemoteState.PLAYING)
+                        if (outcome is com.harmony.core.remote.handoff.HandoffResult.Unsure) askUnsure(UnsureCase.MOVED, target.name)
+                    }
+                    is com.harmony.core.remote.handoff.HandoffResult.Stayed -> {
+                        ConnectDiagnostics.log("handoff phone -> ${target.name}: stayed (${outcome.why}) after ${SystemClock.elapsedRealtime() - began} ms · reached=${pc.reached}")
+                        val reached = pc.reached
+                        scope.launch(net) { runCatching { fresh.disconnect() } }
+                        if (!reached || outcome.why != com.harmony.core.remote.handoff.HandoffResult.Why.NOT_READY &&
+                            outcome.why != com.harmony.core.remote.handoff.HandoffResult.Why.TARGET_FAILED
+                        ) {
+                            // Not reached (or the moment passed): the usual way, with its own messages.
+                            startDirect(target, token)
+                        } else {
+                            withContext(net) { files.stop() }
+                            if (this@ConnectSession.exo !== exo) return@launch
+                            _state.update { it.copy(busyWith = null, error = "${target.name} couldn't play this song. It carries on on this phone.") }
+                        }
                     }
                 }
+            } catch (e: CancellationException) {
+                scope.launch(net) {
+                    runCatching { fresh.disconnect() }
+                    if (!isActive) files.stop()
+                }
+                _state.update { if (it.busyWith == target.id) it.copy(busyWith = null) else it }
+                throw e
+            } finally {
+                pc.close()
             }
         }
     }
@@ -584,6 +673,7 @@ class ConnectSession @Inject constructor(
     private fun handOffToPhone(c: ConnectClient, exo: Player) {
         val pc = ComputerSource(c)
         val phone = PhoneTarget(exo) {
+            if (this@ConnectSession.exo !== exo) return@PhoneTarget
             // The computer is paused: the session ends here, then the phone plays.
             end(error = null, tellComputer = true, seekBack = false)
             exo.playWhenReady = true
@@ -597,24 +687,30 @@ class ConnectSession @Inject constructor(
         ConnectDiagnostics.log("handoff ${computer?.name} -> phone: starting (at ${remotePosition()} ms · lead $lead ms${if (overWifi) ", the computer's song read over the Wi-Fi" else ""})")
         val handoff = com.harmony.core.remote.handoff.Handoff(pc, phone, began, leadMs = lead)
         handoffJob = scope.launch {
-            var result: com.harmony.core.remote.handoff.HandoffResult?
-            while (true) {
-                result = handoff.tick(SystemClock.elapsedRealtime())
-                if (result != null) break
-                delay(HANDOFF_TICK_MS)
-            }
-            ConnectDiagnostics.log(
-                "handoff -> phone: $result · phone ready ${since(began, phone.readyAt)} · computer's pause confirmed " +
-                    "${if (pc.stopConfirmedAt > 0) "${pc.stopConfirmedAt - pc.stopAskedAt} ms after asking" else "?"} · " +
-                    "phone playing ${if (phone.playingAt > 0 && pc.stopConfirmedAt > 0) "${phone.playingAt - pc.stopConfirmedAt} ms after that" else "?"}",
-            )
-            if (result !is com.harmony.core.remote.handoff.HandoffResult.Moved && this@ConnectSession.isActive) {
-                val unreachable = (result as? com.harmony.core.remote.handoff.HandoffResult.Stayed)?.why ==
-                    com.harmony.core.remote.handoff.HandoffResult.Why.SOURCE_UNREACHABLE
-                val name = computer?.name ?: "The computer"
-                end(error = null, tellComputer = true)
-                // It may still be playing: the phone stays paused and asks (never two at once unasked).
-                if (unreachable) askUnsure(UnsureCase.RETURNED, name)
+            try {
+                var result: com.harmony.core.remote.handoff.HandoffResult?
+                while (true) {
+                    if (this@ConnectSession.exo !== exo) return@launch
+                    result = handoff.tick(SystemClock.elapsedRealtime())
+                    if (result != null) break
+                    delay(HANDOFF_TICK_MS)
+                }
+                if (this@ConnectSession.exo !== exo) return@launch
+                ConnectDiagnostics.log(
+                    "handoff -> phone: $result · phone ready ${since(began, phone.readyAt)} · computer's pause confirmed " +
+                        "${if (pc.stopConfirmedAt > 0) "${pc.stopConfirmedAt - pc.stopAskedAt} ms after asking" else "?"} · " +
+                        "phone playing ${if (phone.playingAt > 0 && pc.stopConfirmedAt > 0) "${phone.playingAt - pc.stopConfirmedAt} ms after that" else "?"}",
+                )
+                if (result !is com.harmony.core.remote.handoff.HandoffResult.Moved && this@ConnectSession.isActive) {
+                    val unreachable = (result as? com.harmony.core.remote.handoff.HandoffResult.Stayed)?.why ==
+                        com.harmony.core.remote.handoff.HandoffResult.Why.SOURCE_UNREACHABLE
+                    val name = computer?.name ?: "The computer"
+                    end(error = null, tellComputer = true)
+                    // It may still be playing: the phone stays paused and asks (never two at once unasked).
+                    if (unreachable) askUnsure(UnsureCase.RETURNED, name)
+                }
+            } finally {
+                pc.close()
             }
         }
     }
@@ -702,6 +798,7 @@ class ConnectSession @Inject constructor(
         @Volatile private var misses = 0
         @Volatile private var position = 0L
         private var job: Job? = null
+        private var prepareJob: Job? = null
 
         /** Whether the computer answered at all (else the usual start handles the error). */
         @Volatile var reached = false
@@ -738,7 +835,10 @@ class ConnectSession @Inject constructor(
             }
         }
 
-        fun close() { job?.cancel() }
+        fun close() {
+            job?.cancel()
+            prepareJob?.cancel()
+        }
 
         override fun songId() = mediaId
         override fun positionMs() = position
@@ -748,13 +848,18 @@ class ConnectSession @Inject constructor(
             askedFor = positionMs
             ready = com.harmony.core.remote.handoff.Readiness.NOT_YET
             loaded = false
-            scope.launch {
-                runCatching { send(positionMs) }
-                    .onSuccess { reached = true; loaded = true }
-                    .onFailure { e ->
-                        ready = if (e is ConnectRefused || e is ConnectSessionEnded) com.harmony.core.remote.handoff.Readiness.FAILED
-                        else com.harmony.core.remote.handoff.Readiness.UNREACHABLE
-                    }
+            prepareJob?.cancel()
+            prepareJob = scope.launch {
+                try {
+                    send(positionMs)
+                    reached = true
+                    loaded = true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    ready = if (e is ConnectRefused || e is ConnectSessionEnded) com.harmony.core.remote.handoff.Readiness.FAILED
+                    else com.harmony.core.remote.handoff.Readiness.UNREACHABLE
+                }
             }
         }
         override fun readiness() = ready
@@ -773,6 +878,8 @@ class ConnectSession @Inject constructor(
         /** Timings for the log: when the pause was asked, and when the computer confirmed it. */
         @Volatile var stopAskedAt = 0L
         @Volatile var stopConfirmedAt = 0L
+        private var stopJob: Job? = null
+        fun close() { stopJob?.cancel() }
         override fun songId() = sentId
         override fun positionMs() = remotePosition()
         override fun isPlaying() = wantPlay && remoteState == RemoteState.PLAYING
@@ -786,7 +893,8 @@ class ConnectSession @Inject constructor(
         override fun stop() {
             stopState = false
             stopAskedAt = SystemClock.elapsedRealtime()
-            scope.launch {
+            stopJob?.cancel()
+            stopJob = scope.launch {
                 val r = withContext(net) { runCatching { c.control(ControlRequest(ControlAction.PAUSE)) } }
                 stopConfirmedAt = SystemClock.elapsedRealtime()
                 stopState = r.fold(
@@ -1107,7 +1215,11 @@ class ConnectSession @Inject constructor(
             return
         }
         if (e is ConnectRefused) {
-            computer?.let { pc -> savePaired(loadPaired().filter { it.computer.id != pc.id }) }
+            computer?.let { pc ->
+                synchronized(pairedLock) {
+                    savePaired(loadPaired().filter { it.computer.id != pc.id })
+                }
+            }
             end(error = "$name doesn't know this phone any more. Connect again to pair.", tellComputer = false)
             return
         }
@@ -1335,8 +1447,6 @@ class ConnectSession @Inject constructor(
 
     override val playingOnComputer: Boolean get() = isActive
 
-    private val pairedLock = Any()
-
     /** The audio of [mediaId] on this phone, as the shared queue and the computer's cache name it. */
     private fun contentKey(mediaId: String) =
         if (com.harmony.domain.playback.RemoteSongs.isRemoteKey(mediaId)) mediaId else "dev:$deviceId:$mediaId"
@@ -1358,7 +1468,7 @@ class ConnectSession @Inject constructor(
 
     internal fun phoneName(): String {
         val model = Build.MODEL.orEmpty()
-        val maker = Build.MANUFACTURER.orEmpty().replaceFirstChar { it.uppercase() }
+        val maker = Build.MANUFACTURER.orEmpty().replaceFirstChar { it.titlecase(Locale.ROOT) }
         return when {
             model.isBlank() -> "Phone"
             model.startsWith(maker, ignoreCase = true) || maker.isBlank() -> model

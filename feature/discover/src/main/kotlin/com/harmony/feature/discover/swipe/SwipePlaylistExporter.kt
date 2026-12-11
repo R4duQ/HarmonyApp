@@ -94,6 +94,7 @@ class SwipePlaylistExporter @Inject constructor(
         val destination = try {
             openDestination(displayName)
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             return@withContext ExportResult.Failure(
                 "Could not create the file in Downloads: ${t.message ?: "permission denied"}", t,
             )
@@ -303,9 +304,15 @@ class SwipePlaylistExporter @Inject constructor(
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: error("MediaStore refused to create the download entry")
+            val stream = try {
+                resolver.openOutputStream(uri) ?: error("Could not open the download for writing")
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
+            }
             Destination(
                 uri = uri,
-                stream = resolver.openOutputStream(uri) ?: error("Could not open the download for writing"),
+                stream = stream,
                 publish = {
                     resolver.update(
                         uri,

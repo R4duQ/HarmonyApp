@@ -77,7 +77,10 @@ interface AlbumJourneyRepository {
     suspend fun updateTrack(albumId: String, trackId: String, change: (AlbumJourneyTrack) -> AlbumJourneyTrack)
     suspend fun selectDownloads(albumId: String, ids: Set<String>) {
         journeys.value.firstOrNull { it.id == albumId }?.tracks?.forEach { track ->
-            updateTrack(albumId, track.id) { it.copy(selectedForDownload = it.id in ids) }
+            val selected = track.id in ids
+            if (track.selectedForDownload != selected) {
+                updateTrack(albumId, track.id) { it.copy(selectedForDownload = selected) }
+            }
         }
     }
     suspend fun recordListening(uri: String, ranges: List<ListenedRange>, durationMs: Long)

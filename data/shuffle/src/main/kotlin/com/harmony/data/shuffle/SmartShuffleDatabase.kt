@@ -35,7 +35,7 @@ import java.nio.ByteOrder
  * the library database. Every change of version needs a Migration (see [MIGRATIONS]).
  */
 @Database(
-    version = 2,
+    version = 3,
     exportSchema = true,
     entities = [AcousticVectorEntity::class, MarkovTransitionEntity::class, ZoneBanditEntity::class, TasteEdgeEntity::class],
 )
@@ -60,7 +60,16 @@ abstract class SmartShuffleDatabase : RoomDatabase() {
             }
         }
 
-        val MIGRATIONS = arrayOf(MIGRATION_1_2)
+        /** 2 -> 3: index acoustic_vectors(measuredAt) and markov_transitions(weight, updatedAt), dropping redundant fromSongId index. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_acoustic_vectors_measuredAt` ON `acoustic_vectors` (`measuredAt`)")
+                db.execSQL("DROP INDEX IF EXISTS `index_markov_transitions_fromSongId`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_markov_transitions_weight_updatedAt` ON `markov_transitions` (`weight`, `updatedAt`)")
+            }
+        }
+
+        val MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
     }
 }
 
@@ -106,7 +115,10 @@ abstract class TasteDao {
     abstract suspend fun pruneOldest(count: Int)
 }
 
-@Entity(tableName = "acoustic_vectors")
+@Entity(
+    tableName = "acoustic_vectors",
+    indices = [Index("measuredAt")],
+)
 data class AcousticVectorEntity(
     @PrimaryKey val songId: Long,
     /** The file the vector was measured from (SongEntity.fileHash). */
@@ -142,7 +154,7 @@ data class AcousticVectorEntity(
 @Entity(
     tableName = "markov_transitions",
     primaryKeys = ["fromSongId", "toSongId"],
-    indices = [Index("fromSongId")],
+    indices = [Index(value = ["weight", "updatedAt"])],
 )
 data class MarkovTransitionEntity(
     val fromSongId: Long,

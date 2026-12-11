@@ -1,6 +1,7 @@
 package com.harmony.feature.downloads
 
 import java.io.File
+import java.util.Locale
 
 /** Tags written into a converted YouTube FLAC. Blank values are left out. */
 internal data class YouTubeAudioTags(
@@ -66,7 +67,7 @@ internal object YouTubeAudio {
     }
 
     fun isOutOfSpace(text: String): Boolean {
-        val lower = text.lowercase()
+        val lower = text.lowercase(Locale.ROOT)
         return "enospc" in lower || "no space left" in lower || "disk full" in lower
     }
 
@@ -75,7 +76,7 @@ internal object YouTubeAudio {
      * signs in to YouTube, so account-gated videos are explained, not retried.
      */
     fun failureMessage(text: String): String {
-        val lower = text.lowercase()
+        val lower = text.lowercase(Locale.ROOT)
         return when {
             isOutOfSpace(lower) ->
                 "Your phone ran out of storage during the download. Free some space and try again."

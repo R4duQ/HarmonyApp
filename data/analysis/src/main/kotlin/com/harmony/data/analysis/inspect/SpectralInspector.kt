@@ -212,8 +212,8 @@ class SpectralInspector @Inject constructor(
         sharpness: Float,
         container: Container,
     ): String {
-        val cut = "%.1f kHz".format(cutoffHz / 1000f)
-        val nyq = "%.1f kHz".format(nyquist / 1000f)
+        val cut = "%.1f kHz".format(Locale.ROOT, cutoffHz / 1000f)
+        val nyq = "%.1f kHz".format(Locale.ROOT, nyquist / 1000f)
         return when (verdict) {
             SpectralReport.Verdict.GENUINE_LOSSLESS ->
                 "Content reaches $cut, close to this file's $nyq ceiling, with no " +
@@ -248,18 +248,21 @@ class SpectralInspector @Inject constructor(
         val claimsLossless: Boolean,
         val durationUs: Long = 0L,
     ) {
-        val codecLabel: String get() = when {
-            mime == null -> extensionCodecLabel(extension) ?: "this file"
-            mime.contains("flac") -> "FLAC"
-            mime.contains("alac") -> "ALAC"
-            mime.contains("mpeg") -> "MP3"
-            mime.contains("mp4a") || mime.contains("aac") -> "AAC"
-            mime.contains("opus") -> "Opus"
-            mime.contains("vorbis") -> "Vorbis"
-            mime.contains("raw") || mime.contains("pcm") || mime.contains("wav") ->
-                extensionCodecLabel(extension) ?: if (mime.contains("wav")) "WAV" else "PCM"
-            extension.isNotBlank() -> extensionCodecLabel(extension) ?: extension.uppercase(Locale.ROOT)
-            else -> mime.substringAfter('/').uppercase()
+        val codecLabel: String get() {
+            val rawMime = mime ?: return extensionCodecLabel(extension) ?: "this file"
+            val normalizedMime = rawMime.lowercase(Locale.ROOT)
+            return when {
+                normalizedMime.contains("flac") -> "FLAC"
+                normalizedMime.contains("alac") -> "ALAC"
+                normalizedMime.contains("mpeg") -> "MP3"
+                normalizedMime.contains("mp4a") || normalizedMime.contains("aac") -> "AAC"
+                normalizedMime.contains("opus") -> "Opus"
+                normalizedMime.contains("vorbis") -> "Vorbis"
+                normalizedMime.contains("raw") || normalizedMime.contains("pcm") || normalizedMime.contains("wav") ->
+                    extensionCodecLabel(extension) ?: if (normalizedMime.contains("wav")) "WAV" else "PCM"
+                extension.isNotBlank() -> extensionCodecLabel(extension) ?: extension.uppercase(Locale.ROOT)
+                else -> rawMime.substringAfter('/').uppercase(Locale.ROOT)
+            }
         }
     }
 

@@ -125,7 +125,13 @@ class OnlineMixPreparer @Inject constructor(
     /** A file prepared before for this video, still FLAC and of the right length. */
     private suspend fun cached(target: File, track: CatalogTrack): PreparedAudio? {
         if (!target.isFile) return null
-        val info = runCatching { downloads.validateStagedFlac(target) }.getOrNull()
+        val info = try {
+            downloads.validateStagedFlac(target)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
         if (info == null || !OnlineSourceMatch.lengthAgrees(info.durationMs, track.durationMs)) {
             target.delete()
             return null

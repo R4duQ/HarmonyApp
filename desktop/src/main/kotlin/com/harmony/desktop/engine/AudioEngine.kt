@@ -115,6 +115,8 @@ class AudioEngine(
     @Volatile var bypass: Boolean = false
 
     private val lock = Object()
+    /** Held while mutating single-threaded DSP stages or clearing [spectrumTap]. */
+    private val dspLock = Object()
     /** Held while writing to the sound card, so a flush can't be followed by stale sound. */
     private val writeLock = Object()
     @Volatile private var generation = 0L
@@ -140,18 +142,41 @@ class AudioEngine(
     private var preamp = 1f
     private var shaping = 0f
     private var levelGain = 1f
+    private var volumeGain = 1f
+    private var volumeInit = false
     private val frameLr = FloatArray(2)
 
     /** A decode started ahead of time for the song that comes next. */
     private class Preload(val upcoming: Upcoming) {
         @Volatile var stream: DecodeStream? = null
         @Volatile var failed = false
+        @Volatile var cancelled = false
         /** Its opening, decoded into memory for a crossfade (null: none asked). */
         @Volatile var head: ByteArray? = null
         @Volatile var headBytes = 0
         /** The whole opening a crossfade needs is decoded. */
         @Volatile var headFull = false
         val ready = CountDownLatch(1)
+
+        fun attach(s: DecodeStream): Boolean = synchronized(this) {
+            if (cancelled) return false
+            stream = s
+            true
+        }
+
+        fun take(): DecodeStream? = synchronized(this) {
+            if (cancelled) return null
+            val s = stream
+            stream = null
+            s
+        }
+
+        fun cancel(): DecodeStream? = synchronized(this) {
+            cancelled = true
+            val s = stream
+            stream = null
+            s
+        }
     }
 
     /** A decode with its opening already in memory: that is played first. */
@@ -173,6 +198,7 @@ class AudioEngine(
         val gen: Long
         val old: DecodeStream?
         val pre: Preload?
+        val start = startMs.coerceAtLeast(0)
         synchronized(lock) {
             gen = ++generation
             old = current
@@ -182,15 +208,15 @@ class AudioEngine(
                 sink?.flush()
             }
             paused = !play
-            basePositionMs = startMs.coerceAtLeast(0)
+            basePositionMs = start
             trackStarted = false
-            spectrumTap.clear()
+            synchronized(dspLock) { spectrumTap.clear() }
             _state.value = EngineState(EngineStatus.LOADING, source, durationMs)
             pre = preload?.takeIf { it.upcoming.source == source && startMs <= 0 }
             if (pre != null) preload = null
         }
         old?.let(::closeLater)
-        Thread({ run(gen, source, basePositionMs, durationMs, pre) }, "harmony-playback-$gen").apply { isDaemon = true }.start()
+        Thread({ run(gen, source, start, durationMs, pre) }, "harmony-playback-$gen").apply { isDaemon = true }.start()
     }
 
     fun play() {
@@ -357,7 +383,7 @@ class AudioEngine(
                     }
                     val frames = nb / frameBytes
                     mix(buf, na / frameBytes, bufNext, frames, f)
-                    process(bufNext, frames)
+                    if (!process(gen, bufNext, frames)) return
                     if (!writeAll(gen, out, bufNext, frames * frameBytes)) return
                     decodedFrames += frames
                     f.doneFrames += frames
@@ -419,14 +445,14 @@ class AudioEngine(
                     }
                     // The very end: let the sound card play out what it has (giving up if it stops counting).
                     var lastPlayed = out.framesPlayed()
-                    var stuckSince = System.currentTimeMillis()
+                    var stuckSince = System.nanoTime()
                     while (gen == generation && out.queuedFrames() > 0) {
                         Thread.sleep(10)
                         val now = out.framesPlayed()
                         if (now != lastPlayed || paused) {
                             lastPlayed = now
-                            stuckSince = System.currentTimeMillis()
-                        } else if (System.currentTimeMillis() - stuckSince > 1_000) {
+                            stuckSince = System.nanoTime()
+                        } else if (System.nanoTime() - stuckSince > 1_000_000_000L) {
                             break
                         }
                     }
@@ -441,7 +467,7 @@ class AudioEngine(
                 // A length learned while playing (see setDuration).
                 if (duration <= 0) _state.value.takeIf { it.source == src }?.let { duration = it.durationMs }
                 val frames = n / frameBytes
-                process(buf, frames)
+                if (!process(gen, buf, frames)) return
                 if (boundaryPending) {
                     synchronized(lock) {
                         if (gen != generation) return
@@ -538,8 +564,8 @@ class AudioEngine(
             }
             // A song shorter than twice the fade is better left to follow on.
             if (want.durationMs in 1 until fadeMs * 2) return null
-            val stream = p.stream ?: return null
-            val head = p.head ?: return null
+            val stream = p.take() ?: return null
+            val head = p.head ?: run { closeLater(stream); return null }
             preload = null
             return want to HeadStream(head, p.headBytes, stream)
         }
@@ -585,20 +611,29 @@ class AudioEngine(
         val fadeMs = crossfadeMs
         Thread({
             try {
+                if (p.cancelled) return@Thread
                 val stream = decoder.open(up.source, 0, sampleRate, channels)
+                if (!p.attach(stream)) {
+                    runCatching { stream.close() }
+                    return@Thread
+                }
                 if (fadeMs > 0) {
                     // The opening a crossfade needs, decoded now: the fade never waits on the decoder or the network.
                     val bytes = ((fadeMs + HEAD_SLACK_MS) * sampleRate / 1000).toInt() * frameBytes
                     val head = ByteArray(bytes)
                     val got = readFully(stream.input, head)
+                    if (p.cancelled) return@Thread
                     p.head = head
                     p.headBytes = got
                     p.headFull = got == bytes
                 }
-                p.stream = stream
-            } catch (_: IOException) {
+            } catch (_: Exception) {
                 p.failed = true
+                p.cancel()?.let { runCatching { it.close() } }
             } finally {
+                if (p.cancelled) {
+                    p.cancel()?.let { runCatching { it.close() } }
+                }
                 p.ready.countDown()
             }
         }, "harmony-preload").apply { isDaemon = true }.start()
@@ -623,19 +658,22 @@ class AudioEngine(
     }
 
     private fun awaitPreload(p: Preload): DecodeStream? {
-        p.ready.await(PRELOAD_WAIT_S, TimeUnit.SECONDS)
-        if (p.failed) return null
-        val stream = p.stream ?: return null
+        if (!p.ready.await(PRELOAD_WAIT_S, TimeUnit.SECONDS)) {
+            p.cancel()?.let(::closeLater)
+            return null
+        }
+        if (p.failed) {
+            p.cancel()?.let(::closeLater)
+            return null
+        }
+        val stream = p.take() ?: return null
         // An opening decoded for a crossfade that didn't happen is played first.
         val head = p.head
         return if (head != null && p.headBytes > 0) HeadStream(head, p.headBytes, stream) else stream
     }
 
     private fun dropLater(p: Preload) {
-        Thread({
-            p.ready.await(PRELOAD_WAIT_S, TimeUnit.SECONDS)
-            p.stream?.close()
-        }, "harmony-preload-drop").apply { isDaemon = true }.start()
+        p.cancel()?.let(::closeLater)
     }
 
     private fun closeLater(stream: DecodeStream) {
@@ -655,7 +693,8 @@ class AudioEngine(
     // ---- The sound shaping ----------------------------------------------------------
 
     /** Equalizer, tone, Clarity, even volume, volume and the soft limiter, in place on 16-bit PCM. */
-    private fun process(buf: ByteArray, frames: Int) {
+    private fun process(gen: Long, buf: ByteArray, frames: Int): Boolean = synchronized(dspLock) {
+        if (gen != generation) return false
         val cfg = eq
         val on = cfg.enabled && !bypass
         val targetPreamp = if (on) 10f.pow(cfg.winampPreampDb.coerceIn(-WinampEqDesign.MAX_DB, WinampEqDesign.MAX_DB) / 20f) else 1f
@@ -667,14 +706,21 @@ class AudioEngine(
         }
         // The equalizer fades in and out over ~20 ms rather than switching.
         val targetShaping = if (on) 1f else 0f
+        val paramActive = !bypass
+        val paramIdle = parametric.idle(paramActive)
         val toneIdle = tone.idle(on)
         val level = on && cfg.leveling
-        val gain = volume * volume // a gentler curve for the slider
+        val targetGain = volume * volume // a gentler curve for the slider
+        if (!volumeInit) {
+            volumeGain = targetGain
+            volumeInit = true
+        }
         var i = 0
         for (f in 0 until frames) {
             winamp.glide(EASE)
             preamp += (targetPreamp - preamp) * EASE
             shaping += (targetShaping - shaping) * EASE
+            volumeGain += (targetGain - volumeGain) * EASE
             var monoIn = 0f
             var monoOut = 0f
             for (ch in 0 until channels) {
@@ -688,7 +734,7 @@ class AudioEngine(
                 val shaped = winamp.process(x, ch) * preamp
                 frameLr[ch] = if (shaping >= 0.9999f) shaped else x + (shaped - x) * shaping
             }
-            if (!parametric.idle && !bypass) parametric.process(frameLr)
+            if (!paramIdle) parametric.process(frameLr, paramActive)
             if (!toneIdle) tone.process(frameLr, on)
             if (cl != null) {
                 var m = 0f
@@ -703,13 +749,14 @@ class AudioEngine(
             for (ch in 0 until channels) {
                 val x = frameLr[ch] * levelGain
                 monoOut += x
-                val y = (softLimit(x * gain) * 32767f).toInt().coerceIn(-32768, 32767)
+                val y = (softLimit(x * volumeGain) * 32767f).toInt().coerceIn(-32768, 32767)
                 buf[i] = (y and 0xFF).toByte()
                 buf[i + 1] = (y shr 8 and 0xFF).toByte()
                 i += 2
             }
             spectrumTap.push(monoIn / channels, monoOut / channels, writtenTotal + f)
         }
+        true
     }
 
     private fun softLimit(x: Float): Float {

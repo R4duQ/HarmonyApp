@@ -67,6 +67,26 @@ data class SwipeProfile(
 
     /** Every song already decided on, in the shape the index wants for exclusion. */
     val decidedSongIds: Set<Long> get() = likedSongIds.toSet() + dislikedSongIds
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SwipeProfile) return false
+        val vectorsEqual = if (preferenceVector == null) {
+            other.preferenceVector == null
+        } else {
+            other.preferenceVector != null && preferenceVector.contentEquals(other.preferenceVector)
+        }
+        return vectorsEqual &&
+            likedSongIds == other.likedSongIds &&
+            dislikedSongIds == other.dislikedSongIds
+    }
+
+    override fun hashCode(): Int {
+        var result = preferenceVector?.contentHashCode() ?: 0
+        result = 31 * result + likedSongIds.hashCode()
+        result = 31 * result + dislikedSongIds.hashCode()
+        return result
+    }
 }
 
 /** Immutable snapshot the UI renders and the engine advances. */

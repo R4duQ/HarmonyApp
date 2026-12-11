@@ -10,6 +10,8 @@ import com.harmony.core.database.entity.AlbumEntity
 import com.harmony.core.database.entity.ArtistEntity
 import com.harmony.core.database.entity.SongEntity
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import java.util.Locale
 
 /**
  * SQLite binds at most 999 variables per statement by default, and a full
@@ -18,6 +20,8 @@ import kotlinx.coroutines.flow.Flow
  * needless friction for one constant.
  */
 private const val SQLITE_VARIABLE_CHUNK = 900
+private val FTS_TOKEN_DELIMITER = Regex("[^\\p{L}\\p{Nd}_]+")
+private val FTS_QUERY_WHITESPACE = Regex("\\s+")
 
 // SQLite's built-in NOCASE/LIKE only folds ASCII case; it does not consider
 // Romanian diacritics equivalent. These expressions mirror
@@ -106,10 +110,10 @@ interface SongDao {
     @Query("SELECT * FROM songs_effective WHERE albumId = :albumId ORDER BY discNumber, trackNumber")
     fun observeByAlbum(albumId: Long): Flow<List<SongEntity>>
 
-    @Query("SELECT * FROM songs_effective WHERE artist = :artistName OR albumArtist = :artistName ORDER BY album, discNumber, trackNumber")
+    @Query("SELECT * FROM songs_effective WHERE TRIM(artist) = TRIM(:artistName) OR TRIM(albumArtist) = TRIM(:artistName) ORDER BY album, discNumber, trackNumber")
     fun observeByArtist(artistName: String): Flow<List<SongEntity>>
 
-    @Query("SELECT * FROM songs WHERE uri LIKE :folderPrefix || '%' ORDER BY uri")
+    @Query("SELECT * FROM songs_effective WHERE substr(uri, 1, length(:folderPrefix)) = :folderPrefix ORDER BY uri")
     fun observeInFolder(folderPrefix: String): Flow<List<SongEntity>>
 
     /**
@@ -126,23 +130,83 @@ interface SongDao {
     suspend fun byId(id: Long): SongEntity?
 
     @Query("SELECT * FROM songs_effective WHERE id IN (:ids)")
-    suspend fun byIds(ids: List<Long>): List<SongEntity>
+    suspend fun byIdsChunk(ids: List<Long>): List<SongEntity>
+
+    @Transaction
+    suspend fun byIds(ids: List<Long>): List<SongEntity> {
+        if (ids.isEmpty()) return emptyList()
+        if (ids.size <= SQLITE_VARIABLE_CHUNK) return byIdsChunk(ids)
+        return ids.chunked(SQLITE_VARIABLE_CHUNK).flatMap { chunk -> byIdsChunk(chunk) }
+    }
+
+    /**
+     * FTS-backed search over songs without user text overrides (songs with text
+     * edits are matched separately via [observeEditedTextSongs] so stale
+     * pre-edit tokens never match and edited titles/artists/albums are found).
+     */
+    @Query(
+        """
+        SELECT s.* FROM songs_effective s
+        JOIN songs_fts f ON s.id = f.rowid
+        LEFT JOIN song_edits e ON e.songId = s.id
+        WHERE songs_fts MATCH :match
+          AND (e.songId IS NULL OR (e.title IS NULL AND e.artist IS NULL AND e.album IS NULL AND e.albumArtist IS NULL))
+        ORDER BY s.title COLLATE NOCASE
+        LIMIT :limit
+        """
+    )
+    fun searchFtsUnedited(match: String, limit: Int): Flow<List<SongEntity>>
+
+    @Query(
+        """
+        SELECT s.* FROM songs_effective s
+        JOIN song_edits e ON e.songId = s.id
+        WHERE e.title IS NOT NULL OR e.artist IS NOT NULL OR e.album IS NOT NULL OR e.albumArtist IS NOT NULL
+        """
+    )
+    fun observeEditedTextSongs(): Flow<List<SongEntity>>
 
     /**
      * FTS-backed search. :match must be a sanitized MATCH expression
      * (see FtsQuery.sanitize in :data:library) — raw user input contains
      * MATCH syntax characters that would throw.
      */
-    @Query(
-        """
-        SELECT s.* FROM songs_effective s
-        JOIN songs_fts f ON s.id = f.rowid
-        WHERE songs_fts MATCH :match
-        ORDER BY s.title COLLATE NOCASE
-        LIMIT :limit
-        """
-    )
-    fun search(match: String, limit: Int): Flow<List<SongEntity>>
+    fun search(match: String, limit: Int): Flow<List<SongEntity>> {
+        val tokens = match.split(FTS_QUERY_WHITESPACE)
+            .map { it.trimEnd('*').trim('"').lowercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+        return combine(
+            searchFtsUnedited(match, limit),
+            observeEditedTextSongs(),
+        ) { ftsHits, editedSongs ->
+            if (editedSongs.isEmpty() || tokens.isEmpty()) {
+                ftsHits
+            } else {
+                val editedHits = editedSongs.filter { song ->
+                    val words = listOfNotNull(
+                        song.title,
+                        song.artist,
+                        song.album,
+                        song.albumArtist,
+                        song.genre,
+                        song.composer,
+                        song.uri,
+                    ).flatMap { field ->
+                        field.lowercase(Locale.ROOT).split(FTS_TOKEN_DELIMITER)
+                    }
+                    tokens.all { token -> words.any { word -> word.startsWith(token) } }
+                }
+                if (editedHits.isEmpty()) {
+                    ftsHits
+                } else {
+                    (ftsHits + editedHits)
+                        .distinctBy { it.id }
+                        .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+                        .take(limit)
+                }
+            }
+        }
+    }
 
     /**
      * Substring search across the same columns FTS indexes.
@@ -224,7 +288,17 @@ interface SongDao {
     suspend fun insertArtists(artists: List<ArtistEntity>)
 
     @Query("DELETE FROM songs WHERE uri IN (:uris)")
-    suspend fun deleteByUris(uris: List<String>)
+    suspend fun deleteByUrisChunk(uris: List<String>)
+
+    @Transaction
+    suspend fun deleteByUris(uris: List<String>) {
+        if (uris.isEmpty()) return
+        if (uris.size <= SQLITE_VARIABLE_CHUNK) {
+            deleteByUrisChunk(uris)
+            return
+        }
+        uris.chunked(SQLITE_VARIABLE_CHUNK).forEach { chunk -> deleteByUrisChunk(chunk) }
+    }
 
     @Query("DELETE FROM download_records WHERE uri IN (:uris)")
     suspend fun deleteDownloadRecords(uris: List<String>)
@@ -232,12 +306,17 @@ interface SongDao {
     @Transaction
     suspend fun deleteFilesAndPrune(uris: List<String>) {
         uris.chunked(400).forEach { chunk ->
-            deleteByUris(chunk)
+            deleteByUrisChunk(chunk)
             deleteDownloadRecords(chunk)
         }
+        pruneOrphanedSongEdits()
         pruneEmptyAlbums()
         pruneEmptyArtists()
     }
+
+    /** Remove user tag edits whose underlying song has been deleted. */
+    @Query("DELETE FROM song_edits WHERE songId NOT IN (SELECT id FROM songs)")
+    suspend fun pruneOrphanedSongEdits()
 
     /** Remove album/artist rows that no longer have any songs. */
     @Query("DELETE FROM albums WHERE id NOT IN (SELECT DISTINCT albumId FROM songs)")

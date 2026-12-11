@@ -1,5 +1,6 @@
 package com.harmony.domain.swipe.engine
 
+import com.harmony.domain.swipe.model.CandidateSource
 import com.harmony.domain.swipe.model.SwipeAction
 import com.harmony.domain.swipe.model.SwipeCandidate
 import com.harmony.domain.swipe.model.SwipeConfig
@@ -27,11 +28,15 @@ class SwipeSessionEngine(
     random: Random = Random.Default,
 ) {
     private val selector = SwipeSelector(catalog, config, random)
+    private val dislikedSources = HashMap<Long, CandidateSource>()
 
     val targetLikes: Int get() = config.targetLikes
 
     /** Opens a session and fills the stack. */
-    fun start(): SwipeSession = refill(SwipeSession())
+    fun start(): SwipeSession {
+        dislikedSources.clear()
+        return refill(SwipeSession())
+    }
 
     /**
      * Records a decision on the top card and advances.
@@ -60,9 +65,12 @@ class SwipeSessionEngine(
                 likedSongIds = session.profile.likedSongIds + card.songId,
             )
 
-            SwipeAction.DISLIKE -> session.profile.copy(
-                dislikedSongIds = session.profile.dislikedSongIds + card.songId,
-            )
+            SwipeAction.DISLIKE -> {
+                dislikedSources[card.songId] = card.source
+                session.profile.copy(
+                    dislikedSongIds = session.profile.dislikedSongIds + card.songId,
+                )
+            }
         }
 
         if (profile.likeCount >= config.targetLikes) {
@@ -92,13 +100,14 @@ class SwipeSessionEngine(
      * used button, the UI simply does not offer undo on a like.
      */
     fun undoDislike(session: SwipeSession, songId: Long): SwipeSession {
+        if (session.isComplete) return session
         if (songId !in session.profile.dislikedSongIds) return session
         val restored = catalog.vectorOf(songId) ?: return session
         val card = SwipeCandidate(
             songId = songId,
             albumId = catalog.albumOf(songId),
             vector = restored,
-            source = session.current?.source ?: com.harmony.domain.swipe.model.CandidateSource.SEED,
+            source = dislikedSources[songId] ?: CandidateSource.SEED,
             similarityToProfile = session.profile.preferenceVector
                 ?.let { SwipeVectorMath.cosineSimilarity(it, restored) }
                 ?: 0f,
@@ -108,7 +117,7 @@ class SwipeSessionEngine(
                 dislikedSongIds = session.profile.dislikedSongIds - songId,
             ),
             current = card,
-            upcoming = listOfNotNull(session.current) + session.upcoming,
+            upcoming = (listOfNotNull(session.current) + session.upcoming).take(config.deckDepth),
             exhausted = false,
         )
     }

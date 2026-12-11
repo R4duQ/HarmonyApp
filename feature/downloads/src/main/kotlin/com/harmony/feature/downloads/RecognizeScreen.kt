@@ -20,7 +20,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,12 +61,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -77,6 +78,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -96,6 +98,7 @@ import com.harmony.core.ui.component.EditorialSectionLabel
 import com.harmony.core.ui.component.GlassCard
 import com.harmony.core.ui.component.LocalFloatingChromeHeight
 import com.harmony.core.ui.component.lavenderPalette
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.cos
@@ -130,22 +133,26 @@ fun RecognizeScreen(
     viewModel: RecognizeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val context = LocalContext.current
+    val currentContext by rememberUpdatedState(LocalContext.current)
+    val currentOnBack by rememberUpdatedState(onBack)
+    val currentOnOpenDownloads by rememberUpdatedState(onOpenDownloads)
+    val currentOnSearchLibrary by rememberUpdatedState(onSearchLibrary)
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) viewModel.listen() else viewModel.permissionDenied()
     }
+    val currentPermission by rememberUpdatedState(permission)
     val actions = remember(viewModel) {
         RecognizeActions(
-            onBack = onBack,
+            onBack = { currentOnBack() },
             onListen = {
-                val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                val granted = ContextCompat.checkSelfPermission(currentContext, Manifest.permission.RECORD_AUDIO) ==
                     PackageManager.PERMISSION_GRANTED
-                if (granted) viewModel.listen() else permission.launch(Manifest.permission.RECORD_AUDIO)
+                if (granted) viewModel.listen() else currentPermission.launch(Manifest.permission.RECORD_AUDIO)
             },
-            onDownload = { song -> viewModel.download(song); onOpenDownloads() },
-            onSearchLibrary = { song -> onSearchLibrary(song.title) },
+            onDownload = { song -> viewModel.download(song); currentOnOpenDownloads() },
+            onSearchLibrary = { song -> currentOnSearchLibrary(song.title) },
             onOpenLink = { song ->
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(song.songLink))) }
+                runCatching { currentContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(song.songLink))) }
             },
             onShow = viewModel::show,
             onForget = viewModel::forget,
@@ -245,24 +252,53 @@ private fun RecognizeStage(phase: ListenPhase, actions: RecognizeActions) {
 /** Slow blobs of light drifting over the night: violet, magenta, cyan and blue. */
 @Composable
 private fun AuroraBackdrop(modifier: Modifier, excited: Boolean) {
-    val drift = rememberInfiniteTransition(label = "aurora")
-    val t by drift.animateFloat(
-        0f, 1f, infiniteRepeatable(tween(14_000, easing = LinearEasing), RepeatMode.Restart), label = "aurora-t",
-    )
-    val glow by animateFloatAsState(if (excited) 1f else 0.75f, tween(900), label = "aurora-glow")
-    Canvas(modifier) {
-        val a = 2 * PI.toFloat() * t
-        val w = size.width
-        val h = size.height
-        fun blob(color: Color, cx: Float, cy: Float, r: Float, alpha: Float) = drawCircle(
-            Brush.radialGradient(listOf(color.copy(alpha = alpha * glow), Color.Transparent), Offset(cx, cy), r),
-            radius = r, center = Offset(cx, cy),
+    val tState: State<Float>? = if (excited) {
+        val drift = rememberInfiniteTransition(label = "aurora")
+        drift.animateFloat(
+            0f, 1f, infiniteRepeatable(tween(14_000, easing = LinearEasing), RepeatMode.Restart), label = "aurora-t",
         )
-        blob(Stage.Violet, w * (0.18f + 0.08f * sin(a)), h * (0.18f + 0.05f * cos(a)), w * 0.9f, 0.85f)
-        blob(Stage.Magenta, w * (0.95f + 0.06f * cos(a)), h * (0.34f + 0.07f * sin(a)), w * 0.72f, 0.60f)
-        blob(Stage.Cyan, w * (0.06f + 0.07f * cos(a + 1f)), h * (0.80f + 0.05f * sin(a + 1f)), w * 0.70f, 0.40f)
-        blob(Stage.Blue, w * (0.75f + 0.05f * sin(a + 2f)), h * (0.98f + 0.03f * cos(a)), w * 0.62f, 0.42f)
+    } else {
+        null
     }
+    val glowState = animateFloatAsState(if (excited) 1f else 0.75f, tween(900), label = "aurora-glow")
+    Box(
+        modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            if (w <= 0f || h <= 0f) {
+                return@drawWithCache onDrawBehind {}
+            }
+            val rViolet = w * 0.9f
+            val rMagenta = w * 0.72f
+            val rCyan = w * 0.70f
+            val rBlue = w * 0.62f
+            val violetBrush = Brush.radialGradient(
+                listOf(Stage.Violet.copy(alpha = 0.85f), Color.Transparent), Offset.Zero, rViolet,
+            )
+            val magentaBrush = Brush.radialGradient(
+                listOf(Stage.Magenta.copy(alpha = 0.60f), Color.Transparent), Offset.Zero, rMagenta,
+            )
+            val cyanBrush = Brush.radialGradient(
+                listOf(Stage.Cyan.copy(alpha = 0.40f), Color.Transparent), Offset.Zero, rCyan,
+            )
+            val blueBrush = Brush.radialGradient(
+                listOf(Stage.Blue.copy(alpha = 0.42f), Color.Transparent), Offset.Zero, rBlue,
+            )
+            onDrawBehind {
+                val a = 2 * PI.toFloat() * (tState?.value ?: 0f)
+                val alpha = glowState.value
+                fun blob(brush: Brush, cx: Float, cy: Float, r: Float) {
+                    translate(cx, cy) {
+                        drawCircle(brush = brush, radius = r, center = Offset.Zero, alpha = alpha)
+                    }
+                }
+                blob(violetBrush, w * (0.18f + 0.08f * sin(a)), h * (0.18f + 0.05f * cos(a)), rViolet)
+                blob(magentaBrush, w * (0.95f + 0.06f * cos(a)), h * (0.34f + 0.07f * sin(a)), rMagenta)
+                blob(cyanBrush, w * (0.06f + 0.07f * cos(a + 1f)), h * (0.80f + 0.05f * sin(a + 1f)), rCyan)
+                blob(blueBrush, w * (0.75f + 0.05f * sin(a + 2f)), h * (0.98f + 0.03f * cos(a)), rBlue)
+            }
+        },
+    )
 }
 
 @Composable
@@ -298,81 +334,146 @@ private fun ListenOrb(phase: ListenPhase, onListen: () -> Unit) {
     val busy = listening != null || identifying
     val trouble = phase is ListenPhase.Failed || phase == ListenPhase.NoMatch
 
-    val motion = rememberInfiniteTransition(label = "orb")
-    val spin by motion.animateFloat(
-        0f, 360f, infiniteRepeatable(tween(if (identifying) 1_400 else 9_000, easing = LinearEasing)), label = "orb-spin",
-    )
-    val wave by motion.animateFloat(
-        0f, 2 * PI.toFloat(), infiniteRepeatable(tween(2_400, easing = LinearEasing)), label = "orb-wave",
-    )
-    val ripple by motion.animateFloat(
-        0f, 1f, infiniteRepeatable(tween(2_200, easing = LinearEasing)), label = "orb-ripple",
-    )
-    val level by animateFloatAsState((listening?.level ?: 0f).coerceIn(0f, 1f), tween(110), label = "orb-level")
-    val progress by animateFloatAsState(
+    val spinState: State<Float>?
+    val waveState: State<Float>?
+    val rippleState: State<Float>?
+    if (busy) {
+        val motion = rememberInfiniteTransition(label = "orb")
+        spinState = motion.animateFloat(
+            0f, 360f, infiniteRepeatable(tween(if (identifying) 1_400 else 9_000, easing = LinearEasing)), label = "orb-spin",
+        )
+        waveState = motion.animateFloat(
+            0f, 2 * PI.toFloat(), infiniteRepeatable(tween(2_400, easing = LinearEasing)), label = "orb-wave",
+        )
+        rippleState = motion.animateFloat(
+            0f, 1f, infiniteRepeatable(tween(2_200, easing = LinearEasing)), label = "orb-ripple",
+        )
+    } else {
+        spinState = null
+        waveState = null
+        rippleState = null
+    }
+    val levelState = animateFloatAsState((listening?.level ?: 0f).coerceIn(0f, 1f), tween(110), label = "orb-level")
+    val progressState = animateFloatAsState(
         listening?.progress ?: if (identifying) 1f else 0f, tween(if (busy) 120 else 400), label = "orb-progress",
     )
-    val press by animateFloatAsState(if (busy) 0.95f + level * 0.07f else 1f, spring(dampingRatio = 0.55f), label = "orb-press")
+    val press by animateFloatAsState(
+        if (busy) 0.95f + levelState.value * 0.07f else 1f, spring(dampingRatio = 0.55f), label = "orb-press",
+    )
     val colors = if (trouble) Stage.Warm else Stage.Spectrum
 
     Box(Modifier.size(300.dp), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val center = Offset(size.width / 2, size.height / 2)
-            val orb = 84.dp.toPx()
-
-            // Halos: ripples while busy, one soft glow at rest.
-            if (busy) {
-                for (k in 0 until 3) {
-                    val p = (ripple + k / 3f) % 1f
-                    drawCircle(
-                        Stage.Magenta.copy(alpha = (1 - p) * 0.22f),
-                        radius = orb + (size.minDimension / 2 - orb) * p, center = center,
+        Box(
+            Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val center = Offset(size.width / 2, size.height / 2)
+                    val orb = 84.dp.toPx()
+                    val haloRadius = orb * 1.9f
+                    val haloBrush = Brush.radialGradient(
+                        listOf(Stage.Violet.copy(alpha = 0.6f), Color.Transparent), center, haloRadius,
                     )
-                }
-            }
-            drawCircle(
-                Brush.radialGradient(listOf(Stage.Violet.copy(alpha = 0.6f), Color.Transparent), center, orb * 1.9f),
-                radius = orb * 1.9f, center = center,
-            )
+                    val bars = 72
+                    val inner = orb + 24.dp.toPx()
+                    val minBarLength = 4.dp.toPx()
+                    val maxBarDelta = 30.dp.toPx()
+                    val barStrokeWidth = 3.dp.toPx()
+                    val barDirs = Array(bars) { i ->
+                        val angle = 2 * PI.toFloat() * i / bars - PI.toFloat() / 2
+                        Offset(cos(angle), sin(angle))
+                    }
+                    val barStarts = Array(bars) { i -> center + barDirs[i] * inner }
+                    val barColors = Array(bars) { i ->
+                        colors[(i * (colors.size - 1)) / bars].copy(alpha = if (busy) 0.95f else 0.6f)
+                    }
+                    val idleBarEnds = if (!busy) {
+                        Array(bars) { i ->
+                            val shimmer = 0.5f + 0.5f * sin(i * 0.9f) * cos(i * 0.37f)
+                            val energy = 0.10f + 0.12f * shimmer
+                            val length = minBarLength + energy * maxBarDelta
+                            center + barDirs[i] * (inner + length)
+                        }
+                    } else {
+                        null
+                    }
+                    val ringRadius = orb + 12.dp.toPx()
+                    val ringStroke = Stroke(5.dp.toPx())
+                    val progressStroke = Stroke(5.dp.toPx(), cap = StrokeCap.Round)
+                    val progressBrush = Brush.sweepGradient(colors, center)
+                    val arcTopLeft = center - Offset(ringRadius, ringRadius)
+                    val arcSize = Size(ringRadius * 2, ringRadius * 2)
+                    val checkpointDotRadius = 4.dp.toPx()
+                    val checkpointOffsets = Checkpoints.map { c ->
+                        val angle = 2 * PI.toFloat() * c - PI.toFloat() / 2
+                        center + Offset(cos(angle), sin(angle)) * ringRadius
+                    }
+                    val maxRippleSpan = size.minDimension / 2 - orb
 
-            // Bars around the orb: the live level while listening, a slow breath otherwise.
-            val bars = 72
-            val inner = orb + 24.dp.toPx()
-            for (i in 0 until bars) {
-                val angle = 2 * PI.toFloat() * i / bars - PI.toFloat() / 2
-                val shimmer = 0.5f + 0.5f * sin(wave * 2 + i * 0.9f) * cos(wave + i * 0.37f)
-                val energy = if (busy) 0.12f + level * (0.35f + 0.65f * shimmer) else 0.10f + 0.12f * shimmer
-                val length = 4.dp.toPx() + energy * 30.dp.toPx()
-                val dir = Offset(cos(angle), sin(angle))
-                val colour = colors[(i * (colors.size - 1)) / bars]
-                drawLine(
-                    colour.copy(alpha = if (busy) 0.95f else 0.6f),
-                    center + dir * inner, center + dir * (inner + length),
-                    strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round,
-                )
-            }
+                    onDrawBehind {
+                        val wave = waveState?.value ?: 0f
+                        val ripple = rippleState?.value ?: 0f
+                        val level = levelState.value
+                        val progress = progressState.value
 
-            // Progress ring with a dot at each Shazam attempt.
-            val ringRadius = orb + 12.dp.toPx()
-            drawCircle(Stage.Faint, radius = ringRadius, center = center, style = Stroke(5.dp.toPx()))
-            if (progress > 0f) {
-                rotate(-90f, center) {
-                    drawArc(
-                        Brush.sweepGradient(colors, center), 0f, 360f * progress, false,
-                        topLeft = center - Offset(ringRadius, ringRadius),
-                        size = Size(ringRadius * 2, ringRadius * 2),
-                        style = Stroke(5.dp.toPx(), cap = StrokeCap.Round),
-                    )
-                }
-            }
-            if (busy) {
-                for (c in Checkpoints) {
-                    val angle = 2 * PI.toFloat() * c - PI.toFloat() / 2
-                    val at = center + Offset(cos(angle), sin(angle)) * ringRadius
-                    drawCircle(if (progress >= c) Color.White else Stage.Rim, radius = 4.dp.toPx(), center = at)
-                }
-            }
-        }
+                        // Halos: ripples while busy, one soft glow at rest.
+                        if (busy) {
+                            for (k in 0 until 3) {
+                                val p = (ripple + k / 3f) % 1f
+                                drawCircle(
+                                    Stage.Magenta.copy(alpha = (1 - p) * 0.22f),
+                                    radius = orb + maxRippleSpan * p, center = center,
+                                )
+                            }
+                        }
+                        drawCircle(haloBrush, radius = haloRadius, center = center)
+
+                        // Bars around the orb: the live level while listening, static at rest.
+                        if (idleBarEnds != null) {
+                            for (i in 0 until bars) {
+                                drawLine(
+                                    barColors[i],
+                                    barStarts[i], idleBarEnds[i],
+                                    strokeWidth = barStrokeWidth, cap = StrokeCap.Round,
+                                )
+                            }
+                        } else {
+                            for (i in 0 until bars) {
+                                val shimmer = 0.5f + 0.5f * sin(wave * 2 + i * 0.9f) * cos(wave + i * 0.37f)
+                                val energy = 0.12f + level * (0.35f + 0.65f * shimmer)
+                                val length = minBarLength + energy * maxBarDelta
+                                drawLine(
+                                    barColors[i],
+                                    barStarts[i], center + barDirs[i] * (inner + length),
+                                    strokeWidth = barStrokeWidth, cap = StrokeCap.Round,
+                                )
+                            }
+                        }
+
+                        // Progress ring with a dot at each Shazam attempt.
+                        drawCircle(Stage.Faint, radius = ringRadius, center = center, style = ringStroke)
+                        if (progress > 0f) {
+                            rotate(-90f, center) {
+                                drawArc(
+                                    progressBrush, 0f, 360f * progress, false,
+                                    topLeft = arcTopLeft,
+                                    size = arcSize,
+                                    style = progressStroke,
+                                )
+                            }
+                        }
+                        if (busy) {
+                            for (index in Checkpoints.indices) {
+                                val c = Checkpoints[index]
+                                drawCircle(
+                                    if (progress >= c) Color.White else Stage.Rim,
+                                    radius = checkpointDotRadius,
+                                    center = checkpointOffsets[index],
+                                )
+                            }
+                        }
+                    }
+                },
+        )
 
         // The sphere itself.
         Box(
@@ -381,21 +482,30 @@ private fun ListenOrb(phase: ListenPhase, onListen: () -> Unit) {
                 .scale(press)
                 .shadow(28.dp, CircleShape, ambientColor = Stage.Magenta, spotColor = Stage.Violet)
                 .clip(CircleShape)
-                .drawBehind {
-                    rotate(spin) { drawCircle(Brush.sweepGradient(colors)) }
-                    // Gloss: a soft highlight top-left and depth bottom-right.
-                    drawCircle(
-                        Brush.radialGradient(
-                            listOf(Color.White.copy(alpha = 0.42f), Color.Transparent),
-                            Offset(size.width * 0.30f, size.height * 0.24f), size.width * 0.42f,
-                        ),
+                .drawWithCache {
+                    if (size.minDimension <= 0f) {
+                        return@drawWithCache onDrawBehind {}
+                    }
+                    val sphereBrush = Brush.sweepGradient(colors)
+                    val highlightBrush = Brush.radialGradient(
+                        listOf(Color.White.copy(alpha = 0.42f), Color.Transparent),
+                        Offset(size.width * 0.30f, size.height * 0.24f), size.width * 0.42f,
                     )
-                    drawCircle(
-                        Brush.radialGradient(
-                            listOf(Color.Transparent, Stage.Night.copy(alpha = 0.42f)),
-                            Offset(size.width * 0.4f, size.height * 0.35f), size.width * 0.82f,
-                        ),
+                    val depthBrush = Brush.radialGradient(
+                        listOf(Color.Transparent, Stage.Night.copy(alpha = 0.42f)),
+                        Offset(size.width * 0.4f, size.height * 0.35f), size.width * 0.82f,
                     )
+                    onDrawBehind {
+                        val angle = spinState?.value ?: 0f
+                        if (angle != 0f) {
+                            rotate(angle) { drawCircle(sphereBrush) }
+                        } else {
+                            drawCircle(sphereBrush)
+                        }
+                        // Gloss: a soft highlight top-left and depth bottom-right.
+                        drawCircle(highlightBrush)
+                        drawCircle(depthBrush)
+                    }
                 }
                 .border(BorderStroke(1.5.dp, Color.White.copy(alpha = 0.45f)), CircleShape)
                 .clickable(onClick = onListen)
@@ -453,7 +563,7 @@ private fun AttemptTrack(progress: Float) {
         }
         val seconds = (progress * LISTEN_SECONDS).toInt().coerceIn(0, LISTEN_SECONDS)
         Text(
-            "0:%02d / 0:%02d".format(seconds, LISTEN_SECONDS),
+            String.format(Locale.ROOT, "0:%02d / 0:%02d", seconds, LISTEN_SECONDS),
             fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp, color = Stage.Soft,
             modifier = Modifier.padding(top = 8.dp),
         )
@@ -467,9 +577,12 @@ private fun ResultStage(song: RecognizedSong, actions: RecognizeActions) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(Modifier.size(290.dp), contentAlignment = Alignment.Center) {
-            Canvas(Modifier.fillMaxSize()) {
-                drawCircle(Brush.radialGradient(listOf(Stage.Magenta.copy(alpha = 0.6f), Color.Transparent)))
-            }
+            Box(
+                Modifier.fillMaxSize().drawWithCache {
+                    val glowBrush = Brush.radialGradient(listOf(Stage.Magenta.copy(alpha = 0.6f), Color.Transparent))
+                    onDrawBehind { drawCircle(glowBrush) }
+                },
+            )
             Artwork(
                 song.coverUrl.ifBlank { null }, song.title,
                 Modifier
@@ -574,7 +687,7 @@ private fun StagePill(
 @Composable
 private fun HistoryCarousel(history: List<RecognizedSong>, palette: EditorialPalette, actions: RecognizeActions) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp), verticalAlignment = Alignment.CenterVertically) {
-        EditorialSectionLabel("Recently recognised", palette, Modifier.weight(1f))
+        EditorialSectionLabel("Recently recognized", palette, Modifier.weight(1f))
         Text("${history.size}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.muted)
     }
     LazyRow(

@@ -213,12 +213,19 @@ internal fun PlaylistDetailContent(
     // the row snapped back to its old slot for a frame between the drop and
     // Room's update, then jumped again.
     var pendingOrder by remember { mutableStateOf<List<Song>?>(null) }
-    LaunchedEffect(songs) { pendingOrder = null }
+    LaunchedEffect(songs) {
+        pendingOrder = null
+        if (dragFrom >= 0) {
+            dragFrom = -1
+            dragTo = -1
+            dragOffset = 0f
+        }
+    }
     val base = pendingOrder ?: songs
     // Read by the grip's gesture, which outlives the composition it started in.
     val latestBase by rememberUpdatedState(base)
     val display = remember(base, dragFrom, dragTo) {
-        if (base == null || dragFrom < 0 || dragTo < 0 || dragFrom == dragTo) {
+        if (base == null || dragFrom !in base.indices || dragTo !in base.indices || dragFrom == dragTo) {
             base
         } else {
             base.toMutableList().apply { add(dragTo, removeAt(dragFrom)) }
@@ -379,6 +386,7 @@ internal fun PlaylistDetailContent(
                                             },
                                             onDrag = { change, amount ->
                                                 change.consume()
+                                                if (dragFrom < 0) return@detectDragGestures
                                                 dragOffset += amount.y
                                                 while (dragOffset > rowHeight / 2 && dragTo < lastIndex) {
                                                     dragTo += 1
@@ -392,9 +400,15 @@ internal fun PlaylistDetailContent(
                                                 }
                                             },
                                             onDragEnd = {
-                                                if (dragFrom >= 0 && dragTo >= 0 && dragFrom != dragTo) {
-                                                    pendingOrder = latestBase?.toMutableList()
-                                                        ?.apply { add(dragTo, removeAt(dragFrom)) }
+                                                val currentBase = latestBase
+                                                if (
+                                                    currentBase != null &&
+                                                    dragFrom in currentBase.indices &&
+                                                    dragTo in currentBase.indices &&
+                                                    dragFrom != dragTo
+                                                ) {
+                                                    pendingOrder = currentBase.toMutableList()
+                                                        .apply { add(dragTo, removeAt(dragFrom)) }
                                                     actions.onMove(dragFrom, dragTo)
                                                 }
                                                 dragFrom = -1; dragTo = -1; dragOffset = 0f

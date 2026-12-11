@@ -76,6 +76,7 @@ class SchemaMigrationTest {
             DatabaseModule.MIGRATION_3_4,
             DatabaseModule.MIGRATION_4_5,
             DatabaseModule.MIGRATION_5_6,
+            DatabaseModule.MIGRATION_6_7,
         )
         .allowMainThreadQueries()
         .build()
@@ -93,6 +94,27 @@ class SchemaMigrationTest {
         db.openHelper.writableDatabase.query("SELECT COUNT(*) FROM download_jobs").use { c ->
             c.moveToFirst()
             assertEquals(0, c.getInt(0))
+        }
+        db.close()
+    }
+
+    @Test
+    fun from6AddsPerformanceIndexesAndKeepsData() {
+        createAt(6) { db ->
+            db.execSQL("INSERT INTO playlists (id, name, createdAt) VALUES (9, 'Preserved', 42)")
+        }
+        val db = openCurrent()
+        db.openHelper.writableDatabase.query("SELECT name FROM playlists WHERE id = 9").use { c ->
+            c.moveToFirst()
+            assertEquals("Preserved", c.getString(0))
+        }
+        db.openHelper.writableDatabase.query(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN (" +
+                "'index_songs_album', 'index_songs_albumArtist', 'index_songs_storageVolume', 'index_songs_lastModified', " +
+                "'index_albums_name', 'index_albums_albumArtist', 'index_playlists_createdAt', 'index_favorites_addedAt')",
+        ).use { c ->
+            c.moveToFirst()
+            assertEquals(8, c.getInt(0))
         }
         db.close()
     }

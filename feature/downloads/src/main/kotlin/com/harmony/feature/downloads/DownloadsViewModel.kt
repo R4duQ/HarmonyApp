@@ -33,6 +33,7 @@ import com.harmony.feature.downloads.queue.FollowedJobs
 import com.harmony.feature.downloads.queue.GetMusicRequests
 import com.harmony.feature.downloads.queue.SongDownloader
 import com.harmony.feature.downloads.queue.SoulseekPick
+import java.util.Locale
 import javax.inject.Inject
 
 /** Why a song Get music queued is waiting: Harmony carries on by itself. */
@@ -139,20 +140,26 @@ class DownloadsViewModel @Inject constructor(
         val queueWait: QueueWait? = null,
     )
 
-    private val spotiFlacUiPrefs = context.getSharedPreferences("harmony_spotiflac_ui", Context.MODE_PRIVATE)
+    private val spotiFlacUiPrefs by lazy {
+        context.getSharedPreferences("harmony_spotiflac_ui", Context.MODE_PRIVATE)
+    }
+
+    private data class InitialPrefs(
+        val folderLabel: String,
+        val savedUsername: String,
+        val lastSource: DownloadSource,
+        val outputFormat: SpotiFlacOutputFormat,
+        val playsAtmos: Boolean,
+        val atmosMode: Boolean,
+    )
+
+    private var userSetSource = false
+    private var userSetFormat = false
+    private var userSetUsername = false
 
     private val _state = MutableStateFlow(
         State(
-            downloadFolderLabel = repository.downloadFolderLabel(),
-            soulseekUsername = soulseekClient.savedUsername(),
             soulseekConnection = soulseekClient.connectionState.value,
-            preferredDownloadSource = repository.lastDownloadSource(),
-            selectedDownloadSource = repository.lastDownloadSource(),
-            spotiFlacOutputFormat = SpotiFlacOutputFormat.fromName(
-                spotiFlacUiPrefs.getString(KEY_SPOTIFLAC_OUTPUT_FORMAT, null),
-            ),
-            phonePlaysDolby = dolby.phonePlaysAtmos(),
-            dolbyAtmosMode = dolby.phonePlaysAtmos() && spotiFlacUiPrefs.getBoolean(KEY_DOLBY_ATMOS_MODE, false),
         )
     )
     val state: StateFlow<State> = _state.asStateFlow()
@@ -186,6 +193,31 @@ class DownloadsViewModel @Inject constructor(
     }
 
     init {
+        // Load persisted preferences and device Dolby capability off the main thread.
+        viewModelScope.launch {
+            val initial = withContext(Dispatchers.IO) {
+                val folderLabel = repository.downloadFolderLabel()
+                val savedUsername = soulseekClient.savedUsername()
+                val lastSource = repository.lastDownloadSource()
+                val outputFormat = SpotiFlacOutputFormat.fromName(
+                    spotiFlacUiPrefs.getString(KEY_SPOTIFLAC_OUTPUT_FORMAT, null),
+                )
+                val playsAtmos = dolby.phonePlaysAtmos()
+                val atmosMode = playsAtmos && spotiFlacUiPrefs.getBoolean(KEY_DOLBY_ATMOS_MODE, false)
+                InitialPrefs(folderLabel, savedUsername, lastSource, outputFormat, playsAtmos, atmosMode)
+            }
+            _state.update { current ->
+                current.copy(
+                    downloadFolderLabel = initial.folderLabel,
+                    soulseekUsername = if (userSetUsername || current.soulseekUsername.isNotBlank()) current.soulseekUsername else initial.savedUsername,
+                    preferredDownloadSource = if (userSetSource) current.preferredDownloadSource else initial.lastSource,
+                    selectedDownloadSource = if (userSetSource) current.selectedDownloadSource else initial.lastSource,
+                    spotiFlacOutputFormat = if (userSetFormat) current.spotiFlacOutputFormat else initial.outputFormat,
+                    phonePlaysDolby = initial.playsAtmos,
+                    dolbyAtmosMode = if (userSetFormat) current.dolbyAtmosMode && initial.playsAtmos else initial.atmosMode,
+                )
+            }
+        }
         // What the queue's worker does with the songs this page asked for. Collected
         // before anything is queued, so no song can end unseen.
         viewModelScope.launch {
@@ -341,6 +373,7 @@ class DownloadsViewModel @Inject constructor(
     }
 
     fun selectPreferredDownloadSource(source: DownloadSource) {
+        userSetSource = true
         _state.update { current ->
             val sourceChanged = source != current.preferredDownloadSource
             current.copy(
@@ -377,7 +410,8 @@ class DownloadsViewModel @Inject constructor(
         val pending = pendingDownload ?: return
         val source = _state.value.selectedDownloadSource
         pendingDownload = null
-        repository.rememberDownloadSource(source)
+        userSetSource = true
+        viewModelScope.launch(Dispatchers.IO) { repository.rememberDownloadSource(source) }
         _state.update {
             it.copy(
                 showDownloadSourceSelector = false,
@@ -513,9 +547,9 @@ class DownloadsViewModel @Inject constructor(
             } catch (cancelled: CancellationException) {
                 _state.update { it.copy(isCheckingSpotiFlacVerification = false) }
                 throw cancelled
-            } catch (t: Throwable) {
+            } catch (e: Exception) {
                 _state.update { it.copy(isCheckingSpotiFlacVerification = false, spotiFlacPreflightReady = false) }
-                fail(t, failedSource = DownloadSource.SPOTIFLAC)
+                fail(e, failedSource = DownloadSource.SPOTIFLAC)
             }
         }
     }
@@ -560,7 +594,10 @@ class DownloadsViewModel @Inject constructor(
      */
     fun downloadsHostResumed() {
         // The folder is chosen in Settings now; this page may have been behind it.
-        _state.update { it.copy(downloadFolderLabel = repository.downloadFolderLabel()) }
+        viewModelScope.launch {
+            val label = withContext(Dispatchers.IO) { repository.downloadFolderLabel() }
+            _state.update { it.copy(downloadFolderLabel = label) }
+        }
         if (!verificationBrowserWasOpened) return
         verificationBrowserWasOpened = false
         viewModelScope.launch {
@@ -634,8 +671,14 @@ class DownloadsViewModel @Inject constructor(
             }
             // Another source may want its own check: show it now rather than after a download.
             viewModelScope.launch {
-                val next = runCatching { firstOtherCheck() }.getOrNull()
-                    ?.takeUnless { it.providerId.equals(result.providerId, ignoreCase = true) }
+                val candidate = try {
+                    firstOtherCheck()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                val next = candidate?.takeUnless { it.providerId.equals(result.providerId, ignoreCase = true) }
                 if (next != null && !_state.value.isSpotiFlacDownloading) applyVerificationChallenge(next)
             }
         }
@@ -665,9 +708,12 @@ class DownloadsViewModel @Inject constructor(
                         },
                     )
                 }
-            } catch (t: Throwable) {
+            } catch (cancelled: CancellationException) {
+                _state.update { it.copy(isCheckingSpotiFlacVerification = false) }
+                throw cancelled
+            } catch (e: Exception) {
                 _state.update { it.copy(isCheckingSpotiFlacVerification = false, message = null) }
-                fail(t, failedSource = DownloadSource.SPOTIFLAC)
+                fail(e, failedSource = DownloadSource.SPOTIFLAC)
             }
         }
     }
@@ -706,9 +752,12 @@ class DownloadsViewModel @Inject constructor(
                         )
                     }
                 }
-            } catch (t: Throwable) {
+            } catch (cancelled: CancellationException) {
                 _state.update { it.copy(isCheckingSpotiFlacVerification = false) }
-                fail(t, failedSource = DownloadSource.SPOTIFLAC)
+                throw cancelled
+            } catch (e: Exception) {
+                _state.update { it.copy(isCheckingSpotiFlacVerification = false) }
+                fail(e, failedSource = DownloadSource.SPOTIFLAC)
             }
         }
     }
@@ -734,7 +783,7 @@ class DownloadsViewModel @Inject constructor(
 
     private fun providerDisplayName(provider: String): String = provider
         .substringBefore('-')
-        .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
 
     fun requestAlternativeDownloadSource() {
         val failed = _state.value.failedDownloadSource ?: return
@@ -760,6 +809,7 @@ class DownloadsViewModel @Inject constructor(
     }
 
     fun setSoulseekUsername(value: String) {
+        userSetUsername = true
         _state.update { it.copy(soulseekUsername = value, error = null, errorDetails = null) }
     }
 
@@ -783,6 +833,7 @@ class DownloadsViewModel @Inject constructor(
 
     fun setSpotiFlacOutputFormat(format: SpotiFlacOutputFormat) {
         if (_state.value.isSpotiFlacDownloading) return
+        userSetFormat = true
         _state.update {
             it.copy(
                 spotiFlacOutputFormat = format,
@@ -797,12 +848,15 @@ class DownloadsViewModel @Inject constructor(
                 },
             )
         }
-        spotiFlacUiPrefs.edit().putString(KEY_SPOTIFLAC_OUTPUT_FORMAT, format.name).putBoolean(KEY_DOLBY_ATMOS_MODE, false).apply()
+        viewModelScope.launch(Dispatchers.IO) {
+            spotiFlacUiPrefs.edit().putString(KEY_SPOTIFLAC_OUTPUT_FORMAT, format.name).putBoolean(KEY_DOLBY_ATMOS_MODE, false).apply()
+        }
     }
 
     /** Save as Dolby Atmos: its own request, made only when chosen here. */
     fun selectDolbyAtmosMode() {
         if (_state.value.isSpotiFlacDownloading || !_state.value.phonePlaysDolby) return
+        userSetFormat = true
         _state.update {
             it.copy(
                 dolbyAtmosMode = true,
@@ -813,7 +867,9 @@ class DownloadsViewModel @Inject constructor(
                 message = "Downloads will save only the Dolby Atmos file, with no FLAC. A song with no Atmos version saves nothing.",
             )
         }
-        spotiFlacUiPrefs.edit().putBoolean(KEY_DOLBY_ATMOS_MODE, true).apply()
+        viewModelScope.launch(Dispatchers.IO) {
+            spotiFlacUiPrefs.edit().putBoolean(KEY_DOLBY_ATMOS_MODE, true).apply()
+        }
     }
 
     fun setSoulseekSearchMode(mode: SoulseekSearchMode) {
@@ -853,8 +909,10 @@ class DownloadsViewModel @Inject constructor(
                         errorDetails = null,
                     )
                 }
-            } catch (t: Throwable) {
-                fail(t)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                fail(e)
             }
         }
     }
@@ -944,9 +1002,12 @@ class DownloadsViewModel @Inject constructor(
                         },
                     )
                 }
-            } catch (t: Throwable) {
+            } catch (cancelled: CancellationException) {
                 _state.update { it.copy(isSoulseekSearching = false) }
-                fail(t)
+                throw cancelled
+            } catch (e: Exception) {
+                _state.update { it.copy(isSoulseekSearching = false) }
+                fail(e)
             }
         }
     }
@@ -1374,13 +1435,13 @@ class DownloadsViewModel @Inject constructor(
                 } catch (cancelled: CancellationException) {
                     if (_state.value.query.trim() == query) _state.update { it.copy(isIdentifying = false) }
                     throw cancelled
-                } catch (t: Throwable) {
+                } catch (e: Exception) {
                     if (_state.value.query.trim() != query) return@launch
                     if (live) {
                         _state.update { it.copy(isIdentifying = false) }
                     } else {
                         _state.update { it.copy(isIdentifying = false, spotiFlacSearchResults = emptyList()) }
-                        fail(t, identifying = true)
+                        fail(e, identifying = true)
                     }
                 }
             }
@@ -1445,9 +1506,9 @@ class DownloadsViewModel @Inject constructor(
             } catch (cancelled: CancellationException) {
                 _state.update { it.copy(isIdentifying = false) }
                 throw cancelled
-            } catch (t: Throwable) {
+            } catch (e: Exception) {
                 _state.update { it.copy(isIdentifying = false, identifiedTrack = null) }
-                fail(t, identifying = true)
+                fail(e, identifying = true)
             }
         }
     }
@@ -1547,24 +1608,28 @@ class DownloadsViewModel @Inject constructor(
             )
         }
         viewModelScope.launch {
-            runCatching { repository.identify(_state.value.query) }
-                .onSuccess { track ->
-                    _state.update {
-                        it.copy(
-                            isIdentifying = false,
-                            identifiedTrack = track,
-                            message = when (it.preferredDownloadSource) {
-                                DownloadSource.SPOTIFLAC ->
-                                    "Track ready. Tap Download with SpotiFLAC, confirm the source, and Harmony will resolve it through the enabled lossless providers."
-                                DownloadSource.SOULSEEK ->
-                                    "Track identified. Continue with Soulseek to search the peer network."
-                                DownloadSource.YTCONVERTER ->
-                                    "Link identified. Tap Convert and save to run yt-dlp and FFmpeg on your phone."
-                            },
-                        )
-                    }
+            try {
+                val track = repository.identify(_state.value.query)
+                _state.update {
+                    it.copy(
+                        isIdentifying = false,
+                        identifiedTrack = track,
+                        message = when (it.preferredDownloadSource) {
+                            DownloadSource.SPOTIFLAC ->
+                                "Track ready. Tap Download with SpotiFLAC, confirm the source, and Harmony will resolve it through the enabled lossless providers."
+                            DownloadSource.SOULSEEK ->
+                                "Track identified. Continue with Soulseek to search the peer network."
+                            DownloadSource.YTCONVERTER ->
+                                "Link identified. Tap Convert and save to run yt-dlp and FFmpeg on your phone."
+                        },
+                    )
                 }
-                .onFailure { fail(it, identifying = true) }
+            } catch (cancelled: CancellationException) {
+                _state.update { it.copy(isIdentifying = false) }
+                throw cancelled
+            } catch (e: Exception) {
+                fail(e, identifying = true)
+            }
         }
     }
 
@@ -1599,12 +1664,16 @@ class DownloadsViewModel @Inject constructor(
     private fun showYouTubeStep(step: SongDownloader.Step) {
         when (step) {
             is SongDownloader.Step.Converting -> _state.update {
-                it.copy(isConverting = true, conversionProgress = step.percent, conversionStatus = step.line.take(120))
+                it.copy(
+                    isConverting = true,
+                    conversionProgress = (step.percent / 100f).coerceIn(0f, 1f),
+                    conversionStatus = step.line.take(120),
+                )
             }
             is SongDownloader.Step.Inspecting -> _state.update {
                 it.copy(
                     isConverting = false,
-                    conversionProgress = 100f,
+                    conversionProgress = 1f,
                     conversionStatus = "Saved ${step.displayName}",
                     message = "Running Harmony's spectral check…",
                 )
@@ -1676,12 +1745,15 @@ class DownloadsViewModel @Inject constructor(
                 )
             }
             is SongDownloader.Step.Converting -> _state.update {
-                it.copy(conversionProgress = step.percent, conversionStatus = step.line.take(120))
+                it.copy(
+                    conversionProgress = (step.percent / 100f).coerceIn(0f, 1f),
+                    conversionStatus = step.line.take(120),
+                )
             }
             is SongDownloader.Step.Inspecting -> _state.update {
                 it.copy(
                     isConverting = false,
-                    conversionProgress = 100f,
+                    conversionProgress = 1f,
                     conversionStatus = "Saved ${step.displayName}",
                     message = "Running Harmony's spectral check…",
                 )
@@ -1755,7 +1827,7 @@ class DownloadsViewModel @Inject constructor(
                     it.spotiFlacTransfer?.copy(
                         stage = SpotiFlacStage.COMPLETED,
                         fraction = 1f,
-                        detail = "Complete · ${fileName.substringAfterLast('.', "audio").uppercase()} saved and checked",
+                        detail = "Complete · ${fileName.substringAfterLast('.', "audio").uppercase(Locale.ROOT)} saved and checked",
                     )
                 } else {
                     it.spotiFlacTransfer
@@ -1764,7 +1836,7 @@ class DownloadsViewModel @Inject constructor(
                     it.soulseekTransfer?.let { transfer ->
                         transfer.copy(
                             status = "Complete · ${
-                                fileName.substringAfterLast('.', "audio").uppercase()
+                                fileName.substringAfterLast('.', "audio").uppercase(Locale.ROOT)
                             } saved and checked",
                             downloadedBytes = transfer.totalBytes,
                         )
@@ -1872,9 +1944,9 @@ class DownloadsViewModel @Inject constructor(
                 withContext(NonCancellable) { queue.enqueue(request, soulseekResults) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (t: Throwable) {
+            } catch (e: Exception) {
                 clearProgress(f)
-                fail(t, failedSource = sourceOf(f.kind))
+                fail(e, failedSource = sourceOf(f.kind))
                 return@launch
             }
             slots[f.slot] = id
@@ -1959,8 +2031,15 @@ class DownloadsViewModel @Inject constructor(
             DownloadReason.Offline -> QueueWait.Offline
             // Tried once more by the queue, unless it already was.
             is DownloadReason.Failed -> QueueWait.Retrying.takeIf {
-                DownloadReasons.retriesOnce(reason) &&
-                    runCatching { queue.job(id)?.state }.getOrNull().let { it != null && it != DownloadJobState.FAILED }
+                if (!DownloadReasons.retriesOnce(reason)) return@takeIf false
+                val jobState = try {
+                    queue.job(id)?.state
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                jobState != null && jobState != DownloadJobState.FAILED
             }
             else -> null
         }
@@ -1997,7 +2076,13 @@ class DownloadsViewModel @Inject constructor(
 
     /** The page's songs still in the queue from an earlier visit: shown again where they were. */
     private suspend fun reattach() {
-        val jobs = runCatching { queue.jobs.first() }.getOrNull() ?: return
+        val jobs = try {
+            queue.jobs.first()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return
+        }
         for (job in GetMusicRequests.reattach(jobs)) {
             val f = Followed(job.kind, job.format, job.title)
             // Something asked for since this page opened has the place.

@@ -28,6 +28,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
+use crate::brain::EchoPolicy;
 use crate::types::*;
 
 pub(crate) const EPS: f32 = 1e-12;
@@ -295,6 +296,7 @@ pub struct SmartShuffleEngine {
     input_quality: Vec<u8>,
     pub(crate) repaired_inputs: i32,
     pub(crate) counts: [i32; 3],
+    pub(crate) vectors_verified: bool,
 
     // Habits.
     pub(crate) transitions: HashMap<i64, HashMap<i64, f32>>,
@@ -361,6 +363,7 @@ impl SmartShuffleEngine {
             input_quality: Vec::new(),
             repaired_inputs: 0,
             counts: [0; 3],
+            vectors_verified: false,
             transitions: HashMap::new(),
             transition_totals: HashMap::new(),
             taste_songs: HashMap::new(),
@@ -565,6 +568,7 @@ impl SmartShuffleEngine {
         self.zone = vec![-1; n];
         self.repaired_inputs = 0;
         self.counts = [0; 3];
+        self.vectors_verified = false;
         self.candidate_by_row.clear();
 
         // Copy the raw features, turning corrupt values into "unknown".
@@ -804,11 +808,11 @@ impl SmartShuffleEngine {
         }
         self.session_played.insert(id);
         if self.has_session {
+            if self.picked_context.len() > 512 {
+                self.picked_context.clear();
+            }
             let context = self.context_zone();
             self.picked_context.insert(id, context);
-        }
-        if self.picked_context.len() > 512 {
-            self.picked_context.clear();
         }
     }
 
@@ -923,7 +927,8 @@ impl SmartShuffleEngine {
         }
 
         if fast_skip {
-            if !self.has_session || !normalize(&mut self.session) {
+            let unseeded = !self.has_session || !normalize(&mut self.session);
+            if unseeded {
                 // Nothing to push away from yet: start opposite the skipped song.
                 for d in 0..DIMS {
                     self.session[d] = -v[d];
@@ -931,12 +936,15 @@ impl SmartShuffleEngine {
                 self.has_session = true;
             }
             let before = self.session;
-            let dot_before = dot(&before, &v);
+            let dot_before = if unseeded { 1.0 } else { dot(&before, &v) };
             let mut next = [0.0f32; DIMS];
             for d in 0..DIMS {
                 next[d] = before[d] - 0.35 * v[d];
             }
-            let moved = normalize(&mut next) && dot(&next, &v) < dot_before - 1e-4;
+            let moved = normalize(&mut next) && {
+                let d = dot(&next, &v);
+                d < dot_before - 1e-4 || d <= -0.999
+            };
             let mut healed = false;
             if !moved {
                 // S_t was the skipped song itself (or the update was degenerate):
@@ -1326,7 +1334,7 @@ impl SmartShuffleEngine {
         self.preflight(current_row);
 
         if self.size() == 0 || count == 0 {
-            self.run_brain_self_audit(&mut draft, false);
+            self.run_brain_self_audit_with_policy(&mut draft, EchoPolicy::RetryOnFirstPass);
             self.pending_skip.active = false;
             self.audit.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
             return Vec::new();
@@ -1348,7 +1356,7 @@ impl SmartShuffleEngine {
         let target = target.as_ref().map(|t| &t[..]);
         let anchor_id = draft.prefix_rows.last().map_or(current_id, |&r| self.ids[r as usize]);
 
-        let mut echo_retry = false;
+        let mut echo_policy = EchoPolicy::RetryOnFirstPass;
         for attempt in 0..2u64 {
             let mut scored = self.score_library(target, anchor_id, now_ms, &blocked);
             if scored.is_empty() {
@@ -1389,10 +1397,10 @@ impl SmartShuffleEngine {
                 self.candidate_by_row.insert(c.row, *c);
             }
 
-            if self.run_brain_self_audit(&mut draft, echo_retry) {
+            if self.run_brain_self_audit_with_policy(&mut draft, echo_policy) {
                 break;
             }
-            echo_retry = true; // the echo chamber check raised w_explore: score again
+            echo_policy = EchoPolicy::RetrySecondPass; // the echo chamber check raised w_explore: score again
         }
 
         self.build_traces(&draft, false, 0.0);
@@ -1484,7 +1492,7 @@ impl SmartShuffleEngine {
         draft.placed_rows.push(sampled[0]);
         draft.reserve_rows = sampled[1..].to_vec();
         draft.allow_reorder = false;
-        self.run_brain_self_audit(&mut draft, true);
+        self.run_brain_self_audit_with_policy(&mut draft, EchoPolicy::InjectOnly);
         self.build_traces(&draft, true, position);
         self.audit.explore_boost = self.explore_boost;
         self.audit.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;

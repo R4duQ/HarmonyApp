@@ -125,14 +125,17 @@ class QueueReplica(
     val device: String,
     private val newId: () -> String = { UUID.randomUUID().toString() },
 ) {
-    var confirmed: QueueState = QueueState()
+    @Volatile var confirmed: QueueState = QueueState()
         private set
 
     /** The coordinator's revision [confirmed] is at; -1 before the first snapshot. */
-    var revision: Long = -1
+    @Volatile var revision: Long = -1
         private set
 
     private val pending = ArrayList<QueueCommand>()
+
+    /** Commands accepted by the coordinator at a revision not yet observed in [onDelta]. */
+    private val awaitingDelta = ArrayList<Pair<Long, QueueCommand>>()
 
     /** Ids of the commands this device issued (bounded), to tell its own ops in the log from others'. */
     private val mine = object : LinkedHashSet<String>() {
@@ -149,9 +152,18 @@ class QueueReplica(
     /** True when a snapshot replaced the queue: what other devices changed can't be told op by op. */
     private var resynced = false
 
-    /** The queue as this device shows it: [confirmed] with its own unanswered edits on top. */
+    /** The queue as this device shows it: [confirmed] with its own unanswered or delta-pending edits on top. */
     val view: QueueState
-        @Synchronized get() = pending.fold(confirmed) { s, c -> (s.apply(c.op) as? ApplyResult.Applied)?.state ?: s }
+        @Synchronized get() {
+            var state = confirmed
+            for ((_, c) in awaitingDelta) {
+                state = (state.apply(c.op) as? ApplyResult.Applied)?.state ?: state
+            }
+            for (c in pending) {
+                state = (state.apply(c.op) as? ApplyResult.Applied)?.state ?: state
+            }
+            return state
+        }
 
     /** The commands to send (again), in order. */
     val outbox: List<QueueCommand> @Synchronized get() = pending.toList()
@@ -182,7 +194,12 @@ class QueueReplica(
 
     @Synchronized
     fun onOutcome(commandId: String, outcome: CommandOutcome) {
+        val cmd = pending.firstOrNull { it.id == commandId }
         pending.removeAll { it.id == commandId }
+        if (cmd != null && outcome is CommandOutcome.Applied && outcome.revision > revision) {
+            awaitingDelta += outcome.revision to cmd
+            awaitingDelta.sortBy { it.first }
+        }
     }
 
     /**
@@ -197,6 +214,7 @@ class QueueReplica(
                 if (revision >= 0 && delta.revision > revision) resynced = true
                 confirmed = delta.state
                 revision = delta.revision
+                awaitingDelta.removeAll { it.first <= revision }
             }
             is QueueDelta.Ops -> {
                 if (delta.from != revision) return delta.revision <= revision
@@ -205,6 +223,7 @@ class QueueReplica(
                     confirmed = (confirmed.apply(logged.op) as? ApplyResult.Applied)?.state ?: confirmed
                     revision = logged.revision
                     pending.removeAll { it.id == logged.commandId }
+                    awaitingDelta.removeAll { it.first <= revision || it.second.id == logged.commandId }
                     if (logged.commandId !in mine) {
                         foreign += logged.op
                         if (foreign.size > FOREIGN_LIMIT) {

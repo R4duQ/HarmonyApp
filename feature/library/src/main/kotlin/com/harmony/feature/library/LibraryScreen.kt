@@ -49,6 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -65,7 +66,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.util.Locale
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.harmony.core.model.Song
@@ -169,6 +174,23 @@ fun LibraryScreen(
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, audioPermission, needsNotificationPermission) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                audioGranted = hasPermission(audioPermission)
+                if (
+                    !notificationsGranted &&
+                    (!needsNotificationPermission || hasPermission(Manifest.permission.POST_NOTIFICATIONS))
+                ) {
+                    notificationsGranted = true
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     if (!audioGranted) {
         PermissionPane(
             palette = palette,
@@ -257,12 +279,11 @@ fun LibraryScreen(
     var arcMode by rememberSaveable { mutableStateOf(false) }
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
 
-    // Collected once at screen level: SongsTab renders from it, and the tab
-    // bar's count badge reads itemCount from the same collection.
-    val pagedSongs = viewModel.songsPaged.collectAsLazyPagingItems()
+    // Collected once at screen level so switching tabs keeps Paging warm.
+    val pagedSongItems = viewModel.songsPagedWithHeaders.collectAsLazyPagingItems()
     val albums by viewModel.albums.collectAsStateWithLifecycle()
     val artists by viewModel.artists.collectAsStateWithLifecycle()
-    val dolbySongs by viewModel.dolbySongs.collectAsStateWithLifecycle()
+    val dolbyCount by viewModel.dolbyVersionCount.collectAsStateWithLifecycle()
     var showDolbyLibrary by rememberSaveable { mutableStateOf(false) }
 
     Column(
@@ -330,7 +351,7 @@ fun LibraryScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         val atmosLabel = androidx.compose.ui.res.stringResource(R.string.library_dolby_atmos)
-                        val chipText = if (dolbySongs.isNotEmpty()) "$atmosLabel (${dolbySongs.size})" else atmosLabel
+                        val chipText = if (dolbyCount > 0) "$atmosLabel ($dolbyCount)" else atmosLabel
                         com.harmony.core.ui.room.RoomChip(
                             text = chipText,
                             selected = showDolbyLibrary,
@@ -358,8 +379,8 @@ fun LibraryScreen(
                         label = "library-tabs",
                     ) { tab ->
                         when (tab) {
-                            -1 -> DolbyAtmosTab(viewModel, dolbySongs, palette)
-                            0 -> SongsTab(viewModel, pagedSongs, palette, arcMode)
+                            -1 -> DolbyAtmosTab(viewModel, palette)
+                            0 -> SongsTab(viewModel, pagedSongItems, palette, arcMode)
                             1 -> AlbumsTab(albums, palette, onAlbumClick)
                             2 -> ArtistsTab(artists, palette, onArtistClick)
                             3 -> playlists?.invoke()
@@ -480,9 +501,9 @@ private fun PermissionPane(
 @Composable
 private fun DolbyAtmosTab(
     viewModel: LibraryViewModel,
-    dolbySongs: List<DolbyLibrarySong>,
     palette: EditorialPalette,
 ) {
+    val dolbySongs by viewModel.dolbySongs.collectAsStateWithLifecycle()
     var addToPlaylistSongId by remember { mutableStateOf<Long?>(null) }
     if (dolbySongs.isEmpty()) {
         EmptyState(
@@ -538,7 +559,7 @@ private fun DolbyAtmosTab(
 @Composable
 private fun SongsTab(
     viewModel: LibraryViewModel,
-    songs: LazyPagingItems<Song>,
+    songs: LazyPagingItems<SongListItem>,
     palette: EditorialPalette,
     arcMode: Boolean,
 ) {
@@ -555,29 +576,44 @@ private fun SongsTab(
 @Composable
 private fun SongsTabContent(
     viewModel: LibraryViewModel,
-    songs: LazyPagingItems<Song>,
+    songs: LazyPagingItems<SongListItem>,
     palette: EditorialPalette,
     arcMode: Boolean,
 ) {
     var addToPlaylistSongId by remember { mutableStateOf<Long?>(null) }
-    if (songs.itemCount == 0) {
-        EmptyState(
-            title = "No music yet",
-            subtitle = "Songs appear here automatically as your device is scanned.",
-        )
-        return
-    }
+    val deleteLabel = androidx.compose.ui.res.stringResource(R.string.library_delete_from_phone)
     if (arcMode) {
+        val rawSongs = viewModel.songsPaged.collectAsLazyPagingItems()
+        if (rawSongs.itemCount == 0) {
+            EmptyState(
+                title = "No music yet",
+                subtitle = "Songs appear here automatically as your device is scanned.",
+            )
+            return
+        }
         ArcSongList(
-            itemCount = songs.itemCount,
+            itemCount = rawSongs.itemCount,
             // get(), not peek(): get() tells Paging the index is being
             // displayed, which is what triggers the next page to load. peek()
             // only reads what's already there, so everything past page one
             // stayed null forever and rendered as a blank gap.
-            songAt = { index -> songs[index] },
+            songAt = { index -> rawSongs[index] },
             palette = palette,
-            onPlay = { index -> songs.peek(index)?.let(viewModel::onPagedSongClick) },
+            onPlay = { index ->
+                rawSongs.peek(index)?.let { song ->
+                    val window = buildSongPagedWindow(rawSongs, index, song)
+                    if (window != null) viewModel.onPagedSongClick(song, window)
+                    else viewModel.onPagedSongClick(song)
+                }
+            },
             onDelete = viewModel::deleteSong,
+        )
+        return
+    }
+    if (songs.itemCount == 0) {
+        EmptyState(
+            title = "No music yet",
+            subtitle = "Songs appear here automatically as your device is scanned.",
         )
         return
     }
@@ -588,7 +624,11 @@ private fun SongsTabContent(
     val pinnedLetter by remember(songs) {
         derivedStateOf {
             if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) null
-            else songs.peek(listState.firstVisibleItemIndex)?.let { crateLetter(it.title) }
+            else when (val first = songs.peek(listState.firstVisibleItemIndex)) {
+                is SongListItem.Header -> first.letter
+                is SongListItem.Entry -> crateLetter(first.song.title)
+                null -> null
+            }
         }
     }
     Box(Modifier.fillMaxSize()) {
@@ -599,27 +639,50 @@ private fun SongsTabContent(
         ) {
             items(
                 count = songs.itemCount,
-                key = { index -> songs.peek(index)?.id ?: "placeholder-$index" },
+                key = { index ->
+                    when (val item = songs.peek(index)) {
+                        is SongListItem.Header -> "header-${item.letter}-${item.firstSongId}"
+                        is SongListItem.Entry -> "song-${item.song.id}"
+                        null -> "placeholder-$index"
+                    }
+                },
+                contentType = { index ->
+                    when (songs.peek(index)) {
+                        is SongListItem.Header -> "header"
+                        is SongListItem.Entry -> "song"
+                        null -> "placeholder"
+                    }
+                },
             ) { index ->
-                val song = songs[index]
-                if (song != null) {
-                    Column(Modifier.animateItem()) {
-                        val letter = crateLetter(song.title)
-                        val previous = if (index == 0) null else songs.peek(index - 1)
-                        if (index == 0 || (previous != null && crateLetter(previous.title) != letter)) {
-                            CrateDivider(letter, Modifier.padding(top = if (index == 0) 0.dp else 12.dp, bottom = 4.dp))
-                        }
-                        GlassSongCard(
-                            song = song,
-                            palette = palette,
-                            onClick = { viewModel.onPagedSongClick(song) },
-                            onPlayNext = { viewModel.addToQueue(song) },
-                            onAddToPlaylist = { addToPlaylistSongId = song.id },
-                            onRemove = { viewModel.deleteSong(song) },
-                            removeLabel = "Delete from phone",
-                            onSwipeToQueue = { viewModel.addToQueue(song) },
+                when (val item = songs[index]) {
+                    is SongListItem.Header -> {
+                        CrateDivider(
+                            item.letter,
+                            Modifier
+                                .padding(top = if (index == 0) 0.dp else 12.dp, bottom = 4.dp)
+                                .animateItem(),
                         )
                     }
+                    is SongListItem.Entry -> {
+                        val song = item.song
+                        Box(Modifier.animateItem()) {
+                            GlassSongCard(
+                                song = song,
+                                palette = palette,
+                                onClick = {
+                                    val window = buildPagedWindow(songs, index, song)
+                                    if (window != null) viewModel.onPagedSongClick(song, window)
+                                    else viewModel.onPagedSongClick(song)
+                                },
+                                onPlayNext = { viewModel.addToQueue(song) },
+                                onAddToPlaylist = { addToPlaylistSongId = song.id },
+                                onRemove = { viewModel.deleteSong(song) },
+                                removeLabel = deleteLabel,
+                                onSwipeToQueue = { viewModel.addToQueue(song) },
+                            )
+                        }
+                    }
+                    null -> Unit
                 }
             }
         }
@@ -630,6 +693,54 @@ private fun SongsTabContent(
             AddToPlaylistSheet(songId = id, onDismiss = { addToPlaylistSongId = null })
         }
     }
+}
+
+private fun buildPagedWindow(
+    items: LazyPagingItems<SongListItem>,
+    startIndex: Int,
+    clickedSong: Song,
+    maxCount: Int = 500,
+): List<Song>? {
+    val count = items.itemCount
+    val window = ArrayList<Song>(minOf(maxCount, (count - startIndex).coerceAtLeast(1)))
+    var hitGap = false
+    for (i in startIndex until count) {
+        if (window.size >= maxCount) break
+        when (val entry = items.peek(i)) {
+            is SongListItem.Entry -> window.add(entry.song)
+            is SongListItem.Header -> Unit
+            null -> {
+                hitGap = true
+                break
+            }
+        }
+    }
+    if (window.isEmpty() || window.first().id != clickedSong.id) return null
+    if (window.size <= 1 && hitGap) return null
+    return window
+}
+
+private fun buildSongPagedWindow(
+    songs: LazyPagingItems<Song>,
+    startIndex: Int,
+    clickedSong: Song,
+    maxCount: Int = 500,
+): List<Song>? {
+    val count = songs.itemCount
+    val window = ArrayList<Song>(minOf(maxCount, (count - startIndex).coerceAtLeast(1)))
+    var hitGap = false
+    for (i in startIndex until count) {
+        if (window.size >= maxCount) break
+        val entry = songs.peek(i)
+        if (entry == null) {
+            hitGap = true
+            break
+        }
+        window.add(entry)
+    }
+    if (window.isEmpty() || window.first().id != clickedSong.id) return null
+    if (window.size <= 1 && hitGap) return null
+    return window
 }
 
 @Composable
@@ -796,7 +907,7 @@ private fun SearchResultsContent(
     @Composable
     fun sectionHeader(title: String) {
         Text(
-            title.uppercase(),
+            title.uppercase(Locale.getDefault()),
             fontSize = 11.sp,
             letterSpacing = 1.6.sp,
             fontWeight = FontWeight.SemiBold,
@@ -804,6 +915,11 @@ private fun SearchResultsContent(
             modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
         )
     }
+
+    val deleteLabel = androidx.compose.ui.res.stringResource(R.string.library_delete_from_phone)
+    val songsHeader = androidx.compose.ui.res.stringResource(R.string.library_songs)
+    val albumsHeader = androidx.compose.ui.res.stringResource(R.string.library_albums)
+    val artistsHeader = androidx.compose.ui.res.stringResource(R.string.library_artists)
 
     Column(Modifier.fillMaxSize()) {
         if (isSearching) {
@@ -828,8 +944,8 @@ private fun SearchResultsContent(
         } else {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalFloatingChromeHeight.current)) {
                 if (results.songs.isNotEmpty()) {
-                    item { sectionHeader("Songs") }
-                    itemsIndexed(results.songs) { index, song ->
+                    item(key = "header-songs") { sectionHeader(songsHeader) }
+                    itemsIndexed(results.songs, key = { _, song -> "song-${song.id}" }) { index, song ->
                         GlassSongCard(
                             song = song,
                             palette = palette,
@@ -837,13 +953,13 @@ private fun SearchResultsContent(
                             onPlayNext = { viewModel.addToQueue(song) },
                             onAddToPlaylist = { addToPlaylistSongId = song.id },
                             onRemove = { viewModel.deleteSong(song) },
-                            removeLabel = "Delete from phone",
+                            removeLabel = deleteLabel,
                             onSwipeToQueue = { viewModel.addToQueue(song) },
                         )
                     }
                 }
                 if (results.albums.isNotEmpty()) {
-                    item { sectionHeader("Albums") }
+                    item(key = "header-albums") { sectionHeader(albumsHeader) }
                     items(results.albums, key = { "album-${it.id}" }) { album ->
                         EditorialCard(
                             palette = palette,
@@ -879,7 +995,7 @@ private fun SearchResultsContent(
                     }
                 }
                 if (results.artists.isNotEmpty()) {
-                    item { sectionHeader("Artists") }
+                    item(key = "header-artists") { sectionHeader(artistsHeader) }
                     items(results.artists, key = { "artist-${it.name}" }) { artist ->
                         EditorialCard(
                             palette = palette,

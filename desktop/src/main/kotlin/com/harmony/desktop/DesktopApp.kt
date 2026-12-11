@@ -71,7 +71,9 @@ class DesktopApp(
     private val _settings = MutableStateFlow(settings.current)
     val settingsFlow: StateFlow<DesktopSettings> = _settings.asStateFlow()
 
+    private val scanLock = Any()
     private var scanJob: Job? = null
+    private var pendingRescan = false
 
     private val _muted = MutableStateFlow(false)
     val muted: StateFlow<Boolean> = _muted.asStateFlow()
@@ -152,15 +154,61 @@ class DesktopApp(
     }
 
     fun rescan() {
-        if (scanJob?.isActive == true) return
+        synchronized(scanLock) {
+            if (scanJob != null) {
+                pendingRescan = true
+                return
+            }
+            launchScanLocked()
+        }
+    }
+
+    private fun launchScanLocked() {
+        pendingRescan = false
         scanJob = scope.launch(Dispatchers.IO) {
-            val folders = settings.current.folders.map(::File).filter { it.isDirectory }
-            val known = _tracks.value.associateBy { it.path }
-            val found = scanner.scan(folders, known) { done, total -> _scan.value = ScanProgress(done, total) }
-            val sorted = found.sortedWith(compareBy({ it.artist.lowercase() }, { it.album.lowercase() }, { it.discNumber ?: 0 }, { it.trackNumber ?: 0 }, { it.title.lowercase() }))
-            _tracks.value = sorted
-            libraryCache.save(sorted)
-            _scan.value = null
+            var completedNormally = false
+            try {
+                while (true) {
+                    val folders = settings.current.folders.map(::File).filter { it.isDirectory }
+                    val known = _tracks.value.associateBy { it.path }
+                    val found = scanner.scan(folders, known) { done, total -> _scan.value = ScanProgress(done, total) }
+                    val sorted = found.sortedWith(
+                        compareBy(
+                            { it.artist.lowercase(java.util.Locale.ROOT) },
+                            { it.album.lowercase(java.util.Locale.ROOT) },
+                            { it.discNumber ?: 0 },
+                            { it.trackNumber ?: 0 },
+                            { it.title.lowercase(java.util.Locale.ROOT) },
+                        ),
+                    )
+                    _tracks.value = sorted
+                    libraryCache.save(sorted)
+                    val again = synchronized(scanLock) {
+                        if (pendingRescan) {
+                            pendingRescan = false
+                            true
+                        } else {
+                            _scan.value = null
+                            scanJob = null
+                            completedNormally = true
+                            false
+                        }
+                    }
+                    if (!again) break
+                }
+            } finally {
+                if (!completedNormally) {
+                    synchronized(scanLock) {
+                        if (scanJob === coroutineContext[Job]) {
+                            _scan.value = null
+                            scanJob = null
+                            if (pendingRescan && scope.coroutineContext[Job]?.isActive == true) {
+                                launchScanLocked()
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

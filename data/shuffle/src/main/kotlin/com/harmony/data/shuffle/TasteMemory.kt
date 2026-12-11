@@ -44,8 +44,6 @@ class TasteMemory @Inject constructor(
             val from = "id:$seedSongId"
             val last = recent[from]
             if (last != null && now - last < REPEAT_MS) return
-            recent[from] = now
-            if (recent.size > 500) recent.entries.removeAll { now - it.value >= REPEAT_MS }
 
             val dao = database.taste()
             val n = tracks.size
@@ -78,6 +76,8 @@ class TasteMemory @Inject constructor(
             }
             if (edges.isEmpty()) return
             dao.put(edges)
+            recent[from] = now
+            if (recent.size > 500) recent.entries.removeAll { now - it.value >= REPEAT_MS }
             val count = dao.stamp().count
             if (count > MAX_EDGES) dao.pruneOldest(count - MAX_EDGES + MAX_EDGES / 10)
         }

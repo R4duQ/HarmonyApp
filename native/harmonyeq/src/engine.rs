@@ -270,6 +270,10 @@ struct AudioState {
     release_alpha: f32,
     frame_index: i64,
     prime_frames: usize, // outputs still to skip after a reset (the lookahead filling up)
+    drain_remaining: usize, // lookahead frames still left to flush on drain()
+    analyzer_decimation: usize,
+    analyzer_decimation_sum: f32,
+    analyzer_decimation_count: usize,
 
     // Clarity Live: 24 perceptual bands that set themselves (clarity.rs).
     clarity: Box<ClarityStage>,
@@ -427,6 +431,10 @@ impl Engine {
             release_alpha: 0.0,
             frame_index: 0,
             prime_frames: 0,
+            drain_remaining: 0,
+            analyzer_decimation: 1,
+            analyzer_decimation_sum: 0.0,
+            analyzer_decimation_count: 0,
             clarity: Box::new(ClarityStage::new()),
             seen_clarity_track: 0,
         };
@@ -556,7 +564,12 @@ impl Engine {
         }
         a.preamp_linear = a.preamp_target_linear;
 
-        self.analyzer_sample_rate.store(sample_rate, Ordering::Release);
+        a.analyzer_decimation = (sample_rate as usize).div_ceil(48_000).max(1);
+        a.analyzer_decimation_sum = 0.0;
+        a.analyzer_decimation_count = 0;
+        let analyzer_rate = (sample_rate as usize / a.analyzer_decimation).max(1) as i32;
+
+        self.analyzer_sample_rate.store(analyzer_rate, Ordering::Release);
         self.analyzer_epoch.fetch_add(1, Ordering::AcqRel);
         a.reset();
         self.sample_rate_out.store(sample_rate, Ordering::Relaxed);
@@ -615,6 +628,7 @@ impl Engine {
         }
         let _flush = FlushDenormals::new();
         let mut a = lock(&self.audio);
+        a.drain_remaining = a.lookahead_delay;
         let channels = a.channels;
         let samples = frames * channels;
         let output = &mut output[..samples];
@@ -637,7 +651,7 @@ impl Engine {
             if written > 0 && start != produced {
                 output.copy_within(block..block + written * channels, produced * channels);
             }
-            self.push_analyzer(&a, &output[produced * channels..(produced + written) * channels], written);
+            self.push_analyzer(&mut a, &output[produced * channels..(produced + written) * channels], written);
             produced += written;
             start += BLOCK;
         }
@@ -645,20 +659,22 @@ impl Engine {
     }
 
     /// Writes up to `max_frames` of the audio still held by the lookahead;
-    /// returns the count. Leaves the engine reset for the next stream.
+    /// returns the count. Leaves the engine reset once all buffered tail frames
+    /// have been emitted, so callers may loop drain() with any chunk size until
+    /// it returns 0.
     pub fn drain(&self, output: &mut [f32], max_frames: usize) -> usize {
         let _flush = FlushDenormals::new();
         let mut a = lock(&self.audio);
         let channels = a.channels;
+        let max_frames = max_frames.min(output.len() / channels);
         let silence = [0.0f32; MAX_CHANNELS];
         let mut out = [0.0f32; MAX_CHANNELS];
         let mut produced = 0usize;
         // Push silence through the limiter until the real audio it still holds is out.
         // The delay line holds lookahead_delay frames; after a short stream some of
         // those are the initial zeros, which the prime counter skips.
-        let mut iterations = a.lookahead_delay;
-        while iterations > 0 && produced < max_frames {
-            iterations -= 1;
+        while a.drain_remaining > 0 && produced < max_frames {
+            a.drain_remaining -= 1;
             a.limit_frame(&silence, &mut out);
             if a.prime_frames > 0 {
                 a.prime_frames -= 1;
@@ -670,13 +686,18 @@ impl Engine {
         let mut start = 0;
         while start < produced {
             let count = BLOCK.min(produced - start);
-            self.push_analyzer(&a, &output[start * channels..(start + count) * channels], count);
+            self.push_analyzer(&mut a, &output[start * channels..(start + count) * channels], count);
             start += BLOCK;
         }
-        // The stream has ended: start the next one from a clean, primed state.
-        a.reset();
+        let finished = a.drain_remaining == 0;
+        if finished {
+            // The stream has ended: start the next one from a clean, primed state.
+            a.reset();
+        }
         drop(a);
-        self.bass_duck_db.store(0.0, Ordering::Relaxed);
+        if finished {
+            self.bass_duck_db.store(0.0, Ordering::Relaxed);
+        }
         produced
     }
 
@@ -951,21 +972,49 @@ impl Engine {
         written
     }
 
-    fn push_analyzer(&self, a: &AudioState, io: &[f32], frames: usize) {
-        if !self.analyzer_enabled.load(Ordering::Relaxed) || frames == 0 {
+    fn push_analyzer(&self, a: &mut AudioState, io: &[f32], frames: usize) {
+        if !self.analyzer_enabled.load(Ordering::Relaxed) {
+            a.analyzer_decimation_sum = 0.0;
+            a.analyzer_decimation_count = 0;
+            return;
+        }
+        if frames == 0 {
             return;
         }
         let mut mono = [0.0f32; BLOCK];
         let channels = a.channels;
         let scale = 1.0f32 / channels as f32;
+        let decimation = a.analyzer_decimation;
+        if decimation <= 1 {
+            for i in 0..frames {
+                let mut sum = 0.0f32;
+                for c in 0..channels {
+                    sum += io[i * channels + c];
+                }
+                mono[i] = sum * scale; // (L + R) * 0.5 for stereo
+            }
+            self.ring.push(&mono[..frames]);
+            return;
+        }
+        let inv_decimation = 1.0f32 / decimation as f32;
+        let mut out_count = 0usize;
         for i in 0..frames {
             let mut sum = 0.0f32;
             for c in 0..channels {
                 sum += io[i * channels + c];
             }
-            mono[i] = sum * scale; // (L + R) * 0.5 for stereo
+            a.analyzer_decimation_sum += sum * scale;
+            a.analyzer_decimation_count += 1;
+            if a.analyzer_decimation_count >= decimation {
+                mono[out_count] = a.analyzer_decimation_sum * inv_decimation;
+                out_count += 1;
+                a.analyzer_decimation_sum = 0.0;
+                a.analyzer_decimation_count = 0;
+            }
         }
-        self.ring.push(&mono[..frames]);
+        if out_count > 0 {
+            self.ring.push(&mono[..out_count]);
+        }
     }
 
     // ---- Controls (any thread, lock-free) ----------------------------------------------
@@ -1145,8 +1194,8 @@ impl Engine {
         let mut p = lock(&self.poller);
         let p = &mut *p;
         let bar_count = self.bar_count.load(Ordering::Relaxed) as usize;
-        let sample_rate = self.analyzer_sample_rate.load(Ordering::Acquire);
         let epoch = self.analyzer_epoch.load(Ordering::Acquire);
+        let sample_rate = self.analyzer_sample_rate.load(Ordering::Acquire);
         if epoch != p.seen_analyzer_epoch {
             // The rate changed: whatever is queued was recorded at another one.
             p.seen_analyzer_epoch = epoch;
@@ -1178,8 +1227,9 @@ impl Engine {
         }
         // ...and read it at the playback rate, catching up if it has fallen far behind.
         let mut advance = (dt * sample_rate as f32).round() as i64 as u32;
-        let max_lag = (MAX_LAG_SECONDS * sample_rate as f32) as u32;
-        if p.pending_count > max_lag.wrapping_add(advance) {
+        let max_lag = ((MAX_LAG_SECONDS * sample_rate as f32) as u32)
+            .min(PENDING_CAPACITY.saturating_sub(advance).saturating_sub(1));
+        if p.pending_count > max_lag.saturating_add(advance) {
             advance = p.pending_count - max_lag;
         }
         advance = advance.min(p.pending_count);
@@ -1435,6 +1485,9 @@ impl AudioState {
         self.box_pos = 0;
         self.frame_index = 0;
         self.prime_frames = self.lookahead_delay;
+        self.drain_remaining = self.lookahead_delay;
+        self.analyzer_decimation_sum = 0.0;
+        self.analyzer_decimation_count = 0;
         self.clarity.reset();
     }
 

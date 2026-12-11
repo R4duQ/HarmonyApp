@@ -4,9 +4,12 @@ import android.content.Context
 import com.harmony.domain.library.discovery.*
 import com.harmony.domain.library.repository.*
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -16,15 +19,32 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class SongDiscoveryRepositoryImpl @Inject constructor(@ApplicationContext context: Context) : SongDiscoveryRepository {
-    private val prefs = context.getSharedPreferences("harmony_song_discovery_v1", Context.MODE_PRIVATE)
+class SongDiscoveryRepositoryImpl @Inject constructor(@ApplicationContext private val context: Context) : SongDiscoveryRepository {
+    private val prefs by lazy { context.getSharedPreferences("harmony_song_discovery_v1", Context.MODE_PRIVATE) }
     private val mutex = Mutex()
-    // Preserve unreadable data: do not silently replace a damaged session with an empty one.
-    private val decoded = runCatching { DiscoveryStateJson.decode(prefs.getString("state", "{}") ?: "{}") }
-    private val mutable = MutableStateFlow(decoded.getOrDefault(SongDiscoveryState()))
+    private val mutable = MutableStateFlow(SongDiscoveryState())
     override val state = mutable.asStateFlow()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Preserve unreadable data: do not silently replace a damaged session with an empty one.
+    private var loadResult: Result<SongDiscoveryState>? = null
+
+    init {
+        scope.launch {
+            mutex.withLock { ensureLoadedLocked() }
+        }
+    }
+
+    private fun ensureLoadedLocked(): Result<SongDiscoveryState> {
+        loadResult?.let { return it }
+        val decoded = runCatching { DiscoveryStateJson.decode(prefs.getString("state", "{}") ?: "{}") }
+        loadResult = decoded
+        decoded.onSuccess { mutable.value = it }
+        return decoded
+    }
+
     override suspend fun update(change: (SongDiscoveryState) -> SongDiscoveryState) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            val decoded = ensureLoadedLocked()
             check(decoded.isSuccess) { "Discovery progress could not be read. Back up app data before resetting it." }
             val next = change(mutable.value)
             if (next != mutable.value) {

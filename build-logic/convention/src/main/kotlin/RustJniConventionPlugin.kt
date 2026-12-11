@@ -18,6 +18,7 @@ import org.gradle.api.tasks.TaskAction
 import org.gradle.process.ExecOperations
 import org.gradle.work.DisableCachingByDefault
 import java.io.File
+import java.util.Locale
 import javax.inject.Inject
 
 /**
@@ -125,10 +126,11 @@ abstract class CargoNdkBuildTask @Inject constructor(private val exec: ExecOpera
 
     @TaskAction
     fun build() {
-        val windows = System.getProperty("os.name").lowercase().startsWith("windows")
+        val osName = System.getProperty("os.name").lowercase(Locale.ROOT)
+        val windows = osName.startsWith("windows")
         val host = when {
             windows -> "windows-x86_64"
-            System.getProperty("os.name").lowercase().contains("mac") -> "darwin-x86_64"
+            osName.contains("mac") -> "darwin-x86_64"
             else -> "linux-x86_64"
         }
         val toolchain = ndkDirectory.get().asFile.resolve("toolchains/llvm/prebuilt/$host")
@@ -151,7 +153,7 @@ abstract class CargoNdkBuildTask @Inject constructor(private val exec: ExecOpera
                     listOf(cargo, "build", "--release", "--locked", "--target", target.rust) +
                         crates.get().flatMap { listOf("-p", it) },
                 )
-                environment("CARGO_TARGET_${key.uppercase()}_LINKER", clang.absolutePath)
+                environment("CARGO_TARGET_${key.uppercase(Locale.ROOT)}_LINKER", clang.absolutePath)
                 environment("CC_$key", clang.absolutePath)
                 environment("AR_$key", ar.absolutePath)
             }

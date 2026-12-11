@@ -43,6 +43,13 @@ import kotlin.math.abs
 /** How far the player may stray from the screen's clock before the clock follows it (a seek, a stall, a skip). */
 private const val DRIFT_MS = 700L
 
+private class PlayheadClock(
+    var anchorPos: Long,
+    var anchorAt: Long = -1L,
+    var frameNow: Long = -1L,
+    var lastSongId: Long? = null,
+)
+
 /**
  * Where the song is, by the frame clock: from the player's last report, run
  * on while [playing]. Reports that agree with it (within [DRIFT_MS]) leave it
@@ -51,19 +58,24 @@ private const val DRIFT_MS = 700L
  */
 @Composable
 internal fun rememberPlayheadMs(positionMs: Long, durationMs: Long, playing: Boolean, songId: Long?, still: Boolean): Long {
-    var anchorPos by remember { mutableLongStateOf(positionMs) }
-    var anchorAt by remember { mutableLongStateOf(-1L) }
-    var frameNow by remember { mutableLongStateOf(-1L) }
+    val clock = remember { PlayheadClock(anchorPos = positionMs, lastSongId = songId) }
     var shown by remember { mutableLongStateOf(positionMs) }
     val currentPlaying by rememberUpdatedState(playing)
+    val currentDurationMs by rememberUpdatedState(durationMs)
 
     // A new report: keep running if it agrees, otherwise start again from it.
     LaunchedEffect(positionMs, playing, songId, still) {
-        val predicted = if (anchorAt >= 0 && frameNow >= 0) anchorPos + (frameNow - anchorAt) else anchorPos
-        if (still || !playing || anchorAt < 0 || abs(positionMs - predicted) > DRIFT_MS) {
-            anchorPos = positionMs
+        val songChanged = songId != clock.lastSongId
+        val predicted = if (clock.anchorAt >= 0 && clock.frameNow >= 0) {
+            clock.anchorPos + (clock.frameNow - clock.anchorAt)
+        } else {
+            clock.anchorPos
+        }
+        if (songChanged || still || !playing || clock.anchorAt < 0 || abs(positionMs - predicted) > DRIFT_MS) {
+            clock.lastSongId = songId
+            clock.anchorPos = positionMs
             // The next frame starts the clock from here (the last frame may be long past after a pause).
-            anchorAt = -1L
+            clock.anchorAt = -1L
             shown = positionMs
         }
     }
@@ -72,11 +84,15 @@ internal fun rememberPlayheadMs(positionMs: Long, durationMs: Long, playing: Boo
         while (true) {
             withFrameNanos { nanos ->
                 val ms = nanos / 1_000_000
-                frameNow = ms
-                if (anchorAt < 0) anchorAt = ms
+                clock.frameNow = ms
+                if (clock.anchorAt < 0) clock.anchorAt = ms
                 if (currentPlaying) {
-                    val at = anchorPos + (ms - anchorAt)
-                    shown = if (durationMs > 0) at.coerceIn(0, durationMs) else at.coerceAtLeast(0)
+                    val at = clock.anchorPos + (ms - clock.anchorAt)
+                    val dur = currentDurationMs
+                    val clamped = if (dur > 0) at.coerceIn(0, dur) else at.coerceAtLeast(0)
+                    if (clamped / 1000L != shown / 1000L) {
+                        shown = clamped
+                    }
                 }
             }
         }

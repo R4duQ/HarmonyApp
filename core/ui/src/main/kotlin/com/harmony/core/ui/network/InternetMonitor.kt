@@ -32,15 +32,12 @@ class InternetMonitor private constructor(context: Context) {
                 hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
 
-        var current: Network? = connectivity.activeNetwork
-        trySend(connectivity.getNetworkCapabilities(current).isInternet())
+        var current: Network? = null
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                if (current != network) {
-                    current = network
-                    trySend(connectivity.getNetworkCapabilities(network).isInternet())
-                }
+                current = network
+                trySend(connectivity.getNetworkCapabilities(network).isInternet())
             }
 
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
@@ -57,7 +54,11 @@ class InternetMonitor private constructor(context: Context) {
             }
         }
 
+        // Register before querying activeNetwork so a drop during registration
+        // cannot leave state stuck online with no onLost callback delivered.
         connectivity.registerDefaultNetworkCallback(callback, Handler(Looper.getMainLooper()))
+        current = connectivity.activeNetwork
+        trySend(connectivity.getNetworkCapabilities(current).isInternet())
         awaitClose { connectivity.unregisterNetworkCallback(callback) }
     }
         .flowOn(Dispatchers.Main.immediate)

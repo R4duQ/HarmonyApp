@@ -251,8 +251,26 @@ impl Model {
     /// One spectrum: `power` per band (linear; a full-scale sine reads 0.5 in
     /// its band), `seconds` since the last one, and the two weights.
     pub fn analyze(&mut self, power: &[f32; N], seconds: f32, recover_weight: f32, tame_weight: f32) {
+        self.analyze_active(power, &[true; N], seconds, recover_weight, tame_weight);
+    }
+
+    /// Like [`analyze`](Self::analyze), ignoring bands where `active[k]` is false
+    /// (above Nyquist at low sample rates) so disabled bands cannot bias masking
+    /// or loudness matching.
+    pub fn analyze_active(
+        &mut self,
+        power: &[f32; N],
+        active: &[bool; N],
+        seconds: f32,
+        recover_weight: f32,
+        tame_weight: f32,
+    ) {
         let integrate = 1.0 - (-seconds / INTEGRATION_S).exp();
         for k in 0..N {
+            if !active[k] {
+                self.heard[k] = 0.0;
+                continue;
+            }
             let p = if power[k].is_finite() { power[k].max(0.0) } else { 0.0 };
             self.heard[k] = if !self.started { p } else { self.heard[k] + (p - self.heard[k]) * integrate };
         }
@@ -276,9 +294,14 @@ impl Model {
             self.slopes[j] = upper_slope(self.centers_hz[j], self.level_db[j] + SPL_OFFSET_DB);
         }
         for k in 0..N {
+            if !active[k] {
+                self.excitation[k] = 0.0;
+                self.mask_db[k] = self.quiet_level[k];
+                continue;
+            }
             let mut masking = 0.0f64;
             for j in 0..N {
-                if j == k || self.linear[j] == 0.0 {
+                if j == k || !active[j] || self.linear[j] == 0.0 {
                     continue;
                 }
                 let dz = (self.bark[k] - self.bark[j]).abs();
@@ -295,6 +318,10 @@ impl Model {
         // The song's usual balance: each band against the whole, over a few seconds.
         let follow = 1.0 - (-seconds / BALANCE_SECONDS).exp();
         for k in 0..N {
+            if !active[k] {
+                self.balance[k] = 0.0;
+                continue;
+            }
             let rel = self.level_db[k] - overall;
             self.balance[k] = if !self.learned { rel } else { self.balance[k] + (rel - self.balance[k]) * follow };
         }
@@ -302,6 +329,12 @@ impl Model {
 
         let (rw, tw) = (recover_weight.max(0.0), tame_weight.max(0.0));
         for k in 0..N {
+            if !active[k] {
+                self.recover_db[k] = 0.0;
+                self.tame_db[k] = 0.0;
+                self.raw[k] = 0.0;
+                continue;
+            }
             let margin = self.level_db[k] - self.mask_db[k];
             let audible = self.level_db[k] - self.quiet_level[k];
             // Recover what is there but only just heard (not what is buried, not hiss).
@@ -313,13 +346,13 @@ impl Model {
             let excess = (self.level_db[k] - overall) - self.balance[k];
             let (mut sum, mut count) = (0.0f64, 0usize);
             for j in k.saturating_sub(2)..=(k + 2).min(N - 1) {
-                if j == k {
+                if j == k || !active[j] {
                     continue;
                 }
                 sum += self.linear[j];
                 count += 1;
             }
-            let around = if sum > 0.0 { (10.0 * (sum / count as f64).log10()) as f32 } else { -200.0 };
+            let around = if count > 0 && sum > 0.0 { (10.0 * (sum / count as f64).log10()) as f32 } else { -200.0 };
             let peak = self.level_db[k] - around;
             let push =
                 (excess - EXCESS_KNEE_DB).max(0.0) * EXCESS_RATIO + (peak - PEAK_KNEE_DB).clamp(0.0, 20.0) * PEAK_RATIO;
@@ -329,6 +362,10 @@ impl Model {
             self.raw[k] = self.recover_db[k] + self.tame_db[k];
         }
         for k in 0..N {
+            if !active[k] {
+                self.target_db[k] = 0.0;
+                continue;
+            }
             let l = self.raw[k.saturating_sub(1)];
             let r = self.raw[(k + 1).min(N - 1)];
             self.target_db[k] =
@@ -338,6 +375,9 @@ impl Model {
         // Loudness before and after the curve; the level change that evens them out.
         let (mut before, mut after) = (0.0f64, 0.0f64);
         for k in 0..N {
+            if !active[k] {
+                continue;
+            }
             let e = self.excitation[k];
             if e <= 0.0 {
                 continue;
@@ -556,9 +596,15 @@ impl ClarityStage {
         self.bank.configure(&self.bands, sr);
         self.decimation = ((sr / ANALYSIS_TARGET_RATE).round() as usize).max(1);
         self.analysis_rate = sr / self.decimation as f64;
+        let nyquist = self.analysis_rate * 0.5;
         let bin_hz = self.analysis_rate / ANALYSIS_FFT as f64;
         let last = ANALYSIS_FFT / 2;
         for k in 0..N {
+            if !self.bank.active[k] || self.bands.edges_hz[k] as f64 >= nyquist {
+                self.bin_from[k] = 0;
+                self.bin_to[k] = 0;
+                continue;
+            }
             let lo = ((self.bands.edges_hz[k] as f64 / bin_hz).ceil() as usize).clamp(1, last);
             let hi = ((self.bands.edges_hz[k + 1] as f64 / bin_hz).ceil() as usize).clamp(1, last + 1);
             if hi > lo {
@@ -697,23 +743,31 @@ impl ClarityStage {
             self.band_power[k] = sum * self.power_scale;
         }
         let seconds = (ANALYSIS_HOP as f64 / self.analysis_rate) as f32;
-        self.model.analyze(&self.band_power, seconds, self.recover_weight, self.tame_weight);
+        self.model.analyze_active(&self.band_power, &self.bank.active, seconds, self.recover_weight, self.tame_weight);
         self.bank.fit(&self.model.target_db, &mut self.fitted);
         self.dirty = true;
     }
 
     /// Called before every block of `frames`: the bands move towards their
     /// targets every ~1.3 ms (between frames, so the filters keep their state).
-    pub fn advance(&mut self, frames: usize) {
-        if self.frames_to_glide > frames {
-            self.frames_to_glide -= frames;
-            return;
-        }
-        self.frames_to_glide = self.glide_frames;
+    pub fn advance(&mut self, mut frames: usize) {
         if !self.enabled && !self.engaged {
+            if self.frames_to_glide > frames {
+                self.frames_to_glide -= frames;
+            } else {
+                let rem = (frames - self.frames_to_glide) % self.glide_frames;
+                self.frames_to_glide = self.glide_frames - rem;
+            }
             return;
         }
-        self.glide();
+        while frames >= self.frames_to_glide {
+            frames -= self.frames_to_glide;
+            self.frames_to_glide = self.glide_frames;
+            if self.enabled || self.engaged {
+                self.glide();
+            }
+        }
+        self.frames_to_glide -= frames;
     }
 
     fn glide(&mut self) {

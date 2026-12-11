@@ -86,17 +86,24 @@ class SwipeSelector(
      * likes are what the entire session's vector is built from.
      */
     private fun seed(exclude: Set<Long>): SwipeCandidate? {
-        val pool = catalog.songIds.filterNot { it in exclude }
-        if (pool.isEmpty()) return null
-        val songId = pool[random.nextInt(pool.size)]
-        val vector = catalog.vectorOf(songId) ?: return null
-        return SwipeCandidate(
-            songId = songId,
-            albumId = catalog.albumOf(songId),
-            vector = vector,
-            source = CandidateSource.SEED,
-            similarityToProfile = 0f,
-        )
+        val pool = catalog.songIds.filterNotTo(ArrayList()) { it in exclude }
+        while (pool.isNotEmpty()) {
+            val idx = random.nextInt(pool.size)
+            val songId = pool[idx]
+            val vector = catalog.vectorOf(songId)
+            if (vector != null) {
+                return SwipeCandidate(
+                    songId = songId,
+                    albumId = catalog.albumOf(songId),
+                    vector = vector,
+                    source = CandidateSource.SEED,
+                    similarityToProfile = 0f,
+                )
+            }
+            val last = pool.removeAt(pool.lastIndex)
+            if (idx < pool.size) pool[idx] = last
+        }
+        return null
     }
 
     /**
@@ -110,8 +117,7 @@ class SwipeSelector(
      */
     private fun exploitCandidate(vector: FloatArray, exclude: Set<Long>): SwipeCandidate? {
         val neighbors = catalog.nearest(vector, config.exploitPoolSize, exclude)
-        val pick = neighbors.randomOrNull(random) ?: return null
-        return pick.toCandidate(CandidateSource.EXPLOIT)
+        return pickValidCandidate(neighbors, CandidateSource.EXPLOIT)
     }
 
     /**
@@ -142,12 +148,29 @@ class SwipeSelector(
         // Grouping by count and sampling within the lowest group keeps this
         // from becoming a strict ordering, which would replay the same
         // never-played songs every session in the same order.
-        val leastPlayed = tail.groupBy { catalog.playCountOf(it.songId) }
-            .minByOrNull { it.key }
-            ?.value
-            ?: return null
-        val pick = leastPlayed.randomOrNull(random) ?: return null
-        return pick.toCandidate(CandidateSource.EXPLORE)
+        val byPlayCount = tail.groupBy { catalog.playCountOf(it.songId) }.entries.sortedBy { it.key }
+        for ((_, group) in byPlayCount) {
+            pickValidCandidate(group, CandidateSource.EXPLORE)?.let { return it }
+        }
+        return null
+    }
+
+    private fun pickValidCandidate(candidates: List<Neighbor>, source: CandidateSource): SwipeCandidate? {
+        if (candidates.isEmpty()) return null
+        val firstIdx = random.nextInt(candidates.size)
+        candidates[firstIdx].toCandidate(source)?.let { return it }
+        if (candidates.size == 1) return null
+        val remaining = ArrayList<Neighbor>(candidates.size - 1)
+        for (i in candidates.indices) {
+            if (i != firstIdx) remaining += candidates[i]
+        }
+        while (remaining.isNotEmpty()) {
+            val idx = random.nextInt(remaining.size)
+            remaining[idx].toCandidate(source)?.let { return it }
+            val last = remaining.removeAt(remaining.lastIndex)
+            if (idx < remaining.size) remaining[idx] = last
+        }
+        return null
     }
 
     private fun Neighbor.toCandidate(source: CandidateSource): SwipeCandidate? {
@@ -160,7 +183,4 @@ class SwipeSelector(
             similarityToProfile = similarity,
         )
     }
-
-    private fun <T> List<T>.randomOrNull(random: Random): T? =
-        if (isEmpty()) null else this[random.nextInt(size)]
 }

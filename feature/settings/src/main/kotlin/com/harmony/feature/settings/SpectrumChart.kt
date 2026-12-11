@@ -1,14 +1,13 @@
 package com.harmony.feature.settings
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -16,10 +15,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.harmony.core.ui.component.EditorialPalette
+import java.util.Locale
 import kotlin.math.log10
 
 /**
@@ -48,6 +51,18 @@ fun SpectrumChart(
     val minHz = 20f
     val maxHz = (sampleRate / 2f).coerceAtLeast(minHz * 2)
     val minDb = -100f
+    val logMin = remember(minHz) { log10(minHz) }
+    val logMax = remember(maxHz) { log10(maxHz) }
+    val measurer = rememberTextMeasurer()
+    val axisLabelStyle = remember(palette.muted) { TextStyle(fontSize = 9.sp, color = palette.muted) }
+    val interiorTicks = remember(measurer, axisLabelStyle, maxHz) {
+        listOf(100f to "100 Hz", 1_000f to "1 kHz", 10_000f to "10 kHz")
+            .filter { (hz, _) -> hz < maxHz }
+            .map { (hz, label) -> hz to measurer.measure(label, axisLabelStyle) }
+    }
+    val maxTickLayout = remember(measurer, axisLabelStyle, maxHz) {
+        measurer.measure("%.0f kHz".format(Locale.US, maxHz / 1000f), axisLabelStyle)
+    }
 
     Column(modifier) {
         Canvas(
@@ -55,8 +70,6 @@ fun SpectrumChart(
                 .fillMaxWidth()
                 .height(190.dp),
         ) {
-            val logMin = log10(minHz)
-            val logMax = log10(maxHz)
             fun xOf(hz: Float): Float =
                 ((log10(hz.coerceIn(minHz, maxHz)) - logMin) / (logMax - logMin)) * size.width
             fun yOf(db: Float): Float =
@@ -120,20 +133,30 @@ fun SpectrumChart(
             }
         }
 
-        Row(
+        Canvas(
             Modifier
                 .fillMaxWidth()
-                .padding(top = 2.dp),
-            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+                .padding(top = 2.dp)
+                .height(14.dp),
         ) {
-            listOf("100 Hz", "1 kHz", "10 kHz", "%.0f kHz".format(maxHz / 1000)).forEach {
-                Text(it, fontSize = 9.sp, color = palette.muted)
+            val gap = 4.dp.toPx()
+            val maxLabelLeft = (size.width - maxTickLayout.size.width).coerceAtLeast(0f)
+            var lastRight = Float.NEGATIVE_INFINITY
+            interiorTicks.forEach { (hz, layout) ->
+                val cx = ((log10(hz) - logMin) / (logMax - logMin)) * size.width
+                val maxAllowedLeft = (maxLabelLeft - layout.size.width - gap).coerceAtLeast(0f)
+                val left = (cx - layout.size.width / 2f).coerceIn(0f, maxAllowedLeft)
+                if (left >= lastRight + gap && left + layout.size.width + gap <= maxLabelLeft) {
+                    drawText(layout, topLeft = Offset(left, 0f))
+                    lastRight = left + layout.size.width
+                }
             }
+            drawText(maxTickLayout, topLeft = Offset(maxLabelLeft, 0f))
         }
 
         if (cutoffHz > 0) {
             Text(
-                "Dashed line: content stops at %.1f kHz".format(cutoffHz / 1000f),
+                "Dashed line: content stops at %.1f kHz".format(Locale.US, cutoffHz / 1000f),
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.muted,

@@ -1,10 +1,12 @@
 package com.harmony.app
 
 import android.app.Application
+import android.util.Log
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.harmony.domain.shuffle.SmartQueueManager
 import com.harmony.sync.analysis.LibraryAutoUpdater
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,15 +18,15 @@ class HarmonyApplication : Application(), Configuration.Provider, coil.ImageLoad
 
     /**
      * Artwork loader policy for large libraries:
-     *  - RGB_565: halves per-bitmap memory; artwork thumbnails don't need alpha
-     *    or 8-bit channels at list sizes.
+     *  - allowRgb565: halves per-bitmap memory for opaque thumbnails while
+     *    keeping hardware bitmaps and alpha support intact.
      *  - 25% memory cache: scrolling 20k rows must not evict-thrash.
      *  - Small disk cache: sources are LOCAL files already (ArtworkCache),
      *    so the disk layer only holds downsampled variants.
      */
     override fun newImageLoader(): coil.ImageLoader =
         coil.ImageLoader.Builder(this)
-            .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
+            .allowRgb565(true)
             .memoryCache {
                 coil.memory.MemoryCache.Builder(this)
                     .maxSizePercent(0.25)
@@ -48,7 +50,13 @@ class HarmonyApplication : Application(), Configuration.Provider, coil.ImageLoad
     @Inject lateinit var connectQueueBridge: ConnectQueueBridge
     @Inject lateinit var phoneLink: com.harmony.playback.service.connect.PhoneLink
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val appScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate +
+            CoroutineExceptionHandler { _, error ->
+                Log.e(TAG, "Unhandled coroutine exception in appScope", error)
+                com.harmony.core.common.crash.DiagnosticsLog.error("APP", "unhandled coroutine error", error)
+            },
+    )
 
     private fun versionLabel(): String = runCatching {
         val info = packageManager.getPackageInfo(packageName, 0)
@@ -65,7 +73,9 @@ class HarmonyApplication : Application(), Configuration.Provider, coil.ImageLoad
         // Crashes and caught errors go to a log the listener can open, copy and share
         // (Settings › Diagnostics log): Logcat is out of reach without a computer.
         com.harmony.core.common.crash.DiagnosticsLog.install(filesDir, versionLabel())
-        androidx.work.WorkManager.initialize(this, workManagerConfiguration)
+        if (!androidx.work.WorkManager.isInitialized()) {
+            androidx.work.WorkManager.initialize(this, workManagerConfiguration)
+        }
 
         // Kicks off: periodic maintenance + immediate scan/analyze + change watching.
         // Runtime permission gating happens in MainActivity (Phase 8); until
@@ -78,5 +88,9 @@ class HarmonyApplication : Application(), Configuration.Provider, coil.ImageLoad
         connectQueueBridge.start(appScope)
         // The phone link: a paired computer shows what plays here, and steers it.
         phoneLink.start(appScope)
+    }
+
+    private companion object {
+        const val TAG = "HarmonyApp"
     }
 }

@@ -10,20 +10,20 @@ private const val FOLDED_ALBUM_ARTIST = "LOWER(REPLACE(REPLACE(REPLACE(REPLACE(R
 
 private const val DIACRITIC_INSENSITIVE_ARTIST_SEARCH =
     """
-        SELECT MIN(s.id) AS id, names.name AS name,
-               COUNT(DISTINCT s.albumId) AS albumCount,
-               COUNT(DISTINCT s.id) AS songCount
+        SELECT MIN(names.id) AS id, names.name AS name,
+               COUNT(DISTINCT names.albumId) AS albumCount,
+               COUNT(DISTINCT names.id) AS songCount
         FROM (
-            SELECT DISTINCT TRIM(artist) AS name
+            SELECT id, albumId, TRIM(artist) AS name
             FROM songs_effective
             WHERE TRIM(artist) <> ''
-            UNION
-            SELECT DISTINCT TRIM(albumArtist) AS name
+            UNION ALL
+            SELECT id, albumId, TRIM(albumArtist) AS name
             FROM songs_effective
-            WHERE albumArtist IS NOT NULL AND TRIM(albumArtist) <> ''
+            WHERE albumArtist IS NOT NULL
+              AND TRIM(albumArtist) <> ''
+              AND TRIM(albumArtist) <> TRIM(artist)
         ) AS names
-        JOIN songs_effective s
-          ON TRIM(s.artist) = names.name OR TRIM(COALESCE(s.albumArtist, '')) = names.name
         WHERE """ + FOLDED_ARTIST_NAME + """ LIKE '%' || :q || '%' ESCAPE '\'
         GROUP BY names.name
         ORDER BY names.name COLLATE NOCASE
@@ -94,20 +94,20 @@ interface CollectionDao {
      */
     @Query(
         """
-        SELECT MIN(s.id) AS id, names.name AS name,
-               COUNT(DISTINCT s.albumId) AS albumCount,
-               COUNT(DISTINCT s.id) AS songCount
+        SELECT MIN(names.id) AS id, names.name AS name,
+               COUNT(DISTINCT names.albumId) AS albumCount,
+               COUNT(DISTINCT names.id) AS songCount
         FROM (
-            SELECT DISTINCT TRIM(artist) AS name
+            SELECT id, albumId, TRIM(artist) AS name
             FROM songs_effective
             WHERE TRIM(artist) <> ''
-            UNION
-            SELECT DISTINCT TRIM(albumArtist) AS name
+            UNION ALL
+            SELECT id, albumId, TRIM(albumArtist) AS name
             FROM songs_effective
-            WHERE albumArtist IS NOT NULL AND TRIM(albumArtist) <> ''
+            WHERE albumArtist IS NOT NULL
+              AND TRIM(albumArtist) <> ''
+              AND TRIM(albumArtist) <> TRIM(artist)
         ) AS names
-        JOIN songs_effective s
-          ON TRIM(s.artist) = names.name OR TRIM(COALESCE(s.albumArtist, '')) = names.name
         GROUP BY names.name
         ORDER BY names.name COLLATE NOCASE
         """
@@ -125,6 +125,18 @@ interface CollectionDao {
     @Query("SELECT COUNT(*) FROM albums")
     fun observeAlbumCount(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM artists")
+    @Query(
+        """
+        SELECT COUNT(*) FROM (
+            SELECT TRIM(artist) AS name
+            FROM songs_effective
+            WHERE TRIM(artist) <> ''
+            UNION
+            SELECT TRIM(albumArtist) AS name
+            FROM songs_effective
+            WHERE albumArtist IS NOT NULL AND TRIM(albumArtist) <> ''
+        )
+        """
+    )
     fun observeArtistCount(): Flow<Int>
 }

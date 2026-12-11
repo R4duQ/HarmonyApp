@@ -41,13 +41,18 @@ internal class SpotiFlacArtworkFetcher(
     private val cache = object : LinkedHashMap<String, ArtworkBytes>(4, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ArtworkBytes>?) = size > cacheEntries
     }
-    private val inFlight = HashMap<String, Any>()
+    private class InFlightGate(var waiters: Int = 0)
+
+    private val inFlight = HashMap<String, InFlightGate>()
 
     /** The cover at [url], or null when it cannot be had safely. */
     fun fetch(url: String): ArtworkBytes? {
         val key = url.trim()
+        synchronized(cache) { cache[key] }?.let { return it }
         // One request per URL at a time: the second caller waits and finds it in the cache.
-        val gate = synchronized(inFlight) { inFlight.getOrPut(key) { Any() } }
+        val gate = synchronized(inFlight) {
+            inFlight.getOrPut(key) { InFlightGate() }.also { it.waiters++ }
+        }
         try {
             synchronized(gate) {
                 synchronized(cache) { cache[key] }?.let { return it }
@@ -56,7 +61,12 @@ internal class SpotiFlacArtworkFetcher(
                 return fetched
             }
         } finally {
-            synchronized(inFlight) { inFlight.remove(key) }
+            synchronized(inFlight) {
+                gate.waiters--
+                if (gate.waiters <= 0 && inFlight[key] === gate) {
+                    inFlight.remove(key)
+                }
+            }
         }
     }
 

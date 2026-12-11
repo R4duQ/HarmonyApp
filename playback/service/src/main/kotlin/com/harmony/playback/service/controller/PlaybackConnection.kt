@@ -126,6 +126,7 @@ class PlaybackConnection @Inject constructor(
     private var playNextAnchorId: String? = null
     private var playNextRunLength = 0
     private val pendingLookups = mutableSetOf<String>()
+    private val unresolvableIds = mutableSetOf<String>()
 
     // -- Play-count tracking -------------------------------------------------
     private var trackingSongId: String? = null
@@ -213,6 +214,7 @@ class PlaybackConnection @Inject constructor(
                                 if (controller === disconnected) {
                                     onTrackTransition(null)
                                     controller = null
+                                    unresolvableIds.clear()
                                     tickerJob?.cancel()
                                     _playerState.value = _playerState.value.copy(isPlaying = false, isBuffering = false)
                                 }
@@ -222,6 +224,7 @@ class PlaybackConnection @Inject constructor(
                 built = connected
                 check(connected.isConnected)
                 controller = connected
+                unresolvableIds.clear()
                 connected.addListener(playerListener)
                 onTrackTransition(connected.currentMediaItem?.mediaId)
                 tickerJob?.cancel()
@@ -270,6 +273,7 @@ class PlaybackConnection @Inject constructor(
         connectionJob = null
         val c = controller ?: return
         controller = null
+        unresolvableIds.clear()
         onTrackTransition(null)
         tickerJob?.cancel()
         _playerState.value = _playerState.value.copy(isPlaying = false, isBuffering = false)
@@ -358,7 +362,7 @@ class PlaybackConnection @Inject constructor(
             val hasSubscribers = _playerState.subscriptionCount.value > 0
             if (_playerState.value.isPlaying) {
                 tickListenTime()
-                if (hasSubscribers) syncState()
+                if (hasSubscribers) syncPositionTick()
             }
             delay(if (hasSubscribers) POSITION_TICK_MS else IDLE_TICK_MS)
         }
@@ -450,15 +454,53 @@ class PlaybackConnection @Inject constructor(
     }
 
     private fun resolveMissing(ids: List<String>) {
-        val missing = ids.filter { it !in songCache && it !in pendingLookups }
+        val missing = ids.filter { it !in songCache && it !in pendingLookups && it !in unresolvableIds }
         if (missing.isEmpty()) return
         pendingLookups += missing
         scope.launch {
-            val found = libraryRepository.songsByIds(missing.mapNotNull { it.toLongOrNull() })
-            found.forEach { songCache[mediaIdFor(it)] = it }
-            pendingLookups -= missing.toSet()
+            val found = try {
+                libraryRepository.songsByIds(missing.mapNotNull { it.toLongOrNull() })
+            } finally {
+                pendingLookups -= missing.toSet()
+            }
+            val foundIds = HashSet<String>(found.size)
+            found.forEach { song ->
+                val key = mediaIdFor(song)
+                songCache[key] = song
+                foundIds += key
+            }
+            for (id in missing) {
+                if (id !in foundIds) unresolvableIds += id
+            }
             if (found.isNotEmpty()) syncState()
         }
+    }
+
+    private fun upcomingSongFor(c: MediaController, queueIndex: Int, positionMs: Long, durationMs: Long): Song? =
+        if (
+            localCrossfadeSeconds > 0 &&
+            durationMs > 0 &&
+            (durationMs - positionMs) <= localCrossfadeSeconds * 1000L &&
+            c.repeatMode != Player.REPEAT_MODE_ONE &&
+            c.nextMediaItemIndex in 0 until c.mediaItemCount &&
+            c.nextMediaItemIndex != queueIndex
+        ) {
+            songCache[c.getMediaItemAt(c.nextMediaItemIndex).mediaId]
+        } else null
+
+    /** Lightweight 500 ms tick: updates position/duration/upcomingSong without rebuilding the queue. */
+    private fun syncPositionTick() {
+        val c = controller ?: return
+        val positionMs = c.currentPosition.coerceAtLeast(0)
+        val durationMs = c.duration.coerceAtLeast(0)
+        val prev = _playerState.value
+        val upcomingSong = upcomingSongFor(c, c.currentMediaItemIndex, positionMs, durationMs)
+        if (prev.positionMs == positionMs && prev.durationMs == durationMs && prev.upcomingSong == upcomingSong) return
+        _playerState.value = prev.copy(
+            positionMs = positionMs,
+            durationMs = durationMs,
+            upcomingSong = upcomingSong,
+        )
     }
 
     private fun syncState() {
@@ -504,16 +546,7 @@ class PlaybackConnection @Inject constructor(
         } else {
             0
         }
-        val upcomingSong = if (
-            localCrossfadeSeconds > 0 &&
-            durationMs > 0 &&
-            (durationMs - positionMs) <= localCrossfadeSeconds * 1000L &&
-            c.repeatMode != Player.REPEAT_MODE_ONE &&
-            c.nextMediaItemIndex in 0 until c.mediaItemCount &&
-            c.nextMediaItemIndex != queueIndex
-        ) {
-            songCache[c.getMediaItemAt(c.nextMediaItemIndex).mediaId]
-        } else null
+        val upcomingSong = upcomingSongFor(c, queueIndex, positionMs, durationMs)
         _playerState.value = PlayerState(
             currentSong = c.currentMediaItem?.let { songCache[it.mediaId] },
             queue = queue,
@@ -554,6 +587,7 @@ class PlaybackConnection @Inject constructor(
         val keptItems = kept.map(c::getMediaItemAt)
         val keptSongs = keptItems.mapNotNull { songCache[it.mediaId] }
         songCache.clear()
+        unresolvableIds.clear()
         (songs + keptSongs).forEach { songCache[mediaIdFor(it)] = it }
         val items = songs.map(::toMediaItem)
         val cut = if (songs.isEmpty()) 0 else start + 1
@@ -824,10 +858,12 @@ class PlaybackConnection @Inject constructor(
     /** The player's media id of [song]: its library id, or for a computer's song or an online one its key. */
     private fun mediaIdFor(song: Song): String = RemoteSongs.keyOf(song.uri) ?: OnlineSongs.keyOf(song.uri) ?: song.id.toString()
 
-    /** The media id of the song whose id is [songId] (a computer's song is known by its key). */
-    private fun mediaIdOf(songId: Long): String =
-        if (RemoteSongs.isRemote(songId)) songCache.entries.firstOrNull { it.value.id == songId }?.key ?: songId.toString()
-        else songId.toString()
+    /** The media id of the song whose id is [songId] (remote and online songs are known by their keys). */
+    private fun mediaIdOf(songId: Long): String {
+        val plain = songId.toString()
+        if (songId >= 0 && plain in songCache) return plain
+        return songCache.entries.firstOrNull { it.value.id == songId }?.key ?: plain
+    }
 
     /** The shadow in step with the controller before a change at a position (one made elsewhere is matched up first). */
     private fun alignShadow(c: MediaController) {

@@ -94,7 +94,8 @@ internal object Mp4MetadataWriter {
 
         // The items already there stay, unless Harmony writes the same one.
         val written = items(tags, artwork)
-        val writtenTypes = written.map { it.first }.toSet()
+        val writtenTypes = written.filter { it.freeFormKey == null }.map { it.type }.toSet()
+        val writtenFreeFormKeys = written.mapNotNull { it.freeFormKey }.toSet()
         val kept = ByteArrayOutputStream()
         if (oldMeta != null) {
             val metaKids = children(moov, metaBodyStart(moov, oldMeta), oldMeta.end) ?: return null
@@ -104,14 +105,19 @@ internal object Mp4MetadataWriter {
             if (handler == "mdir") {
                 metaKids.firstOrNull { it.type == "ilst" }?.let { ilst ->
                     for (item in children(moov, ilst.bodyStart, ilst.end) ?: return null) {
-                        if (item.type !in writtenTypes) kept.write(moov, item.start, item.end - item.start)
+                        val replace = if (item.type == "----") {
+                            writtenFreeFormKeys.isNotEmpty() && freeFormKey(moov, item) in writtenFreeFormKeys
+                        } else {
+                            item.type in writtenTypes
+                        }
+                        if (!replace) kept.write(moov, item.start, item.end - item.start)
                     }
                 }
             }
         }
         if (written.isEmpty() && kept.size() == 0) return null
 
-        val ilst = box("ilst", kept.toByteArray() + written.fold(ByteArray(0)) { acc, item -> acc + item.second })
+        val ilst = box("ilst", kept.toByteArray() + written.fold(ByteArray(0)) { acc, item -> acc + item.bytes })
         val hdlr = box("hdlr", ByteArray(8) + latin1Bytes("mdir") + latin1Bytes("appl") + ByteArray(9))
         val meta = box("meta", ByteArray(4) + hdlr + ilst)
 
@@ -126,10 +132,26 @@ internal object Mp4MetadataWriter {
         return box("moov", body.toByteArray())
     }
 
-    private fun items(tags: FlacMetadataWriter.Tags, artwork: FlacMetadataWriter.Artwork?): List<Pair<String, ByteArray>> {
-        val out = mutableListOf<Pair<String, ByteArray>>()
+    private class WrittenItem(
+        val type: String,
+        val bytes: ByteArray,
+        val freeFormKey: Pair<String, String>? = null,
+    )
+
+    /** Reads the `(mean, name)` key of an iTunes free-form `"----"` item, or null if absent/malformed. */
+    private fun freeFormKey(bytes: ByteArray, item: Child): Pair<String, String>? {
+        val kids = children(bytes, item.bodyStart, item.end) ?: return null
+        val mean = kids.firstOrNull { it.type == "mean" && it.end - it.bodyStart >= 4 } ?: return null
+        val name = kids.firstOrNull { it.type == "name" && it.end - it.bodyStart >= 4 } ?: return null
+        val meanText = String(bytes, mean.bodyStart + 4, mean.end - mean.bodyStart - 4, StandardCharsets.UTF_8)
+        val nameText = String(bytes, name.bodyStart + 4, name.end - name.bodyStart - 4, StandardCharsets.UTF_8)
+        return meanText to nameText
+    }
+
+    private fun items(tags: FlacMetadataWriter.Tags, artwork: FlacMetadataWriter.Artwork?): List<WrittenItem> {
+        val out = mutableListOf<WrittenItem>()
         fun text(type: String, value: String) {
-            if (value.isNotBlank()) out += type to box(type, data(1, value.trim().toByteArray(StandardCharsets.UTF_8)))
+            if (value.isNotBlank()) out += WrittenItem(type, box(type, data(1, value.trim().toByteArray(StandardCharsets.UTF_8))))
         }
         text("©nam", tags.title)
         text("©ART", tags.artist)
@@ -137,20 +159,24 @@ internal object Mp4MetadataWriter {
         text("aART", tags.albumArtist)
         text("©day", tags.date)
         if (tags.trackNumber > 0) {
-            out += "trkn" to box("trkn", data(0, byteArrayOf(0, 0) + u16(tags.trackNumber) + u16(tags.totalTracks.coerceAtLeast(0)) + ByteArray(2)))
+            out += WrittenItem("trkn", box("trkn", data(0, byteArrayOf(0, 0) + u16(tags.trackNumber) + u16(tags.totalTracks.coerceAtLeast(0)) + ByteArray(2))))
         }
         if (tags.discNumber > 0) {
-            out += "disk" to box("disk", data(0, byteArrayOf(0, 0) + u16(tags.discNumber) + u16(tags.totalDiscs.coerceAtLeast(0))))
+            out += WrittenItem("disk", box("disk", data(0, byteArrayOf(0, 0) + u16(tags.discNumber) + u16(tags.totalDiscs.coerceAtLeast(0)))))
         }
         if (artwork != null && artwork.bytes.isNotEmpty()) {
             val type = if (artwork.mimeType == "image/png") 14 else 13
-            out += "covr" to box("covr", data(type, artwork.bytes))
+            out += WrittenItem("covr", box("covr", data(type, artwork.bytes)))
         }
         if (tags.isrc.isNotBlank()) {
             // A free-form item: com.apple.iTunes:ISRC.
             val mean = box("mean", ByteArray(4) + latin1Bytes("com.apple.iTunes"))
             val name = box("name", ByteArray(4) + latin1Bytes("ISRC"))
-            out += "----" to box("----", mean + name + data(1, tags.isrc.trim().toByteArray(StandardCharsets.UTF_8)))
+            out += WrittenItem(
+                type = "----",
+                bytes = box("----", mean + name + data(1, tags.isrc.trim().toByteArray(StandardCharsets.UTF_8))),
+                freeFormKey = "com.apple.iTunes" to "ISRC",
+            )
         }
         return out
     }

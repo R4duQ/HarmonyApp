@@ -40,6 +40,7 @@ class ScanLibraryUseCase @Inject constructor(
             // scan that could never remove a deleted song.
             val known = writer.currentScanKeys()
             val pending = ArrayList<com.harmony.domain.library.model.ScannedTrack>(BATCH_SIZE)
+            var removedAny = false
 
             scanner.scan(known, force = force).collect { event ->
                 when (event) {
@@ -50,15 +51,18 @@ class ScanLibraryUseCase @Inject constructor(
                             pending.clear()
                         }
                     }
-                    is ScanEvent.TracksRemoved -> writer.removeByUris(event.uris)
+                    is ScanEvent.TracksRemoved -> {
+                        if (event.uris.isNotEmpty()) removedAny = true
+                        writer.removeByUris(event.uris)
+                    }
                     is ScanEvent.Completed -> {
                         // A collector may stop at Completed. Commit the final partial batch first.
                         if (pending.isNotEmpty()) {
                             writer.upsert(pending.toList())
                             pending.clear()
                         }
-                        // Files read again may have moved to another album or artist row.
-                        if (event.updated > 0) writer.pruneOrphans()
+                        // Files read again or removed may leave empty album or artist rows behind.
+                        if (event.updated > 0 || event.removed > 0 || removedAny) writer.pruneOrphans()
                     }
                     else -> Unit
                 }

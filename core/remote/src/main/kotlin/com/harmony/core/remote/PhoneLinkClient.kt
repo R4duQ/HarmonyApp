@@ -2,6 +2,7 @@ package com.harmony.core.remote
 
 import com.harmony.core.remote.queue.Backoff
 import java.io.IOException
+import java.util.Locale
 
 /**
  * The phone's half of the phone link ([PhoneLinkPaths]), to one computer.
@@ -38,7 +39,9 @@ class PhoneLinkClient(
     @Volatile var state: State = State.CONNECTING
         private set
     private var poked = true
-    private var failingSince = 0L
+    private var failingSince: Long? = null
+    private val stateQueue = ArrayDeque<State>()
+    private var notifyingState = false
     private var sender: Thread? = null
     private var poller: Thread? = null
 
@@ -57,21 +60,39 @@ class PhoneLinkClient(
     private fun sendLoop() {
         val backoff = Backoff(capMs = 4_000)
         var lastSent: PhoneNowPlaying? = null
-        var lastAt = 0L
+        var hasSent = false
+        var lastAt = now()
+        var waitForPoke = false
         while (!closed) {
-            synchronized(lock) {
-                val due = lastAt + heartbeatMs - now()
-                if (!poked && due > 0) lock.wait(due)
-                poked = false
+            try {
+                synchronized(lock) {
+                    if (!poked) {
+                        if (waitForPoke) {
+                            lock.wait(heartbeatMs.coerceAtLeast(1))
+                        } else if (hasSent) {
+                            val due = heartbeatMs - (now() - lastAt)
+                            if (due > 0) lock.wait(due)
+                        }
+                    }
+                    poked = false
+                }
+            } catch (_: InterruptedException) {
+                if (closed) break
             }
             if (closed) break
-            val np = snapshot() ?: continue
+            val np = snapshot()
+            if (np == null) {
+                waitForPoke = true
+                continue
+            }
+            waitForPoke = false
             // A heartbeat goes even when nothing changed; a change goes at once.
-            if (np == lastSent && now() - lastAt < heartbeatMs) continue
+            if (hasSent && np == lastSent && now() - lastAt < heartbeatMs) continue
             try {
                 client.linkState(np)
                 lastSent = np
                 lastAt = now()
+                hasSent = true
                 ok()
                 backoff.reset()
             } catch (e: Exception) {
@@ -87,15 +108,22 @@ class PhoneLinkClient(
         var mark = -1L
         while (!closed) {
             try {
-                val answer = client.linkCommands(mark, if (mark < 0) 0 else waitMs)
+                val requestedWait = if (mark < 0) 0L else waitMs
+                val t0 = now()
+                val answer = client.linkCommands(mark, requestedWait)
                 if (closed) break
                 ok()
                 backoff.reset()
                 answer.commands.filter { it.seq > mark }.forEach { c ->
-                    log("link: ${c.action.name.lowercase()}${c.positionMs?.let { " $it ms" } ?: ""}")
+                    log("link: ${c.action.name.lowercase(Locale.ROOT)}${c.positionMs?.let { " $it ms" } ?: ""}")
                     runCatching { onCommand(c) }
                 }
                 mark = answer.latest
+                if (requestedWait > 0L && answer.commands.isEmpty()) {
+                    val elapsed = now() - t0
+                    val minPace = minOf(requestedWait, MIN_EMPTY_POLL_MS)
+                    if (elapsed < minPace) sleep(minPace - elapsed)
+                }
             } catch (e: Exception) {
                 if (!failed(e)) break
                 // Come back from where the computer is now: presses made meanwhile have waited there.
@@ -104,56 +132,99 @@ class PhoneLinkClient(
         }
     }
 
-    private fun ok() = synchronized(lock) {
-        failingSince = 0L
-        set(State.LINKED)
+    private fun ok() {
+        synchronized(lock) {
+            failingSince = null
+            enqueueStateLocked(State.LINKED)
+        }
+        drainStates()
     }
 
     /** False when the link is over (refused, unsupported, given up, closed). */
     private fun failed(e: Exception): Boolean {
         if (closed) return false
         val http = (e as? IOException)?.message.orEmpty()
-        return synchronized(lock) {
+        val keepGoing = synchronized(lock) {
             when {
-                e is ConnectRefused -> { set(State.REFUSED); closed = true; lock.notifyAll(); false }
-                http.startsWith("HTTP 404") -> { set(State.UNSUPPORTED); closed = true; lock.notifyAll(); false }
+                e is ConnectRefused -> { enqueueStateLocked(State.REFUSED); closed = true; lock.notifyAll(); false }
+                http.startsWith("HTTP 404") -> { enqueueStateLocked(State.UNSUPPORTED); closed = true; lock.notifyAll(); false }
                 else -> {
                     val t = now()
-                    if (failingSince == 0L) failingSince = t
-                    if (t - failingSince >= giveUpAfterMs) {
-                        log("link: no answer for ${t - failingSince} ms, giving up (${e.message})")
-                        set(State.LOST); closed = true; lock.notifyAll(); false
+                    val since = failingSince ?: t.also { failingSince = it }
+                    if (t - since >= giveUpAfterMs) {
+                        log("link: no answer for ${t - since} ms, giving up (${e.message})")
+                        enqueueStateLocked(State.LOST); closed = true; lock.notifyAll(); false
                     } else {
-                        set(State.RECONNECTING); true
+                        enqueueStateLocked(State.RECONNECTING); true
+                    }
+                }
+            }
+        }
+        drainStates()
+        return keepGoing
+    }
+
+    private fun enqueueStateLocked(s: State) {
+        if (state == s || state == State.CLOSED) return
+        state = s
+        stateQueue.addLast(s)
+    }
+
+    private fun drainStates() {
+        var next: State? = synchronized(lock) {
+            if (notifyingState || stateQueue.isEmpty()) return
+            notifyingState = true
+            stateQueue.removeFirst()
+        }
+        while (next != null) {
+            var delivered = false
+            try {
+                onState(next)
+                delivered = true
+            } finally {
+                next = synchronized(lock) {
+                    if (!delivered || stateQueue.isEmpty()) {
+                        notifyingState = false
+                        null
+                    } else {
+                        stateQueue.removeFirst()
                     }
                 }
             }
         }
     }
 
-    private fun set(s: State) {
-        if (state == s || state == State.CLOSED) return
-        state = s
-        onState(s)
+    private fun sleep(ms: Long) {
+        if (ms <= 0L) return
+        try {
+            synchronized(lock) { if (!closed) lock.wait(ms) }
+        } catch (_: InterruptedException) {
+            // Closing.
+        }
     }
-
-    private fun sleep(ms: Long) = synchronized(lock) { if (!closed) lock.wait(ms) }
 
     private fun now() = System.nanoTime() / 1_000_000
 
     /** Stops both threads and tells the computer (best effort, off the caller's thread). */
     override fun close() {
-        val was = synchronized(lock) {
+        val was: State
+        val s: Thread?
+        val p: Thread?
+        synchronized(lock) {
             if (closed && state == State.CLOSED) return
-            val before = state
+            was = state
             closed = true
+            s = sender
+            p = poller
+            enqueueStateLocked(State.CLOSED)
             lock.notifyAll()
-            before
         }
+        s?.let { it.interrupt(); client.cancelThread(it) }
+        p?.let { it.interrupt(); client.cancelThread(it) }
         if (was == State.LINKED || was == State.RECONNECTING || was == State.CONNECTING) {
             Thread({ client.linkEnd() }, "harmony-link-end").apply { isDaemon = true; start() }
         }
-        synchronized(lock) { set(State.CLOSED) }
+        drainStates()
     }
 
     companion object {
@@ -161,5 +232,7 @@ class PhoneLinkClient(
         const val HEARTBEAT_MS = 4_000L
         /** How long the computer may stay out of reach before the phone looks for it again. */
         const val GIVE_UP_AFTER_MS = 20_000L
+        /** Floor between empty long-poll responses so a server returning early can never cause a spin. */
+        private const val MIN_EMPTY_POLL_MS = 500L
     }
 }

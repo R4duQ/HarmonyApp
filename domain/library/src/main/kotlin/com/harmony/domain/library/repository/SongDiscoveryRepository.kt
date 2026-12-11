@@ -2,11 +2,10 @@ package com.harmony.domain.library.repository
 
 import com.harmony.core.model.Song
 import com.harmony.domain.library.discovery.DiscoveryDraft
+import com.harmony.domain.library.discovery.Genres
 import com.harmony.domain.library.discovery.TasteFeedback
 import com.harmony.domain.library.discovery.TrackIdentity
 import kotlinx.coroutines.flow.StateFlow
-import java.text.Normalizer
-import java.util.Locale
 import kotlin.random.Random
 
 data class DiscoveryFilter(
@@ -93,10 +92,7 @@ interface SongDiscoveryRepository {
 /** Pure, deterministic policies shared by Discover, the worker and tests. */
 object DiscoveryRules {
     const val TARGET = 50
-    private val marks = Regex("\\p{M}+")
-    private val separators = Regex("[^\\p{L}\\p{N}]+")
-    fun normalize(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFD)
-        .replace(marks, "").lowercase(Locale.ROOT).replace(separators, " ").trim()
+    fun normalize(value: String): String = TrackIdentity.normalize(value)
 
     fun sameRecording(a: DiscoverySong, b: DiscoverySong): Boolean =
         a.key == b.key || TrackIdentity.same(a.track, b.track)
@@ -105,10 +101,16 @@ object DiscoveryRules {
         s.artworkUri.orEmpty(), genres = s.genre?.let { setOf(it) }.orEmpty(), localUri = s.uri)
 
     /** Same recording by URI, or by identity with a known local duration (files carry no ISRC here). */
-    fun localMatch(track: DiscoverySong, songs: List<Song>): Song? = songs.asSequence()
-        .filter { track.localUri == it.uri || (it.durationMs > 0 &&
-            TrackIdentity.same(track.track.copy(isrc = null), TrackIdentity.of(it.title, it.artist, it.durationMs))) }
-        .sortedByDescending { it.uri == track.localUri }.firstOrNull()
+    fun localMatch(track: DiscoverySong, songs: List<Song>): Song? {
+        val localUri = track.localUri
+        if (localUri != null) {
+            songs.firstOrNull { it.uri == localUri }?.let { return it }
+        }
+        val probe = track.track.copy(isrc = null)
+        return songs.firstOrNull {
+            it.durationMs > 0 && TrackIdentity.same(probe, TrackIdentity.of(it.title, it.artist, it.durationMs))
+        }
+    }
 
     /** All songs of the batch, readable and indexed, in batch order; null while any is missing. */
     fun readyPlaylistIds(batch: DiscoveryBatch, library: List<Song>, readableUris: Set<String>): List<Long>? {
@@ -142,10 +144,11 @@ object DiscoveryRules {
         val result = ArrayList<DiscoverySong>()
         val ids = HashSet<String>(); val isrcs = HashSet<String>()
         for (s in songs) {
-            if (s.key in ids || (!s.isrc.isNullOrBlank() && s.isrc in isrcs)) continue
+            val isrc = s.track.isrc
+            if (s.key in ids || (isrc != null && isrc in isrcs)) continue
             val group = groups.getOrPut(s.identity) { mutableListOf() }
             if (group.none { sameRecording(it, s) }) {
-                group += s; result += s; ids += s.key; s.isrc?.takeIf { it.isNotBlank() }?.let { isrcs += it }
+                group += s; result += s; ids += s.key; isrc?.let { isrcs += it }
             }
         }
         return result
@@ -153,12 +156,9 @@ object DiscoveryRules {
 
     fun genreMatches(song: DiscoverySong, genre: String): Boolean {
         if (genre.isBlank()) return true
-        fun family(g: String): String = when (val n = normalize(g)) {
-            "hip hop", "rap", "hip hop rap", "rap hip hop" -> "rap"
-            "r b", "r b soul", "rnb", "rnb soul" -> "soul"
-            else -> n
-        }
-        return song.genres.any { family(it) == family(genre) || normalize(it).contains(normalize(genre)) }
+        val targetFamily = Genres.family(genre)
+        val targetNorm = normalize(genre)
+        return song.genres.any { Genres.family(it) == targetFamily || normalize(it).contains(targetNorm) }
     }
 
     /** Bounded pool; learned artist/genre affinity + 30% exploration + source and artist diversity.
@@ -166,13 +166,16 @@ object DiscoveryRules {
     fun select(pool: List<DiscoverySong>, state: SongDiscoveryState, random: Random): DiscoverySong? {
         val seen = state.votes.groupBy { it.song.identity }
         val keys = state.votes.mapTo(HashSet()) { it.song.key }
-        val isrcs = state.votes.mapNotNullTo(HashSet()) { it.song.isrc?.takeIf(String::isNotBlank) }
-        val eligible = deduplicate(pool.take(800)).filter { song -> song.key !in keys &&
-            (song.isrc.isNullOrBlank() || song.isrc !in isrcs) &&
-            seen[song.identity].orEmpty().none { sameRecording(it.song, song) } &&
-            state.likes.none { sameRecording(it, song) } && genreMatches(song, state.filter.genre) &&
-            (!state.filter.artistCountryOnly || (song.artistCountry.isNotBlank() &&
-                (state.filter.country.isBlank() || song.artistCountry == state.filter.country))) }
+        val isrcs = state.votes.mapNotNullTo(HashSet()) { it.song.track.isrc }
+        val eligible = deduplicate(pool.take(800)).filter { song ->
+            val isrc = song.track.isrc
+            song.key !in keys &&
+                (isrc == null || isrc !in isrcs) &&
+                seen[song.identity].orEmpty().none { sameRecording(it.song, song) } &&
+                state.likes.none { sameRecording(it, song) } && genreMatches(song, state.filter.genre) &&
+                (!state.filter.artistCountryOnly || (song.artistCountry.isNotBlank() &&
+                    (state.filter.country.isBlank() || song.artistCountry == state.filter.country)))
+        }
         if (eligible.isEmpty()) return null
         val recent = state.votes.takeLast(3).map { normalize(it.song.artist) }
         val diverse = eligible.filter { normalize(it.artist) !in recent }.ifEmpty { eligible }

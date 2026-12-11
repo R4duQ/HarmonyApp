@@ -15,8 +15,10 @@ import javax.inject.Singleton
 /**
  * All enqueue policy in one place.
  *
- * Unique-work names mean triggers coalesce: a burst of content-change events
- * while a run is active queues exactly one follow-up run (APPEND), and the
+ * Unique-work names mean triggers coordinate cleanly: bursts of content-change
+ * events are debounced upstream by [LibraryAutoUpdater], and a change arriving
+ * while a run is already active queues one follow-up run (APPEND_OR_REPLACE)
+ * so new or deleted files aren't missed until the next periodic scan. The
  * periodic safety net never doubles up (KEEP).
  */
 @Singleton

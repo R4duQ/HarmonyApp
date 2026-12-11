@@ -18,6 +18,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -50,8 +51,20 @@ class PlayerViewModel @Inject constructor(
 
     val playerState: StateFlow<PlayerState> = playback.playerState
 
+    /**
+     * Player state with 500 ms [PlayerState.positionMs] ticks filtered out, so
+     * screens that don't display elapsed time (like QueueSheet) don't recompose
+     * twice a second during playback.
+     */
+    val queueSheetState: StateFlow<PlayerState> = playback.playerState
+        .distinctUntilChanged { old, new ->
+            old.copy(positionMs = 0L) == new.copy(positionMs = 0L)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), playback.playerState.value)
+
     val isCurrentFavorite: StateFlow<Boolean> = playback.playerState
         .map { it.currentSong?.id }
+        .distinctUntilChanged()
         // A computer's song in the queue (below zero) isn't in the library, so it can't be a favourite.
         .flatMapLatest { id -> if (id == null || id < 0) flowOf(false) else favorites.observeIsFavorite(id) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
@@ -124,9 +137,19 @@ class PlayerViewModel @Inject constructor(
 
     /** Live preview of what the actual playback queue will play next. */
     val smartQueuePreview: StateFlow<List<Song>> = playback.playerState
+        .distinctUntilChanged { old, new ->
+            old.shuffleMode == new.shuffleMode &&
+                old.queueIndex == new.queueIndex &&
+                old.queue == new.queue
+        }
         .map { state ->
             if (state.shuffleMode == ShuffleMode.SMART || state.shuffleMode == ShuffleMode.JOURNEY) {
-                state.queue.drop((state.queueIndex + 1).coerceAtLeast(0)).take(4)
+                val start = (state.queueIndex + 1).coerceAtLeast(0)
+                if (start < state.queue.size) {
+                    state.queue.subList(start, minOf(start + 4, state.queue.size)).toList()
+                } else {
+                    emptyList()
+                }
             } else {
                 emptyList()
             }

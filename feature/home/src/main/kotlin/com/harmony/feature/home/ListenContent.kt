@@ -191,7 +191,7 @@ fun ListenContent(
             }
         }
 
-        if (state.recentAlbums.isNotEmpty() || state.recentlyPlayed.isNotEmpty()) {
+        if (state.recentlyPlayed.isNotEmpty()) {
             item("recent") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     RoomSectionTitle(stringResource(R.string.listen_recently_played), Modifier.padding(horizontal = 16.dp))
@@ -199,14 +199,24 @@ fun ListenContent(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        if (state.recentAlbums.isNotEmpty()) {
-                            items(state.recentAlbums, key = { "a${it.id}" }) { album ->
-                                CoverTile(album.title, album.artist, album.artworkUri) { actions.onOpenAlbum(album.id) }
-                            }
-                        } else {
-                            items(state.recentlyPlayed, key = { "s${it.id}" }) { song ->
-                                CoverTile(song.title, song.artist, song.artworkUri) { actions.onPlayRecent(song) }
-                            }
+                        items(state.recentlyPlayed, key = { "s${it.id}" }) { song ->
+                            CoverTile(song.title, song.artist, song.artworkUri) { actions.onPlayRecent(song) }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (state.recentAlbums.isNotEmpty()) {
+            item("recent-added") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    RoomSectionTitle(stringResource(R.string.listen_smart_recently_added), Modifier.padding(horizontal = 16.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(state.recentAlbums, key = { "a${it.id}" }) { album ->
+                            CoverTile(album.title, album.artist, album.artworkUri) { actions.onOpenAlbum(album.id) }
                         }
                     }
                 }

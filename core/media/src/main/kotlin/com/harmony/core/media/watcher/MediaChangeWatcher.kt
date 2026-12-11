@@ -1,7 +1,11 @@
 package com.harmony.core.media.watcher
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.database.ContentObserver
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -52,22 +56,32 @@ class MediaChangeWatcher @Inject constructor(
             observer,
         )
 
-       val mountReceiver = object : android.content.BroadcastReceiver() {
-    override fun onReceive(c: Context?, intent: android.content.Intent?) {
-        trySend(Unit)
-    }
-}
-        val filter = android.content.IntentFilter().apply {
-            addAction(android.content.Intent.ACTION_MEDIA_MOUNTED)
-            addAction(android.content.Intent.ACTION_MEDIA_UNMOUNTED)
-            addAction(android.content.Intent.ACTION_MEDIA_EJECT)
+        val mountReceiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                trySend(Unit)
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_MEDIA_MOUNTED)
+            addAction(Intent.ACTION_MEDIA_UNMOUNTED)
+            addAction(Intent.ACTION_MEDIA_EJECT)
             addDataScheme("file")
         }
-        context.registerReceiver(mountReceiver, filter)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(mountReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                context.registerReceiver(mountReceiver, filter)
+            }
+        } catch (t: Throwable) {
+            runCatching { context.contentResolver.unregisterContentObserver(observer) }
+            throw t
+        }
 
         awaitClose {
-            context.contentResolver.unregisterContentObserver(observer)
-            context.unregisterReceiver(mountReceiver)
+            runCatching { context.contentResolver.unregisterContentObserver(observer) }
+            runCatching { context.unregisterReceiver(mountReceiver) }
         }
     }.debounce(DEBOUNCE_MS)
 

@@ -50,7 +50,16 @@ class GeminiNanoGuesser @Inject constructor() : SongGuesser {
             note("no client")
             return@withLock emptyList()
         }
-        when (val status = runCatching { m.checkStatus() }.getOrDefault(FeatureStatus.UNAVAILABLE)) {
+        val status = try {
+            m.checkStatus()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Transient check failure: skip this guess without permanently disabling Gemini Nano.
+            note("status check failed (${e.javaClass.simpleName})")
+            return@withLock emptyList()
+        }
+        when (status) {
             FeatureStatus.AVAILABLE -> Unit
             FeatureStatus.DOWNLOADABLE -> {
                 startDownload(m)
@@ -60,10 +69,14 @@ class GeminiNanoGuesser @Inject constructor() : SongGuesser {
                 note("model downloading")
                 return@withLock emptyList()
             }
-            else -> {
+            FeatureStatus.UNAVAILABLE -> {
                 // This phone has no Gemini Nano: not asked again until the app restarts.
                 unavailable = true
                 note("unavailable (status $status)")
+                return@withLock emptyList()
+            }
+            else -> {
+                note("not ready (status $status)")
                 return@withLock emptyList()
             }
         }
@@ -90,8 +103,15 @@ class GeminiNanoGuesser @Inject constructor() : SongGuesser {
         if (!downloadStarted.compareAndSet(false, true)) return
         note("model downloadable: downloading")
         background.launch {
-            runCatching { m.download().collect { } }
-                .onFailure { downloadStarted.set(false); note("download failed (${it.javaClass.simpleName})") }
+            try {
+                m.download().collect { }
+            } catch (e: CancellationException) {
+                downloadStarted.set(false)
+                throw e
+            } catch (e: Exception) {
+                downloadStarted.set(false)
+                note("download failed (${e.javaClass.simpleName})")
+            }
         }
     }
 

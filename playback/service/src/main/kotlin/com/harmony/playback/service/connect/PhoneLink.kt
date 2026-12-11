@@ -21,6 +21,7 @@ import com.harmony.domain.playback.PhoneLinkController
 import com.harmony.domain.playback.PhoneLinkStatus
 import com.harmony.domain.playback.PlaybackController
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +41,7 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -77,9 +79,8 @@ class PhoneLink @Inject constructor(
     /** Computers that answered "no such thing": an older Harmony, left alone until the app restarts. */
     private val unsupported = java.util.Collections.synchronizedSet(HashSet<String>())
 
-    /** The cover server for linked computers, and the covers shared so far (by song). */
+    /** The cover server for linked computers. */
     private val files = PhoneFileServer(context)
-    private val coverUrls = HashMap<Long, String?>()
 
     /** The library as a linked computer lists it: the JSON served, its version, and the songs by id (for covers). */
     @Volatile private var libraryJson: ByteArray? = null
@@ -89,11 +90,14 @@ class PhoneLink @Inject constructor(
     /** Tells the link now running that something changed (the library's version). */
     @Volatile private var pokeLink: (() -> Unit)? = null
 
-    /** What the phone plays, kept by the main thread; read by the link's sender thread. */
-    @Volatile private var snapshot: PhoneNowPlaying? = null
-    /** The position at [anchorAt] (elapsed realtime), moving on from there while playing. */
-    @Volatile private var anchorMs = 0L
-    @Volatile private var anchorAt = 0L
+    /** Immutable snapshot + position anchor, updated atomically on the main thread and read by the sender thread. */
+    private class AnchoredSnapshot(
+        val nowPlaying: PhoneNowPlaying,
+        val anchorMs: Long,
+        val anchorAt: Long,
+    )
+
+    @Volatile private var anchored: AnchoredSnapshot? = null
 
     override fun setEnabled(on: Boolean) {
         prefs.edit().putBoolean(KEY_ENABLED, on).apply()
@@ -183,6 +187,11 @@ class PhoneLink @Inject constructor(
         val wasLinked = java.util.concurrent.atomic.AtomicBoolean(false)
         val host = withContext(Dispatchers.IO) { runCatching { localAddressToward(pc.host) }.getOrNull() } ?: return@coroutineScope false
         withContext(Dispatchers.IO) { files.start() }
+        // Scoped to this link (and its host/port) and bounded to match PhoneFileServer's LRU cap.
+        val coverUrls = object : LinkedHashMap<Long, String?>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, String?>?): Boolean =
+                size > MAX_COVER_URLS
+        }
         // The library for the computer's Phone pages: served from here, its version sent with what plays.
         files.library = { libraryJson }
         files.coverOf = { id -> librarySongs[id]?.let(::cover) }
@@ -201,7 +210,16 @@ class PhoneLink @Inject constructor(
         val link = PhoneLinkClient(
             client,
             snapshot = { current() },
-            onCommand = { c -> launch(Dispatchers.Main.immediate) { runCatching { act(c) } } },
+            onCommand = { c ->
+                launch(Dispatchers.Main.immediate) {
+                    try {
+                        act(c)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                    }
+                }
+            },
             onState = { s ->
                 when (s) {
                     PhoneLinkClient.State.LINKED -> {
@@ -217,14 +235,14 @@ class PhoneLink @Inject constructor(
                     PhoneLinkClient.State.LOST, PhoneLinkClient.State.REFUSED, PhoneLinkClient.State.CLOSED -> ended.complete(s)
                     PhoneLinkClient.State.CONNECTING -> Unit
                 }
-                ConnectDiagnostics.log("link ${pc.name}: ${s.name.lowercase()}")
+                ConnectDiagnostics.log("link ${pc.name}: ${s.name.lowercase(Locale.ROOT)}")
             },
             log = { ConnectDiagnostics.log(it) },
         )
         // Keep the snapshot current and tell the computer about every change.
         val watcher = launch(Dispatchers.Main.immediate) {
             playback.playerState.collect { state ->
-                update(state, host)
+                update(state, host, coverUrls)
                 link.poke()
             }
         }
@@ -237,24 +255,36 @@ class PhoneLink @Inject constructor(
             libraryWatch.cancel()
             offer = null
             pokeLink = null
+            anchored = null
+            files.library = null
+            files.coverOf = null
             _queueClient.value = null
-            withContext(NonCancellable + Dispatchers.IO) { link.close() }
+            withContext(NonCancellable + Dispatchers.IO) {
+                libraryWatch.join()
+                libraryJson = null
+                librarySongs = emptyMap()
+                link.close()
+            }
         }
         wasLinked.get()
     }
 
     /** The snapshot from the player, on the main thread; the cover is fetched off it and sent when ready. */
-    private suspend fun update(state: PlayerState, host: String) {
+    private suspend fun update(state: PlayerState, host: String, coverUrls: MutableMap<Long, String?>) {
         val song = state.currentSong
-        anchorMs = connect.phonePositionMs() ?: state.positionMs
-        anchorAt = SystemClock.elapsedRealtime()
         val art = song?.let { s ->
-            if (coverUrls.containsKey(s.id)) coverUrls[s.id]
-            else withContext(Dispatchers.IO) { runCatching { cover(s)?.let { files.shareCover(s.id.toString(), it, host) } }.getOrNull() }
-                .also { coverUrls[s.id] = it; if (coverUrls.size > 64) coverUrls.remove(coverUrls.keys.first()) }
+            if (coverUrls.containsKey(s.id)) {
+                coverUrls[s.id]
+            } else {
+                withContext(Dispatchers.IO) {
+                    runCatching { cover(s)?.let { files.shareCover(s.id.toString(), it, host) } }.getOrNull()
+                }.also { coverUrls[s.id] = it }
+            }
         }
+        val posMs = connect.phonePositionMs() ?: state.positionMs
+        val nowAt = SystemClock.elapsedRealtime()
         val duration = state.durationMs.takeIf { it > 0 } ?: song?.durationMs ?: 0L
-        snapshot = PhoneNowPlaying(
+        val np = PhoneNowPlaying(
             phoneName = connect.phoneName(),
             track = song?.let {
                 RemoteTrack(
@@ -262,7 +292,7 @@ class PhoneLink @Inject constructor(
                     durationMs = duration, url = "", artUrl = art, key = "dev:${connect.deviceId}:${it.id}",
                 )
             },
-            positionMs = anchorMs,
+            positionMs = posMs,
             durationMs = duration,
             playing = state.isPlaying,
             shuffle = state.shuffleMode != ShuffleMode.OFF,
@@ -274,13 +304,15 @@ class PhoneLink @Inject constructor(
             hasPrevious = true,
             hasNext = state.queueIndex < state.queue.lastIndex || state.repeatMode != RepeatMode.OFF,
         )
+        anchored = AnchoredSnapshot(np, posMs, nowAt)
     }
 
     /** The snapshot with the position as it is now (called on the sender thread). */
     private fun current(): PhoneNowPlaying? {
-        val np = snapshot ?: return null
-        val moved = if (np.playing) SystemClock.elapsedRealtime() - anchorAt else 0L
-        val at = anchorMs + moved.coerceAtLeast(0)
+        val snap = anchored ?: return null
+        val np = snap.nowPlaying
+        val moved = if (np.playing) SystemClock.elapsedRealtime() - snap.anchorAt else 0L
+        val at = snap.anchorMs + moved.coerceAtLeast(0)
         return np.copy(positionMs = if (np.durationMs > 0) at.coerceAtMost(np.durationMs) else at, library = offer)
     }
 
@@ -329,8 +361,8 @@ class PhoneLink @Inject constructor(
 
     /** "FLAC 24/96", "MP3 320", from the file's extension and what the scan read. */
     private fun qualityOf(s: Song): String? {
-        val ext = s.uri.substringAfterLast('.', "").substringBefore('?').uppercase().takeIf { it.length in 2..4 } ?: return null
-        val rate = s.sampleRateHz?.takeIf { it > 0 }?.let { hz -> if (hz % 1000 == 0) "${hz / 1000}" else "%.1f".format(java.util.Locale.ROOT, hz / 1000.0) }
+        val ext = s.uri.substringAfterLast('.', "").substringBefore('?').uppercase(Locale.ROOT).takeIf { it.length in 2..4 } ?: return null
+        val rate = s.sampleRateHz?.takeIf { it > 0 }?.let { hz -> if (hz % 1000 == 0) "${hz / 1000}" else "%.1f".format(Locale.ROOT, hz / 1000.0) }
         return when {
             ext in LOSSLESS && s.bitDepth != null && rate != null -> "$ext ${s.bitDepth}/$rate"
             s.bitrateKbps != null && ext !in LOSSLESS -> "$ext ${s.bitrateKbps}"
@@ -363,6 +395,7 @@ class PhoneLink @Inject constructor(
         const val FIRST_RETRY_MS = 5_000L
         const val MAX_RETRY_MS = 60_000L
         const val MAX_COVER_BYTES = 2_000_000
+        const val MAX_COVER_URLS = 48
         val LOSSLESS = setOf("FLAC", "WAV", "ALAC", "AIFF", "APE", "WV")
     }
 }

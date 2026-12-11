@@ -29,7 +29,19 @@ interface AnalysisDao {
     @Query("SELECT songId, embeddingBlob FROM analysis_results")
     suspend fun allEmbeddings(): List<EmbeddingRow>
 
-    data class EmbeddingRow(val songId: Long, val embeddingBlob: ByteArray)
+    data class EmbeddingRow(val songId: Long, val embeddingBlob: ByteArray) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is EmbeddingRow) return false
+            return songId == other.songId && embeddingBlob.contentEquals(other.embeddingBlob)
+        }
+
+        override fun hashCode(): Int {
+            var result = songId.hashCode()
+            result = 31 * result + embeddingBlob.contentHashCode()
+            return result
+        }
+    }
 
     /**
      * Everything the similarity index needs, as one observable query: it
@@ -71,6 +83,45 @@ interface AnalysisDao {
             energy, danceability, acousticness, instrumentalness, brightness,
             warmth, aggressiveness, calmness, happiness, sadness, tension,
         )
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is IndexRow) return false
+            return songId == other.songId &&
+                embeddingBlob.contentEquals(other.embeddingBlob) &&
+                energy == other.energy &&
+                bpm == other.bpm &&
+                albumId == other.albumId &&
+                danceability == other.danceability &&
+                acousticness == other.acousticness &&
+                instrumentalness == other.instrumentalness &&
+                brightness == other.brightness &&
+                warmth == other.warmth &&
+                aggressiveness == other.aggressiveness &&
+                calmness == other.calmness &&
+                happiness == other.happiness &&
+                sadness == other.sadness &&
+                tension == other.tension
+        }
+
+        override fun hashCode(): Int {
+            var result = songId.hashCode()
+            result = 31 * result + embeddingBlob.contentHashCode()
+            result = 31 * result + energy.hashCode()
+            result = 31 * result + (bpm?.hashCode() ?: 0)
+            result = 31 * result + albumId.hashCode()
+            result = 31 * result + danceability.hashCode()
+            result = 31 * result + acousticness.hashCode()
+            result = 31 * result + instrumentalness.hashCode()
+            result = 31 * result + brightness.hashCode()
+            result = 31 * result + warmth.hashCode()
+            result = 31 * result + aggressiveness.hashCode()
+            result = 31 * result + calmness.hashCode()
+            result = 31 * result + happiness.hashCode()
+            result = 31 * result + sadness.hashCode()
+            result = 31 * result + tension.hashCode()
+            return result
+        }
     }
 
     @Query(

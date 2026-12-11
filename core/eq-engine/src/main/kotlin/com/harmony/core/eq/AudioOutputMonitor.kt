@@ -189,10 +189,23 @@ class AudioOutputMonitor(
         val candidates = audioManager.getSupportedMixerAttributes(usb)
             .filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
         if (candidates.isEmpty()) return BitPerfectResult.NotSupported
-        val chosen = candidates.firstOrNull {
-            (sampleRate == 0 || it.format.sampleRate == sampleRate) &&
-                (encoding == AudioFormat.ENCODING_INVALID || it.format.encoding == encoding)
-        } ?: candidates.maxWith(compareBy({ it.format.sampleRate }, { bitDepthOf(it.format.encoding) }))
+        val byResolution = compareBy<AudioMixerAttributes>(
+            { it.format.sampleRate },
+            { bitDepthOf(it.format.encoding) },
+        )
+        val chosen = when {
+            sampleRate != 0 && encoding != AudioFormat.ENCODING_INVALID ->
+                candidates.firstOrNull { it.format.sampleRate == sampleRate && it.format.encoding == encoding }
+                    ?: candidates.filter { it.format.sampleRate == sampleRate }.maxWithOrNull(byResolution)
+                    ?: candidates.maxWith(byResolution)
+            sampleRate != 0 ->
+                candidates.filter { it.format.sampleRate == sampleRate }.maxWithOrNull(byResolution)
+                    ?: candidates.maxWith(byResolution)
+            encoding != AudioFormat.ENCODING_INVALID ->
+                candidates.filter { it.format.encoding == encoding }.maxWithOrNull(byResolution)
+                    ?: candidates.maxWith(byResolution)
+            else -> candidates.maxWith(byResolution)
+        }
         if (!audioManager.setPreferredMixerAttributes(mediaAttributes, usb, chosen)) return BitPerfectResult.Rejected
         setBitPerfect(usb.id)
         return BitPerfectResult.Enabled(chosen.format)

@@ -6,6 +6,7 @@ import android.content.Context
 import android.provider.MediaStore
 import com.harmony.core.media.model.MediaCandidate
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -92,11 +93,31 @@ object SupportedFormats {
         // Optional formats (playable only if the FFmpeg extension is bundled):
         "aiff", "aif", "dsf", "dff",
     )
-    private val mimePrefixes = setOf("audio/")
+    private val blockedExtensions = setOf(
+        "m3u", "m3u8", "pls", "wpl", "xspf", "asx", "cue",
+        "mid", "midi", "rmi", "xmf", "mxmf", "rtttl", "rtx", "ota", "imy",
+    )
+    private val supportedMimeTypes = setOf(
+        "audio/flac", "audio/x-flac",
+        "audio/mpeg", "audio/mp3", "audio/x-mp3",
+        "audio/wav", "audio/x-wav", "audio/vnd.wave", "audio/wave",
+        "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/mp4a-latm",
+        "audio/aac", "audio/aacp", "audio/x-aac",
+        "audio/ogg", "audio/opus", "audio/vorbis", "application/ogg",
+        "audio/alac", "audio/x-alac",
+        "audio/aiff", "audio/x-aiff",
+        "audio/dsd", "audio/x-dsd", "audio/dsf", "audio/x-dsf", "audio/dff", "audio/x-dff",
+        "audio/webm", "audio/x-matroska", "audio/x-ms-wma",
+        "audio/3gpp", "audio/amr", "audio/amr-wb",
+        "audio/ac3", "audio/eac3", "audio/eac3-joc",
+    )
 
     fun isSupported(displayName: String, mimeType: String?): Boolean {
-        val ext = displayName.substringAfterLast('.', "").lowercase()
+        val ext = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext in blockedExtensions) return false
         if (ext in extensions) return true
-        return mimeType != null && mimePrefixes.any(mimeType::startsWith)
+        val normalizedMime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
+            ?: return false
+        return normalizedMime in supportedMimeTypes
     }
 }

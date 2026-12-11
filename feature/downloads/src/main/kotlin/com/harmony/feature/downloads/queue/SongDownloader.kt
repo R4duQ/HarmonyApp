@@ -23,6 +23,7 @@ import com.harmony.feature.downloads.SpotiFlacTransferProgress
 import com.harmony.feature.downloads.StagedAudioInfo
 import com.harmony.feature.downloads.ValidatedFlac
 import java.io.File
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -265,17 +266,21 @@ class SongDownloader @Inject internal constructor(
         val (downloaded, info) = file
         onStep(Step.SavingPeerFile(peer))
         // An MP3 is saved as an MP3: the peer decides the format, not the app.
-        val saved = if (peer.isMp3) {
-            engines.publishMp3(downloaded.tempFile, downloaded.suggestedFileName)
-        } else {
-            engines.publishFlac(downloaded.tempFile, downloaded.suggestedFileName)
+        val saved = try {
+            if (peer.isMp3) {
+                engines.publishMp3(downloaded.tempFile, downloaded.suggestedFileName)
+            } else {
+                engines.publishFlac(downloaded.tempFile, downloaded.suggestedFileName)
+            }
+        } finally {
+            runCatching { downloaded.tempFile.delete() }
         }
         val result = Saved(
             uri = saved.uri.toString(),
             displayName = saved.displayName,
             sizeBytes = saved.sizeBytes,
             source = DownloadSource.SOULSEEK,
-            format = peer.extension.uppercase(),
+            format = peer.extension.uppercase(Locale.ROOT),
             lossless = peer.isLossless,
             bitDepth = peer.bitDepth ?: info.bitDepth,
             sampleRateHz = peer.sampleRate ?: info.sampleRateHz,
@@ -307,7 +312,7 @@ class SongDownloader @Inject internal constructor(
                 displayName = converted.displayName,
                 sizeBytes = converted.sizeBytes,
                 source = DownloadSource.YTCONVERTER,
-                format = converted.displayName.substringAfterLast('.', "").uppercase().takeIf { it.isNotBlank() },
+                format = converted.displayName.substringAfterLast('.', "").uppercase(Locale.ROOT).takeIf { it.isNotBlank() },
                 lossless = false,
             ),
             announce = false,

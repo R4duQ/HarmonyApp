@@ -98,7 +98,7 @@ class MetadataExtractor @Inject constructor(
         val albumName = fix(rawAlbum) ?: UNKNOWN
         val albumArtist = fix(rawAlbumArtist)
         val genre = fix(mmr.genre ?: tag("GENRE", "TCON"))
-        val year = mmr.year ?: tag("DATE", "YEAR", "TDRC", "TYER")?.take(4)?.toIntOrNull()
+        val year = mmr.year ?: parseYear(tag("DATE", "YEAR", "TDRC", "TYER"))
         val trackNumber = mmr.trackNumber
             ?: tag("TRACKNUMBER", "TRCK")?.substringBefore('/')?.trim()?.toIntOrNull()
         val discNumber = mmr.discNumber
@@ -159,8 +159,8 @@ class MetadataExtractor @Inject constructor(
             albumArtist = s(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST),
             composer = s(MediaMetadataRetriever.METADATA_KEY_COMPOSER),
             genre = s(MediaMetadataRetriever.METADATA_KEY_GENRE),
-            year = i(MediaMetadataRetriever.METADATA_KEY_YEAR)
-                ?: s(MediaMetadataRetriever.METADATA_KEY_DATE)?.take(4)?.toIntOrNull(),
+            year = parseYear(s(MediaMetadataRetriever.METADATA_KEY_YEAR))
+                ?: parseYear(s(MediaMetadataRetriever.METADATA_KEY_DATE)),
             trackNumber = s(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
                 ?.substringBefore('/')?.trim()?.toIntOrNull(),
             discNumber = s(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)
@@ -233,7 +233,7 @@ class MetadataExtractor @Inject constructor(
         fun albumId(album: String?, folder: String): Long {
             val name = normalizeAlbumName(album)
             return if (name.isEmpty() || name == "unknown") {
-                songId("album:unknown:${folder.trim('/').lowercase()}")
+                songId("album:unknown:${folder.trim('/').lowercase(Locale.ROOT)}")
             } else {
                 songId("album:$name")
             }
@@ -247,7 +247,7 @@ class MetadataExtractor @Inject constructor(
          * the same one.
          */
         fun normalizeAlbumName(album: String?): String {
-            var name = (album ?: "").trim().lowercase().replace(WHITESPACE, " ")
+            var name = (album ?: "").trim().lowercase(Locale.ROOT).replace(WHITESPACE, " ")
             while (true) {
                 val stripped = name.replace(DISC_SUFFIX, "").trim()
                 if (stripped == name) break
@@ -256,6 +256,12 @@ class MetadataExtractor @Inject constructor(
             return name
         }
 
+        internal fun parseYear(raw: String?): Int? {
+            if (raw.isNullOrBlank()) return null
+            return YEAR_PATTERN.find(raw)?.value?.toIntOrNull()?.takeIf { it in 1000..2999 }
+        }
+
+        private val YEAR_PATTERN = Regex("\\d{4}")
         private val WHITESPACE = Regex("\\s+")
 
         private val DISC_SUFFIX = Regex(

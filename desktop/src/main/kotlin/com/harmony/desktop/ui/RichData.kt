@@ -2,6 +2,11 @@ package com.harmony.desktop.ui
 
 import com.harmony.desktop.PlayStat
 import com.harmony.desktop.library.LocalTrack
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
 
 /** An album in the library, as the Rich screens show it. */
 data class AlbumEntry(
@@ -76,17 +81,43 @@ class LibraryIndex(
 
     val albumByKey: Map<String, AlbumEntry> = albums.associateBy { it.key }
 
-    val artists: List<String> = albums.map { it.artist }.distinct().sortedBy { it.lowercase() }
+    val trackByPath: Map<String, LocalTrack> = tracks.associateBy { it.path }
 
-    fun albumsBy(artist: String): List<AlbumEntry> = albums.filter { it.artist.equals(artist, true) }.sortedByDescending { it.year ?: 0 }
+    val artists: List<String> = albums.map { it.artist }.distinct().sortedBy { it.lowercase(Locale.ROOT) }
+
+    private val albumsByArtistMap: Map<String, List<AlbumEntry>> =
+        albums.groupBy { it.artist.lowercase(Locale.ROOT) }.mapValues { (_, list) -> list.sortedByDescending { it.year ?: 0 } }
+
+    private val tracksByArtistMap: Map<String, List<LocalTrack>>
+    private val artistPlaysMap: Map<String, Int>
+
+    init {
+        val byArtist = HashMap<String, ArrayList<LocalTrack>>()
+        val playsByArtist = HashMap<String, Int>()
+        for (t in tracks) {
+            val p = stats[t.path]?.count ?: 0
+            val seen = HashSet<String>(4)
+            for (credit in artistCredits(t)) {
+                val key = credit.lowercase(Locale.ROOT)
+                if (seen.add(key)) {
+                    byArtist.getOrPut(key) { ArrayList() }.add(t)
+                    if (p > 0) playsByArtist[key] = (playsByArtist[key] ?: 0) + p
+                }
+            }
+        }
+        tracksByArtistMap = byArtist
+        artistPlaysMap = playsByArtist
+    }
+
+    fun albumsBy(artist: String): List<AlbumEntry> = albumsByArtistMap[artist.lowercase(Locale.ROOT)].orEmpty()
 
     /** Songs the artist sings on: their own, and the ones they're featured on. */
-    fun tracksBy(artist: String): List<LocalTrack> = tracks.filter { it.artist.contains(artist, true) || (it.albumArtist ?: "").equals(artist, true) }
+    fun tracksBy(artist: String): List<LocalTrack> = tracksByArtistMap[artist.lowercase(Locale.ROOT)].orEmpty()
 
     fun plays(path: String): Int = stats[path]?.count ?: 0
     fun lastPlayed(path: String): Long = stats[path]?.lastPlayed ?: 0
 
-    fun artistPlays(artist: String): Int = tracksBy(artist).sumOf { plays(it.path) }
+    fun artistPlays(artist: String): Int = artistPlaysMap[artist.lowercase(Locale.ROOT)] ?: 0
 
     val composers: List<String> = emptyList()
 
@@ -95,20 +126,59 @@ class LibraryIndex(
 
     fun family(f: GenreFamily): Map<String, List<AlbumEntry>> = genres.filterKeys { GenreFamily.of(it) == f }
 
-    val families: List<Pair<GenreFamily, List<AlbumEntry>>> =
-        GenreFamily.entries.map { f -> f to albums.filter { a -> GenreFamily.of(a.genre) == f && a.genre != null } }.filter { it.second.isNotEmpty() }
+    val families: List<Pair<GenreFamily, List<AlbumEntry>>> = run {
+        val byFamily = albums.filter { it.genre != null }.groupBy { GenreFamily.of(it.genre) }
+        GenreFamily.entries.mapNotNull { f -> byFamily[f]?.let { f to it } }
+    }
 
     /** People credited in titles: "(feat. X)", "X & Y". */
     fun featured(t: LocalTrack): List<String> {
-        val m = Regex("""\((?:feat\.?|ft\.?|with) ([^)]+)\)""", RegexOption.IGNORE_CASE).find(t.title)?.groupValues?.get(1)
-        val fromArtist = t.artist.split(Regex(""",|&| x | feat\.? | ft\.? """, RegexOption.IGNORE_CASE)).map { it.trim() }.filter { it.isNotBlank() }
-        val fromTitle = m?.split(Regex(""",|&| and """))?.map { it.trim() }?.filter { it.isNotBlank() } ?: emptyList()
+        val m = TITLE_FEAT.find(t.title)?.groupValues?.get(1)
+        val fromArtist = t.artist.split(ARTIST_SPLIT).map { it.trim() }.filter { it.isNotBlank() }
+        val fromTitle = m?.split(TITLE_FEAT_SPLIT)?.map { it.trim() }?.filter { it.isNotBlank() } ?: emptyList()
         return (fromArtist.drop(1) + fromTitle).distinct()
     }
 
     companion object {
-        fun normalizeGenre(g: String): String = g.trim().split(Regex("[;/]")).first().trim()
-            .replaceFirstChar { it.uppercase() }
+        private val GENRE_SPLIT = Regex("[;/]")
+        private val TITLE_FEAT = Regex("""[\[(](?:feat\.?|ft\.?|with)\s+([^)\]]+)[\])]""", RegexOption.IGNORE_CASE)
+        private val ARTIST_SPLIT = Regex("""\s*[,;&]\s*|\s+(?:x|feat\.?|ft\.?|with)\s+""", RegexOption.IGNORE_CASE)
+        private val TITLE_FEAT_SPLIT = Regex("""\s*[,;&]\s*|\s+and\s+""", RegexOption.IGNORE_CASE)
+
+        fun normalizeGenre(g: String): String = g.trim().split(GENRE_SPLIT).first().trim()
+            .replaceFirstChar { it.uppercase(Locale.ROOT) }
+
+        fun normalizeGenres(g: String?): Set<String> {
+            if (g.isNullOrBlank()) return emptySet()
+            return g.split(GENRE_SPLIT)
+                .mapNotNull { part -> part.trim().takeIf { it.isNotEmpty() }?.replaceFirstChar { it.uppercase(Locale.ROOT) } }
+                .toSet()
+        }
+
+        /** All credited artist tokens on [t]: albumArtist, full artist string, split artist credits, and title features. */
+        fun artistCredits(t: LocalTrack): List<String> {
+            val out = ArrayList<String>(4)
+            t.albumArtist?.trim()?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
+            val rawArtist = t.artist.trim()
+            if (rawArtist.isNotEmpty()) {
+                out.add(rawArtist)
+                for (part in rawArtist.split(ARTIST_SPLIT)) {
+                    val p = part.trim()
+                    if (p.isNotEmpty() && !p.equals(rawArtist, true)) out.add(p)
+                }
+            }
+            val titleFeat = TITLE_FEAT.find(t.title)?.groupValues?.get(1)
+            if (!titleFeat.isNullOrBlank()) {
+                for (part in titleFeat.split(TITLE_FEAT_SPLIT)) {
+                    val p = part.trim()
+                    if (p.isNotEmpty()) out.add(p)
+                }
+            }
+            return out
+        }
+
+        fun hasArtist(t: LocalTrack, artist: String): Boolean =
+            artistCredits(t).any { it.equals(artist, ignoreCase = true) }
     }
 }
 
@@ -118,26 +188,30 @@ fun longDuration(ms: Long): String {
     return if (min >= 60) "${min / 60} h ${min % 60} min" else "$min min"
 }
 
+private val AGO_DAY_FMT = DateTimeFormatter.ofPattern("EEE", Locale.ENGLISH)
+private val AGO_DATE_FMT = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
+
 /** "now", "2 h ago", "yesterday", "Wed", "12 Mar". */
 fun agoLabel(at: Long, now: Long = System.currentTimeMillis()): String {
     if (at <= 0) return ""
-    val d = now - at
+    val d = (now - at).coerceAtLeast(0L)
     val min = d / 60_000
-    val cal = java.util.Calendar.getInstance().apply { timeInMillis = at }
-    val today = java.util.Calendar.getInstance().apply { timeInMillis = now }
-    val days = (today.get(java.util.Calendar.DAY_OF_YEAR) - cal.get(java.util.Calendar.DAY_OF_YEAR)) +
-        365 * (today.get(java.util.Calendar.YEAR) - cal.get(java.util.Calendar.YEAR))
+    val zone = ZoneId.systemDefault()
+    val atZdt = Instant.ofEpochMilli(at).atZone(zone)
+    val nowDate = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    val days = ChronoUnit.DAYS.between(atZdt.toLocalDate(), nowDate)
     return when {
         min < 10 -> "now"
         min < 60 -> "$min min ago"
-        days == 0 -> "${min / 60} h ago"
-        days == 1 -> "yesterday"
-        days < 7 -> java.text.SimpleDateFormat("EEE", java.util.Locale.ENGLISH).format(at)
-        else -> java.text.SimpleDateFormat("d MMM", java.util.Locale.ENGLISH).format(at)
+        days == 0L -> "${min / 60} h ago"
+        days == 1L -> "yesterday"
+        days in 2L..6L -> atZdt.format(AGO_DAY_FMT)
+        else -> atZdt.format(AGO_DATE_FMT)
     }
 }
 
-fun dateLabel(at: Long, pattern: String = "d MMM yyyy"): String = if (at <= 0) "" else java.text.SimpleDateFormat(pattern, java.util.Locale.ENGLISH).format(at)
+fun dateLabel(at: Long, pattern: String = "d MMM yyyy"): String =
+    if (at <= 0) "" else Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern(pattern, Locale.ENGLISH))
 
 /** "1,284". */
-fun grouped(n: Int): String = "%,d".format(java.util.Locale.ENGLISH, n)
+fun grouped(n: Int): String = "%,d".format(Locale.ENGLISH, n)

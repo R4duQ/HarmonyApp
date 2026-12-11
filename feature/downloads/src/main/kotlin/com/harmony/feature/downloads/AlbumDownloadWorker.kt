@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.BatteryManager
+import android.os.Build
 import android.os.StatFs
 import androidx.core.app.NotificationCompat
 import androidx.hilt.work.HiltWorker
@@ -26,7 +27,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Semaphore
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Downloads the album queue: every album with [AlbumJourney.queuedAt] set,
@@ -77,6 +80,10 @@ class AlbumDownloadWorker @AssistedInject constructor(
 ) : CoroutineWorker(context, parameters) {
     private val status = downloadStatusCenter.forOwner(album = true)
     private val notificationStartedAt = System.currentTimeMillis()
+    private val notificationManager by lazy {
+        applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    }
+    private val notificationChannelCreated = AtomicBoolean(false)
     private var currentAlbumId: String? = null
 
     private enum class Outcome { DONE, RETRY_LATER, STOP }
@@ -109,18 +116,30 @@ class AlbumDownloadWorker @AssistedInject constructor(
             }
             return if (retry) Result.retry() else Result.success()
         } catch (cancelled: CancellationException) {
-            // Pause (here or from the notification): the album being downloaded leaves the
-            // queue as paused; its saved tracks stay. Albums waiting behind it stay queued.
+            // Only unqueue on explicit user cancellation (notification Pause or AlbumDownloadQueue.pause,
+            // which already clears queuedAt). On OS/constraint preemption, keep queuedAt set and reset
+            // in-flight tracks to MISSING so WorkManager's automatic retry resumes the album cleanly.
+            val userCancelled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                stopReason == WorkInfo.STOP_REASON_CANCELLED_BY_APP
             withContext(NonCancellable) {
                 currentAlbumId?.let { id ->
-                    albums.journeys.value.find { it.id == id }?.tracks
+                    val album = albums.journeys.value.find { it.id == id }
+                    val explicitlyPaused = userCancelled || album?.queuedAt == 0L
+                    album?.tracks
                         ?.filter { it.status == AlbumTrackStatus.DOWNLOADING || it.status == AlbumTrackStatus.INDEXING }
                         ?.forEach { t ->
                             albums.updateTrack(id, t.id) {
-                                it.copy(status = if (it.uri != null) AlbumTrackStatus.DOWNLOADED else AlbumTrackStatus.PAUSED, error = null)
+                                it.copy(
+                                    status = when {
+                                        it.uri != null -> AlbumTrackStatus.DOWNLOADED
+                                        explicitlyPaused -> AlbumTrackStatus.PAUSED
+                                        else -> AlbumTrackStatus.MISSING
+                                    },
+                                    error = null,
+                                )
                             }
                         }
-                    unqueue(id)
+                    if (explicitlyPaused) unqueue(id)
                 }
             }
             throw cancelled
@@ -155,6 +174,7 @@ class AlbumDownloadWorker @AssistedInject constructor(
         status.publishActive(ActiveDownload(album.title, album.source, "Preparing ${selected.size} selected tracks…", albumId = album.id))
         // The library as it is now: nothing downloaded here is in it before the scan below.
         val librarySongs = library.observeSongs().first()
+        val libraryIndex = withContext(Dispatchers.Default) { AlbumTrackMatcher.index(librarySongs) }
         // Several tracks at once where Settings allows it and the engine can do it
         // (SpotiFlacParallelPolicy); otherwise one at a time.
         var parallel = 1
@@ -189,7 +209,7 @@ class AlbumDownloadWorker @AssistedInject constructor(
                 inFlight.incrementAndGet()
                 val turn: suspend () -> Unit = {
                     try {
-                        val result = trackTurn(album, original, index, selected.size, multiDisc, librarySongs)
+                        val result = trackTurn(album, original, index, selected.size, multiDisc, libraryIndex)
                         synchronized(merge) {
                             if (result.downloaded) downloadedNow += original.id
                             // STOP (login, space, verification) outranks a retry.
@@ -227,7 +247,7 @@ class AlbumDownloadWorker @AssistedInject constructor(
         index: Int,
         count: Int,
         multiDisc: Boolean,
-        librarySongs: List<com.harmony.core.model.Song>,
+        libraryIndex: AlbumTrackMatcher.Index,
     ): TrackTurn {
         var track = trackOf(album.id, original.id) ?: return TrackTurn()
         // Skipped by hand while the album was waiting or running.
@@ -238,7 +258,7 @@ class AlbumDownloadWorker @AssistedInject constructor(
             albums.updateTrack(album.id, track.id) { it.copy(uri = null, downloaded = false, sizeBytes = 0, coverage = emptyList()) }
             track = track.copy(uri = null)
         }
-        val match = AlbumTrackMatcher.match(track, album.title, librarySongs)
+        val match = libraryIndex.match(track, album.title)
         if (match != null && fileExists(match.uri)) {
             albums.updateTrack(album.id, track.id) { it.copy(uri = match.uri, status = AlbumTrackStatus.IN_LIBRARY, error = null) }
             return TrackTurn()
@@ -415,7 +435,7 @@ class AlbumDownloadWorker @AssistedInject constructor(
                 live.show(track.id, ActiveDownload(track.title, "Soulseek", "Finding an available peer…", null, album.id, trackId = track.id))
                 val candidates = soulseek.searchFlac(identified.displayName, SoulseekSearchMode.BALANCED, false, preference)
                     .filter { it.score >= 80 && it.durationSeconds?.let { d -> kotlin.math.abs(d * 1_000L - track.durationMs) <= 5_000 } != false }
-                    .distinctBy { it.username.lowercase() }
+                    .distinctBy { it.username.lowercase(Locale.ROOT) }
                     .sortedWith(compareByDescending<SoulseekSearchCandidate> { it.freeUploadSlot }
                         .thenBy { it.queueLength.coerceAtLeast(0) }.thenByDescending { it.averageSpeedBytesPerSecond })
                     .take(3)
@@ -440,7 +460,7 @@ class AlbumDownloadWorker @AssistedInject constructor(
                     }
                 } finally { progress.cancel() }
                 file = result?.tempFile ?: throw last ?: IOException("No reachable peer. Resume to retry.")
-                extension = requireNotNull(chosen).extension.lowercase(); username = chosen.username
+                extension = requireNotNull(chosen).extension.lowercase(Locale.ROOT); username = chosen.username
             }
             staged = file
             // The last phase of the download's timeline: the checks and the copy into the library.
@@ -459,7 +479,7 @@ class AlbumDownloadWorker @AssistedInject constructor(
                 albums.updateTrack(album.id, track.id) { it.copy(uri = saved.uri.toString(), downloaded = true,
                     sizeBytes = saved.sizeBytes, status = AlbumTrackStatus.DOWNLOADED, error = null) }
                 records.upsert(DownloadRecordEntity(uri = saved.uri.toString(), title = track.title, artist = track.artist,
-                    source = album.source, provider = provider, format = extension.uppercase(), bitDepth = info.bitDepth,
+                    source = album.source, provider = provider, format = extension.uppercase(Locale.ROOT), bitDepth = info.bitDepth,
                     sampleRateHz = info.sampleRateHz, fileSizeBytes = saved.sizeBytes,
                     downloadedAt = System.currentTimeMillis(), soulseekUsername = username, originalTrackId = track.id, isrc = null))
                 saved.uri
@@ -480,14 +500,20 @@ class AlbumDownloadWorker @AssistedInject constructor(
     /** The engine's name as the app shows it ("Mornye"). */
     private fun displaySource(): String = spoti.engineName
 
+    private fun ensureNotificationChannel() {
+        if (notificationChannelCreated.compareAndSet(false, true)) {
+            notificationManager.createNotificationChannel(
+                NotificationChannel(CHANNEL, "Album downloads", NotificationManager.IMPORTANCE_LOW),
+            )
+        }
+    }
+
     private fun updateNotification(title: String, detail: String) {
-        val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(NOTIFICATION_ID, notification(title, detail).notification)
+        notificationManager.notify(NOTIFICATION_ID, notification(title, detail).notification)
     }
 
     private fun notification(title: String, detail: String): ForegroundInfo {
-        val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Album downloads", NotificationManager.IMPORTANCE_LOW))
+        ensureNotificationChannel()
         val launch = applicationContext.packageManager.getLaunchIntentForPackage(applicationContext.packageName)
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download).setContentTitle(title).setContentText(detail)

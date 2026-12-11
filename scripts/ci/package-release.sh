@@ -1,8 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION_NAME="${1:?usage: package-release.sh <version-name> [abi]}"
-ABI="${2:-arm64-v8a}"
+VERSION_NAME=""
+ABI=""
+SKIP_VERIFY=0
+for arg in "$@"; do
+  case "$arg" in
+    --skip-verify) SKIP_VERIFY=1 ;;
+    *)
+      if [[ -z "$VERSION_NAME" ]]; then
+        VERSION_NAME="$arg"
+      elif [[ -z "$ABI" ]]; then
+        ABI="$arg"
+      fi
+      ;;
+  esac
+done
+
+: "${VERSION_NAME:?usage: package-release.sh <version-name> [abi] [--skip-verify]}"
+ABI="${ABI:-arm64-v8a}"
 APK_IN="app/build/outputs/apk/release/app-release.apk"
 DIST_DIR="dist"
 APK_OUT_NAME="Harmony-v${VERSION_NAME}-${ABI}.apk"
@@ -46,21 +62,26 @@ done
 
 mkdir -p "$DIST_DIR"
 cp "$APK_IN" "$APK_OUT"
-sha256sum "$DIST_DIR"/Harmony-v"${VERSION_NAME}"-*.apk > "$DIST_DIR/SHA256SUMS.txt"
+(cd "$DIST_DIR" && sha256sum Harmony-v"${VERSION_NAME}"-*.apk) > "$DIST_DIR/SHA256SUMS.txt"
 
-if [[ -n "${ANDROID_HOME:-}" ]]; then
-  APKSIGNER="$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n1 || true)"
-  ZIPALIGN="$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -type f -name zipalign 2>/dev/null | sort -V | tail -n1 || true)"
+if [[ "$SKIP_VERIFY" -eq 0 ]]; then
+  SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+  if [[ -z "$SDK_ROOT" ]]; then
+    echo "ERROR: ANDROID_HOME (or ANDROID_SDK_ROOT) must be set to verify APK signature and 16 KB alignment (pass --skip-verify to bypass)" >&2
+    exit 8
+  fi
+  APKSIGNER="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n1 || true)"
+  ZIPALIGN="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -type f -name zipalign 2>/dev/null | sort -V | tail -n1 || true)"
   if [[ -n "$APKSIGNER" ]]; then
     "$APKSIGNER" verify --verbose --print-certs "$APK_OUT" | tee "$DIST_DIR/APK-SIGNATURE.txt"
   else
-    echo "ERROR: apksigner was not found under ANDROID_HOME/build-tools" >&2
+    echo "ERROR: apksigner was not found under $SDK_ROOT/build-tools" >&2
     exit 3
   fi
   if [[ -n "$ZIPALIGN" ]]; then
     "$ZIPALIGN" -c -P 16 -v 4 "$APK_OUT"
   else
-    echo "ERROR: zipalign was not found under ANDROID_HOME/build-tools" >&2
+    echo "ERROR: zipalign was not found under $SDK_ROOT/build-tools" >&2
     exit 4
   fi
 fi

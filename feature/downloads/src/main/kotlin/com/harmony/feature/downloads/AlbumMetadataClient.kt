@@ -26,40 +26,100 @@ data class AlbumEdition(
     val explicit: Boolean = false,
 )
 
+private val DIGITS_ONLY = Regex("[0-9]+")
+private val RELEASE_DATE_PATTERN = Regex("\\d{4}(-\\d{2}-\\d{2})?")
+
 /** Stable identity for albums opened from Downloads, independent of engine. */
 internal fun downloadsAlbumId(editionId: String): String {
-    require(editionId.matches(Regex("[0-9]+"))) { "Invalid album identifier" }
+    require(editionId.matches(DIGITS_ONLY)) { "Invalid album identifier" }
     return "downloads-deezer-$editionId"
 }
 
 object AlbumTrackMatcher {
-    fun key(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}+"), "").lowercase(Locale.ROOT)
-        .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+    private val combiningMarks = Regex("\\p{M}+")
+    private val nonAlnum = Regex("[^\\p{L}\\p{N}]+")
+    private val editionSuffix = Regex("(?i)(?:\\s+[-–—]\\s*|\\s*[\\[(])(?:\\d{4}\\s+)?" +
+        "(?:remaster(?:ed)?(?:\\s+\\d{4})?|deluxe(?:\\s+edition)?|expanded(?:\\s+edition)?|" +
+        "(?:\\d+(?:st|nd|rd|th)?\\s+)?anniversary(?:\\s+edition)?)[\\])]?$" )
+
+    private fun isAscii(value: String): Boolean {
+        for (i in value.indices) {
+            if (value[i].code >= 128) return false
+        }
+        return true
+    }
+
+    fun key(value: String): String {
+        val base = if (isAscii(value)) {
+            value
+        } else {
+            combiningMarks.replace(Normalizer.normalize(value, Normalizer.Form.NFD), "")
+        }
+        return nonAlnum.replace(base.lowercase(Locale.ROOT), " ").trim()
+    }
+
     fun albumKey(value: String): String {
         var title = value.trim()
         repeat(3) { title = editionSuffix.replace(title, "").trim() }
         return key(title)
     }
-    private val editionSuffix = Regex("(?i)(?:\\s+[-–—]\\s*|\\s*[\\[(])(?:\\d{4}\\s+)?" +
-        "(?:remaster(?:ed)?(?:\\s+\\d{4})?|deluxe(?:\\s+edition)?|expanded(?:\\s+edition)?|" +
-        "(?:\\d+(?:st|nd|rd|th)?\\s+)?anniversary(?:\\s+edition)?)[\\])]?$" )
-    fun match(track: AlbumJourneyTrack, albumTitle: String, songs: List<Song>): Song? = songs.asSequence()
-        .filter { key(it.title) == key(track.title) && key(it.artist) == key(track.artist) }
-        .filter { albumKey(it.album) == albumKey(albumTitle) }
-        .filter { it.durationMs > 0 && kotlin.math.abs(it.durationMs - track.durationMs) <= 4_000 }
-        .maxByOrNull { it.bitrateKbps ?: 0 }
+
+    /** Precomputed library index for O(N + T) matching across an album's tracks. */
+    class Index internal constructor(
+        private val byTrackKey: Map<Pair<String, String>, List<Song>>,
+    ) {
+        fun match(track: AlbumJourneyTrack, albumTitle: String): Song? {
+            val candidates = byTrackKey[key(track.title) to key(track.artist)] ?: return null
+            val expectedAlbum = albumKey(albumTitle)
+            var best: Song? = null
+            var bestBitrate = Int.MIN_VALUE
+            for (song in candidates) {
+                if (song.durationMs > 0 &&
+                    kotlin.math.abs(song.durationMs - track.durationMs) <= 4_000 &&
+                    albumKey(song.album) == expectedAlbum
+                ) {
+                    val bitrate = song.bitrateKbps ?: 0
+                    if (best == null || bitrate > bestBitrate) {
+                        best = song
+                        bestBitrate = bitrate
+                    }
+                }
+            }
+            return best
+        }
+    }
+
+    fun index(songs: List<Song>): Index {
+        val grouped = HashMap<Pair<String, String>, MutableList<Song>>(songs.size)
+        for (song in songs) {
+            val k = key(song.title) to key(song.artist)
+            grouped.getOrPut(k) { ArrayList(2) }.add(song)
+        }
+        return Index(grouped)
+    }
+
+    fun match(track: AlbumJourneyTrack, albumTitle: String, songs: List<Song>): Song? {
+        val trackTitleKey = key(track.title)
+        val trackArtistKey = key(track.artist)
+        val expectedAlbumKey = albumKey(albumTitle)
+        return songs.asSequence()
+            .filter { it.durationMs > 0 && kotlin.math.abs(it.durationMs - track.durationMs) <= 4_000 }
+            .filter { key(it.title) == trackTitleKey && key(it.artist) == trackArtistKey }
+            .filter { albumKey(it.album) == expectedAlbumKey }
+            .maxByOrNull { it.bitrateKbps ?: 0 }
+    }
 }
 
 /** A shared title alone is not evidence that two records are editions of the same album. */
 object AlbumEditionMatcher {
     fun matching(editions: List<AlbumEdition>, title: String, artist: String, aliases: Set<String> = emptySet()): List<AlbumEdition> {
         val expectedTitle = AlbumTrackMatcher.albumKey(title)
+        val primaryArtist = AlbumTrackMatcher.key(artist)
         val artists = (aliases + artist).map(AlbumTrackMatcher::key).filter { it.isNotBlank() }.toSet()
         if (expectedTitle.isBlank() || artists.isEmpty()) return emptyList()
         return editions.filter {
             AlbumTrackMatcher.albumKey(it.title) == expectedTitle && AlbumTrackMatcher.key(it.artist) in artists
-        }.distinctBy { it.id }.sortedByDescending { AlbumTrackMatcher.key(it.artist) == AlbumTrackMatcher.key(artist) }.take(8)
+        }.distinctBy { it.id }.sortedByDescending { AlbumTrackMatcher.key(it.artist) == primaryArtist }.take(8)
     }
 }
 
@@ -85,7 +145,7 @@ class AlbumMetadataClient @Inject constructor() {
     }
 
     suspend fun load(shflId: String, edition: AlbumEdition): AlbumJourney = withContext(Dispatchers.IO) {
-        require(edition.id.matches(Regex("[0-9]+")))
+        require(edition.id.matches(DIGITS_ONLY))
         val album = get("https://api.deezer.com/album/${edition.id}")
         check(album.getString("title") == edition.title) { "Album metadata changed. Search again." }
         check(AlbumTrackMatcher.key(album.getJSONObject("artist").getString("name")) == AlbumTrackMatcher.key(edition.artist)) {
@@ -119,7 +179,7 @@ class AlbumMetadataClient @Inject constructor() {
         check(rows.size == total && rows.map { it.id }.distinct().size == total) { "The complete album tracklist is unavailable. Retry later." }
         // The largest cover Deezer has (1000 px), for the tags and the album sheet; the search's 500 px otherwise.
         val cover = album.optString("cover_xl").takeIf { it.startsWith("https://") } ?: edition.cover
-        val released = album.optString("release_date").takeIf { it.matches(Regex("\\d{4}(-\\d{2}-\\d{2})?")) }.orEmpty()
+        val released = album.optString("release_date").takeIf { it.matches(RELEASE_DATE_PATTERN) }.orEmpty()
         AlbumJourney(shflId, edition.title, edition.artist, cover, edition.id,
             rows.sortedWith(compareBy<AlbumJourneyTrack> { it.disc }.thenBy { it.number }),
             releaseDate = released)

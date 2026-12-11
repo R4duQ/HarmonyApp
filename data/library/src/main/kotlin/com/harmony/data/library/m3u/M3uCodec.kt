@@ -1,6 +1,7 @@
 package com.harmony.data.library.m3u
 
 import com.harmony.core.model.Song
+import java.util.Locale
 
 /**
  * Minimal Extended-M3U reader/writer. Pure Kotlin, fully unit-testable.
@@ -18,6 +19,8 @@ import com.harmony.core.model.Song
  */
 object M3uCodec {
 
+    private val PERCENT_ENCODED_REGEX = Regex("(?:%[0-9a-fA-F]{2})+")
+
     fun export(songs: List<Song>): String = buildString {
         appendLine("#EXTM3U")
         songs.forEach { song ->
@@ -33,29 +36,51 @@ object M3uCodec {
             .filter { it.isNotEmpty() && !it.startsWith("#") }
             .map { it.replace('\\', '/') }
             .toList()
-        if (entries.isEmpty()) return emptyList()
+        if (entries.isEmpty() || library.isEmpty()) return emptyList()
 
-        // Index library by decoded, normalised URI path tails.
-        val decoded = library.map { it to normalise(it.uri) }
+        // Pre-index library by exact URI, normalised path, and 1/2/3-segment lowercase suffixes
+        // so import matching runs in O(N + M) instead of O(M * N).
+        val byExactUri = HashMap<String, Long>(library.size)
+        val byNormalisedPath = HashMap<String, Long>(library.size)
+        val suffixMaps = Array(3) { HashMap<String, Long?>(library.size) }
+
+        for (song in library) {
+            if (song.uri !in byExactUri) byExactUri[song.uri] = song.id
+            val path = normalise(song.uri)
+            if (path !in byNormalisedPath) byNormalisedPath[path] = song.id
+            val lowerPath = path.lowercase(Locale.ROOT)
+            var slashIndex = lowerPath.length
+            for (depth in 0 until 3) {
+                slashIndex = lowerPath.lastIndexOf('/', slashIndex - 1)
+                if (slashIndex < 0) break
+                val suffix = lowerPath.substring(slashIndex)
+                val map = suffixMaps[depth]
+                if (suffix in map) {
+                    map[suffix] = null // Ambiguous suffix shared by multiple library songs.
+                } else {
+                    map[suffix] = song.id
+                }
+                if (slashIndex == 0) break
+            }
+        }
 
         return entries.mapNotNull { entry ->
             // Preserve content-provider authority and literal '+' in exact URI matches.
-            library.firstOrNull { it.uri == entry }?.let { return@mapNotNull it.id }
+            byExactUri[entry]?.let { return@mapNotNull it }
             val target = normalise(entry)
-            // exact URI match first, then longest suffix match
-            decoded.firstOrNull { (_, path) -> path == target }?.first?.id
-                ?: bestSuffixMatch(target, decoded)
+            // Exact normalised path match first, then longest unambiguous suffix match.
+            byNormalisedPath[target] ?: bestSuffixMatch(target, suffixMaps)
         }
     }
 
-    private fun bestSuffixMatch(target: String, decoded: List<Pair<Song, String>>): Long? {
-        val targetSegments = target.split('/').filter { it.isNotEmpty() }
+    private fun bestSuffixMatch(target: String, suffixMaps: Array<HashMap<String, Long?>>): Long? {
+        val targetSegments = target.lowercase(Locale.ROOT).split('/').filter { it.isNotEmpty() }
         // Try matching the last 3, then 2, then 1 path segments.
         for (depth in minOf(3, targetSegments.size) downTo 1) {
             val suffix = "/" + targetSegments.takeLast(depth).joinToString("/")
-            val matches = decoded.filter { (_, path) -> path.endsWith(suffix, ignoreCase = true) }
-            if (matches.size == 1) return matches.first().first.id
-            // A basename shared by two albums is ambiguous; never import an arbitrary song.
+            val match = suffixMaps[depth - 1][suffix]
+            if (match != null) return match
+            // A basename shared by two albums is ambiguous (stored as null); never import an arbitrary song.
         }
         return null
     }
@@ -63,7 +88,7 @@ object M3uCodec {
     private fun normalise(uriOrPath: String): String {
         // URLDecoder is a form decoder: preserve '+', and only decode complete
         // percent-encoded runs so literal filenames such as "100% Love.flac" are valid.
-        val decoded = Regex("(?:%[0-9a-fA-F]{2})+").replace(uriOrPath) { match ->
+        val decoded = PERCENT_ENCODED_REGEX.replace(uriOrPath) { match ->
             java.net.URLDecoder.decode(match.value, "UTF-8")
         }
         return "/" + decoded.replace('\\', '/').substringAfter("://").trimStart('/')

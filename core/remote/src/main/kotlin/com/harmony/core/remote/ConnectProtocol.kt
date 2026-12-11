@@ -2,6 +2,7 @@ package com.harmony.core.remote
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 /**
  * Harmony Connect: the phone plays its music on a computer running Harmony
@@ -211,7 +212,7 @@ data class PlayRequest(
         .put("autoAdvance", autoAdvance)
         .put("followUp", followUp)
         .putOpt("shuffle", shuffle)
-        .putOpt("repeat", repeat?.name?.lowercase())
+        .putOpt("repeat", repeat?.name?.lowercase(Locale.ROOT))
         .putOpt("crossfade", crossfadeSeconds)
         .toString()
 
@@ -229,7 +230,7 @@ data class PlayRequest(
                 followUp = o.optBoolean("followUp", false),
                 shuffle = if (o.has("shuffle")) o.optBoolean("shuffle") else null,
                 repeat = o.optString("repeat").takeIf { it.isNotEmpty() }
-                    ?.let { r -> runCatching { RemoteRepeat.valueOf(r.uppercase()) }.getOrNull() },
+                    ?.let { r -> runCatching { RemoteRepeat.valueOf(r.uppercase(Locale.ROOT)) }.getOrNull() },
                 crossfadeSeconds = if (o.has("crossfade")) o.optInt("crossfade").coerceIn(0, 12) else null,
             )
         }.getOrNull()
@@ -239,12 +240,12 @@ data class PlayRequest(
 enum class ControlAction { PLAY, PAUSE, SEEK, STOP }
 
 data class ControlRequest(val action: ControlAction, val positionMs: Long? = null) {
-    fun toJson(): String = JSONObject().put("action", action.name.lowercase()).putOpt("positionMs", positionMs).toString()
+    fun toJson(): String = JSONObject().put("action", action.name.lowercase(Locale.ROOT)).putOpt("positionMs", positionMs).toString()
 
     companion object {
         fun fromJson(json: String): ControlRequest? = runCatching {
             val o = JSONObject(json)
-            val action = ControlAction.valueOf(o.getString("action").uppercase())
+            val action = ControlAction.valueOf(o.getString("action").uppercase(Locale.ROOT))
             ControlRequest(action, if (o.has("positionMs")) o.getLong("positionMs") else null)
         }.getOrNull()
     }
@@ -275,13 +276,13 @@ data class RemoteStatus(
     val playing: Boolean get() = state == RemoteState.PLAYING || state == RemoteState.LOADING
 
     fun toJson(): String = JSONObject()
-        .put("state", state.name.lowercase())
+        .put("state", state.name.lowercase(Locale.ROOT))
         .putOpt("trackId", trackId)
         .put("positionMs", positionMs)
         .put("durationMs", durationMs)
         .put("volume", volume.toDouble())
         .putOpt("error", error)
-        .put("requests", JSONArray().apply { requests.forEach { put(it.name.lowercase()) } })
+        .put("requests", JSONArray().apply { requests.forEach { put(it.name.lowercase(Locale.ROOT)) } })
         .toString()
 
     companion object {
@@ -289,14 +290,14 @@ data class RemoteStatus(
             val o = JSONObject(json)
             val req = o.optJSONArray("requests")
             RemoteStatus(
-                state = RemoteState.valueOf(o.getString("state").uppercase()),
+                state = RemoteState.valueOf(o.getString("state").uppercase(Locale.ROOT)),
                 trackId = o.optString("trackId").takeIf { it.isNotEmpty() },
                 positionMs = o.optLong("positionMs"),
                 durationMs = o.optLong("durationMs"),
                 volume = o.optDouble("volume", 1.0).toFloat(),
                 error = o.optString("error").takeIf { it.isNotEmpty() },
                 requests = if (req == null) emptyList() else List(req.length()) {
-                    runCatching { RemoteRequest.valueOf(req.getString(it).uppercase()) }.getOrNull()
+                    runCatching { RemoteRequest.valueOf(req.getString(it).uppercase(Locale.ROOT)) }.getOrNull()
                 }.filterNotNull(),
             )
         }.getOrNull()

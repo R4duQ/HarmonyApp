@@ -3,6 +3,7 @@ package com.harmony.feature.downloads
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -30,7 +31,9 @@ class DolbyAvailabilityCache @Inject constructor(
 ) {
     enum class Status { AVAILABLE, UNAVAILABLE }
 
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs by lazy {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
     private val prunedThisProcess = AtomicBoolean(false)
 
     /** Call on Dispatchers.IO. */
@@ -107,7 +110,7 @@ class DolbyAvailabilityCache @Inject constructor(
 
     private fun keysFor(isrc: String?, tidalId: String?, artist: String, title: String): List<String> {
         val strong = buildList {
-            isrc?.trim()?.uppercase()?.takeIf { it.length >= 10 }?.let { add("isrc:$it") }
+            isrc?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.length >= 10 }?.let { add("isrc:$it") }
             tidalId?.trim()?.takeIf { it.isNotBlank() }?.let { add("tidal:$it") }
         }
         if (strong.isNotEmpty()) return strong

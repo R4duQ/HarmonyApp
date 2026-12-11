@@ -27,6 +27,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -50,6 +51,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -171,6 +173,9 @@ class SpotiFlacDownloadEngine @Inject constructor(
     }
     private val nativeControlExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "Harmony-SpotiFLAC-control").apply { isDaemon = true }
+    }
+    private val nativeWorkExecutor = Executors.newFixedThreadPool(4) { runnable ->
+        Thread(runnable, "Harmony-SpotiFLAC-work").apply { isDaemon = true }
     }
 
     private val providerPrefs = context.getSharedPreferences(PROVIDER_STATE_PREFS, Context.MODE_PRIVATE)
@@ -352,6 +357,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
     fun recentTimelines(): List<String> = synchronized(recentTimelineLines) { recentTimelineLines.toList() }
 
     private val recentTimelineLines = ArrayDeque<String>()
+    private val timelineFileLock = Any()
 
     private fun recordTimeline(line: String) {
         synchronized(recentTimelineLines) {
@@ -362,8 +368,10 @@ class SpotiFlacDownloadEngine @Inject constructor(
         // A small file next to the other logs, so a baseline taken on a phone can be shared.
         runCatching {
             val log = File(context.filesDir, TIMELINE_FILE)
-            if (log.length() > TIMELINE_FILE_MAX_BYTES) log.writeText(log.readLines().takeLast(200).joinToString("\n", postfix = "\n"))
-            log.appendText("${System.currentTimeMillis()} $line\n")
+            synchronized(timelineFileLock) {
+                if (log.length() > TIMELINE_FILE_MAX_BYTES) log.writeText(log.readLines().takeLast(200).joinToString("\n", postfix = "\n"))
+                log.appendText("${System.currentTimeMillis()} $line\n")
+            }
         }
     }
 
@@ -768,6 +776,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
 
         try {
             ensureReady { }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (t: Throwable) {
             val result = SpotiFlacVerificationCallbackResult(
                 accepted = false,
@@ -888,9 +898,11 @@ class SpotiFlacDownloadEngine @Inject constructor(
 
             val completionRaw = try {
                 nativeControl { backend.setSessionGrant(normalized, sessionGrant) }
-                nativeControl {
+                nativeWork {
                     backend.invokeAction(normalized, SPOTIFLAC_COMPLETE_GRANT_ACTION)
                 }.orEmpty().trim()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (t: Throwable) {
                 return SpotiFlacVerificationCallbackResult(
                     accepted = false,
@@ -1077,7 +1089,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     keep = stagingLeases.heldNames, budgetBytes = STAGING_BUDGET_BYTES,
                 )
             }
-            nativeControl {
+            nativeWork {
                 backend.initialize(
                     extensionsDir.absolutePath,
                     dataDir.absolutePath,
@@ -2244,15 +2256,32 @@ class SpotiFlacDownloadEngine @Inject constructor(
      */
     suspend fun searchProviderTracks(query: String, limit: Int): String {
         ensureReady { }
-        return nativeControl { backend.searchTracksWithMetadataProviders(query, limit.toLong(), true) }
+        return nativeWork { backend.searchTracksWithMetadataProviders(query, limit.toLong(), true) }
     }
 
-    private suspend fun <T> nativeControl(block: () -> T): T = withContext(Dispatchers.IO) {
-        try {
-            nativeControlExecutor.submit<T> { block() }.get()
-        } catch (execution: ExecutionException) {
-            throw execution.cause ?: execution
+    private suspend fun <T> nativeControl(block: () -> T): T =
+        runOnNativeExecutor(nativeControlExecutor, block)
+
+    private suspend fun <T> nativeWork(block: () -> T): T =
+        runOnNativeExecutor(nativeWorkExecutor, block)
+
+    private suspend fun <T> runOnNativeExecutor(
+        executor: ExecutorService,
+        block: () -> T,
+    ): T = suspendCancellableCoroutine { cont ->
+        val future = try {
+            executor.submit(Runnable {
+                try {
+                    cont.resumeWith(kotlin.Result.success(block()))
+                } catch (t: Throwable) {
+                    cont.resumeWith(kotlin.Result.failure(t))
+                }
+            })
+        } catch (rejected: Throwable) {
+            cont.resumeWith(kotlin.Result.failure(rejected))
+            return@suspendCancellableCoroutine
         }
+        cont.invokeOnCancellation { future.cancel(true) }
     }
 
     private fun restoreProviderConfiguration() {
@@ -2511,14 +2540,14 @@ class SpotiFlacDownloadEngine @Inject constructor(
     private suspend fun readVerificationChallengeNative(providerId: String): SpotiFlacVerificationChallenge {
         val authenticated = runCatching {
             nativeControl { backend.isAuthenticated(providerId) }
-        }.getOrDefault(false)
+        }.onFailure { if (it is CancellationException) throw it }.getOrDefault(false)
 
         // v4.9.5 exposes a typed PendingAuthRequest. Its javap contract contains
         // exactly ExtensionID + AuthURL + CallbackURL; there is no user-entered
         // verification-code field in this object. Prefer this typed API over
         // guessing a flow type from arbitrary JSON keys.
         val typedPending = runCatching {
-            nativeControl { backend.pendingAuth(providerId) }
+            nativeWork { backend.pendingAuth(providerId) }
         }.onFailure { failure ->
             if (failure is CancellationException) throw failure
             DiagnosticsLog.line("DOWNLOAD", "check page not read provider=$providerId " +
@@ -2535,13 +2564,14 @@ class SpotiFlacDownloadEngine @Inject constructor(
         // the typed proxy is temporarily empty. Never infer an auth-code/session-
         // grant input field from this payload.
         val directRaw = runCatching {
-            nativeControl { backend.pendingAuthJson(providerId) }
-        }.getOrNull().orEmpty().trim()
+            nativeWork { backend.pendingAuthJson(providerId) }
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull().orEmpty().trim()
         val directPayload = parseJsonValue(directRaw)
         val allRaw = if (hasMeaningfulJson(directPayload)) {
             ""
         } else {
             runCatching { nativeControl { backend.allPendingAuthJson() } }
+                .onFailure { if (it is CancellationException) throw it }
                 .getOrNull().orEmpty().trim()
         }
         val allPayload = parseJsonValue(allRaw)

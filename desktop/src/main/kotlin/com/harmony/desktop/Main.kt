@@ -120,6 +120,10 @@ fun main() {
                 visible = true
             }
             val maximized = state.placement == WindowPlacement.Maximized
+            val floatingWidth = remember { intArrayOf(size.width.value.toInt()) }
+            if (state.placement == WindowPlacement.Floating && window.width > 0) {
+                floatingWidth[0] = window.width
+            }
             val framed = hwnd != 0L
             val chrome = if (framed) {
                 WindowChrome(
@@ -137,9 +141,12 @@ fun main() {
                 WindowChrome(
                     maximized = maximized,
                     onMinimize = { state.isMinimized = true },
-                    onToggleMaximize = { toggleMaximized(window, state) },
+                    onToggleMaximize = {
+                        if (state.placement == WindowPlacement.Floating && window.width > 0) floatingWidth[0] = window.width
+                        toggleMaximized(window, state)
+                    },
                     onClose = { app.close(); exitApplication() },
-                    dragArea = if (fullScreen) Modifier else Modifier.moveWindow(window, state),
+                    dragArea = if (fullScreen) Modifier else Modifier.moveWindow(window, state, floatingWidth),
                     fullScreen = fullScreen,
                     onToggleFullScreen = toggleFullScreen,
                 )
@@ -173,18 +180,24 @@ private fun toggleMaximized(window: ComposeWindow, state: WindowState) {
 }
 
 /** Dragging moves the window (a maximized one comes back to its size first); a double click maximizes it. */
-private fun Modifier.moveWindow(window: ComposeWindow, state: WindowState): Modifier = pointerInput(Unit) {
-    var lastDown = 0L
+private fun Modifier.moveWindow(window: ComposeWindow, state: WindowState, floatingWidth: IntArray): Modifier = pointerInput(Unit) {
+    var lastDownNs = 0L
     awaitEachGesture {
         val down = awaitFirstDown()
-        val now = System.currentTimeMillis()
-        if (now - lastDown < 400) {
-            lastDown = 0L
+        val nowNs = System.nanoTime()
+        if (lastDownNs != 0L && nowNs - lastDownNs < 400_000_000L) {
+            lastDownNs = 0L
+            if (state.placement == WindowPlacement.Floating && window.width > 0) {
+                floatingWidth[0] = window.width
+            }
             toggleMaximized(window, state)
             return@awaitEachGesture
         }
-        lastDown = now
-        val start = MouseInfo.getPointerInfo()?.location ?: return@awaitEachGesture
+        lastDownNs = nowNs
+        if (state.placement == WindowPlacement.Floating && window.width > 0) {
+            floatingWidth[0] = window.width
+        }
+        var start = MouseInfo.getPointerInfo()?.location ?: return@awaitEachGesture
         var origin = window.location
         var restored = false
         drag(down.id) { change ->
@@ -192,10 +205,14 @@ private fun Modifier.moveWindow(window: ComposeWindow, state: WindowState): Modi
             val p = MouseInfo.getPointerInfo()?.location ?: return@drag
             if (!restored && state.placement == WindowPlacement.Maximized) {
                 // Restore under the mouse, keeping its place along the bar.
-                val fraction = (start.x - window.x).toDouble() / window.width
+                val maxWidth = window.width.coerceAtLeast(1)
+                val fraction = ((start.x - window.x).toDouble() / maxWidth).coerceIn(0.0, 1.0)
+                val targetWidth = floatingWidth[0].takeIf { it > 0 }
+                    ?: state.size.width.value.toInt().coerceAtLeast(1)
                 state.placement = WindowPlacement.Floating
                 restored = true
-                origin = Point((p.x - window.width * fraction).toInt(), p.y - 26)
+                start = p
+                origin = Point((p.x - targetWidth * fraction).toInt(), p.y - 26)
                 window.location = origin
                 return@drag
             }

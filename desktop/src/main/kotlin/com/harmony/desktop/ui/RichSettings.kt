@@ -55,7 +55,10 @@ import com.harmony.desktop.Bookmark
 import com.harmony.desktop.DesktopApp
 import com.harmony.desktop.UserData
 import com.harmony.desktop.library.LocalTrack
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 private data class SettingsSection(val name: String, val icon: ImageVector)
@@ -357,6 +360,8 @@ private fun save(app: DesktopApp, name: String, page: String, focus: FocusState?
     fx.toast("Saved to Bookmarks · $n", RichIcons.Bookmark)
 }
 
+private data class FileStatInfo(val lengthBytes: Long, val isFile: Boolean, val exists: Boolean)
+
 /**
  * File info (Figma "File info"): the song's file: its waveform and format,
  * its tags, the other copies of its album, and where it is.
@@ -367,13 +372,25 @@ fun FileInfoDialog(app: DesktopApp, loader: ImageLoader, track: LocalTrack, onCl
     val index = LocalIndex.current
     val fx = LocalPlayerFx.current
     var tab by remember { mutableIntStateOf(0) }
-    val file = File(track.path)
-    val wave by produceState(com.harmony.desktop.engine.Waveforms.cached(track.path), track.path) {
-        value = com.harmony.desktop.engine.Waveforms.cached(track.path) ?: runCatching { com.harmony.desktop.engine.Waveforms.of(track.path) }.getOrNull()
+    val file = remember(track.path) { File(track.path) }
+    val fileStat by produceState<FileStatInfo?>(null, track.path) {
+        value = withContext(Dispatchers.IO) {
+            val f = File(track.path)
+            val exists = runCatching { f.exists() }.getOrDefault(false)
+            val isFile = if (exists) runCatching { f.isFile }.getOrDefault(false) else false
+            val len = if (isFile) runCatching { f.length() }.getOrDefault(0L) else 0L
+            FileStatInfo(len, isFile, exists)
+        }
     }
-    val np by app.deck.nowPlaying.collectAsState()
-    val playing by app.deck.playing.collectAsState()
-    val position by rememberPosition(playing) { app.deck.positionMs() }
+    val wave by produceState(com.harmony.desktop.engine.Waveforms.cached(track.path), track.path) {
+        value = com.harmony.desktop.engine.Waveforms.cached(track.path) ?: try {
+            com.harmony.desktop.engine.Waveforms.of(track.path)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
     val album = index.albumByKey[albumKey(track.album, track.albumArtist ?: track.artist)]
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (c.dark) 0.5f else 0.28f)).clickable(remember { MutableInteractionSource() }, indication = null, onClick = onClose), contentAlignment = Alignment.Center) {
         Column(
@@ -401,21 +418,12 @@ fun FileInfoDialog(app: DesktopApp, loader: ImageLoader, track: LocalTrack, onCl
             Column(Modifier.padding(18.dp)) {
                 when (tab) {
                     0 -> {
-                        val bars = wave
-                        val k = if (np?.key == track.path) (position.toFloat() / track.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f) else 0f
-                        Canvas(Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(8.dp)).background(c.soft)) {
-                            val n = bars?.size ?: 96
-                            val bw = size.width / n
-                            for (i in 0 until n) {
-                                val v = bars?.get(i) ?: 0.15f
-                                val h = v * (size.height - 16f)
-                                drawRoundRect(if (i < k * n) c.accentFill else c.accent.copy(alpha = 0.35f), Offset(i * bw + bw * 0.2f, (size.height - h) / 2), Size(bw * 0.6f, h), CornerRadius(2f))
-                            }
-                        }
+                        FileInfoWaveform(app, track, wave)
                         Row(Modifier.padding(top = 14.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             InfoBox(Modifier.weight(1f), listOf("Format" to (track.codec?.uppercase() ?: "—"), "Bit depth" to (track.bitDepth?.let { "$it-bit" } ?: "—"), "Sample rate" to sampleRateLabel(track.sampleRate), "Channels" to "Stereo", "Bitrate" to (track.bitrateKbps?.let { "${grouped(it)} kbps" } ?: "—")))
                             InfoBox(Modifier.weight(1f), listOf("Quality" to signalQuality(track, null, com.harmony.desktop.engine.EqConfig()).label, "Lossless" to if (track.lossless) "Yes" else "No", "Hi-res" to if ((track.bitDepth ?: 0) > 16 || (track.sampleRate ?: 0) > 48_000) "Yes" else "No", "Genre" to (track.genre ?: "—"), "Year" to (track.year?.toString() ?: "—")))
-                            InfoBox(Modifier.weight(1f), listOf("Duration" to clock(track.durationMs), "Size" to "${String.format(java.util.Locale.ROOT, "%.1f", file.length() / 1_048_576.0)} MB", "Modified" to dateLabel(track.modified), "Plays" to index.plays(track.path).toString(), "Last played" to (index.lastPlayed(track.path).takeIf { it > 0 }?.let { agoLabel(it) } ?: "Never")))
+                            val sizeLabel = fileStat?.let { "${String.format(java.util.Locale.ROOT, "%.1f", it.lengthBytes / 1_048_576.0)} MB" } ?: "—"
+                            InfoBox(Modifier.weight(1f), listOf("Duration" to clock(track.durationMs), "Size" to sizeLabel, "Modified" to dateLabel(track.modified), "Plays" to index.plays(track.path).toString(), "Last played" to (index.lastPlayed(track.path).takeIf { it > 0 }?.let { agoLabel(it) } ?: "Never")))
                         }
                     }
                     1 -> InfoBox(Modifier.fillMaxWidth(), listOf("Title" to track.title, "Artist" to track.artist, "Album artist" to (track.albumArtist ?: "—"), "Album" to track.album, "Track" to (track.trackNumber?.toString() ?: "—"), "Disc" to (track.discNumber?.toString() ?: "—"), "Year" to (track.year?.toString() ?: "—"), "Genre" to (track.genre ?: "—")))
@@ -433,7 +441,14 @@ fun FileInfoDialog(app: DesktopApp, loader: ImageLoader, track: LocalTrack, onCl
                             }
                         }
                     }
-                    else -> InfoBox(Modifier.fillMaxWidth(), listOf("File" to file.name, "Folder" to (file.parent ?: ""), "Type" to file.extension.uppercase(), "Exists" to if (file.isFile) "Yes" else "No · moved or deleted"))
+                    else -> {
+                        val existsLabel = when (fileStat?.isFile) {
+                            true -> "Yes"
+                            false -> "No · moved or deleted"
+                            null -> "Checking…"
+                        }
+                        InfoBox(Modifier.fillMaxWidth(), listOf("File" to file.name, "Folder" to (file.parent ?: ""), "Type" to file.extension.uppercase(), "Exists" to existsLabel))
+                    }
                 }
                 Row(Modifier.padding(top = 12.dp).fillMaxWidth().height(34.dp).clip(RoundedCornerShape(7.dp)).background(c.soft).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(RichIcons.Folder, null, tint = c.ink, modifier = Modifier.size(14.dp))
@@ -446,7 +461,7 @@ fun FileInfoDialog(app: DesktopApp, loader: ImageLoader, track: LocalTrack, onCl
             }
             HLine()
             Row(Modifier.padding(18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                RButton("Show in folder", { showInFolder(file) }, icon = RichIcons.External, kind = RKind.Outline, height = 36.dp, enabled = file.exists(), tag = "file_show")
+                RButton("Show in folder", { showInFolder(file) }, icon = RichIcons.External, kind = RKind.Outline, height = 36.dp, enabled = fileStat?.exists == true, tag = "file_show")
                 RButton("Play", { app.play(listOf(track)); onClose() }, icon = RichIcons.Play, kind = RKind.Outline, height = 36.dp)
                 Spacer(Modifier.weight(1f))
                 RButton("Done", onClose, kind = RKind.Primary, height = 36.dp, tag = "file_done")
@@ -454,6 +469,25 @@ fun FileInfoDialog(app: DesktopApp, loader: ImageLoader, track: LocalTrack, onCl
         }
     }
     LaunchedEffect(track.path) { tab = 0 }
+}
+
+@Composable
+private fun FileInfoWaveform(app: DesktopApp, track: LocalTrack, bars: FloatArray?) {
+    val c = LocalHarmonyColors.current
+    val np by app.deck.nowPlaying.collectAsState()
+    val playing by app.deck.playing.collectAsState()
+    val isCurrent = np?.key == track.path
+    val position by rememberPosition(playing && isCurrent) { if (isCurrent) app.deck.positionMs() else 0L }
+    val k = if (isCurrent) (position.toFloat() / track.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f) else 0f
+    Canvas(Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(8.dp)).background(c.soft)) {
+        val n = bars?.size ?: 96
+        val bw = size.width / n
+        for (i in 0 until n) {
+            val v = bars?.get(i) ?: 0.15f
+            val h = v * (size.height - 16f)
+            drawRoundRect(if (i < k * n) c.accentFill else c.accent.copy(alpha = 0.35f), Offset(i * bw + bw * 0.2f, (size.height - h) / 2), Size(bw * 0.6f, h), CornerRadius(2f))
+        }
+    }
 }
 
 @Composable

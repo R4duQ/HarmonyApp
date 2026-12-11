@@ -22,8 +22,14 @@ class LibraryActionsViewModel @Inject constructor(
     private val playback: PlaybackController,
     private val saved: SavedStateHandle,
 ) : ViewModel() {
+    data class PlaybackActivity(val isPlaying: Boolean = false, val currentSongUri: String? = null)
+
     val journeys = albums.journeys
     val player = playback.playerState
+    val playbackActivity: StateFlow<PlaybackActivity> = playback.playerState
+        .map { PlaybackActivity(isPlaying = it.isPlaying, currentSongUri = it.currentSong?.uri) }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PlaybackActivity())
     val localSongs = library.observeSongs().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val reviewAlbumId = MutableStateFlow<String?>(null)
     val selectedToKeep = MutableStateFlow<Set<String>>(emptySet())
@@ -39,12 +45,16 @@ class LibraryActionsViewModel @Inject constructor(
     private var reviewAfterDeletion: String? = saved["deletion_album"]
 
     init {
-        viewModelScope.launch { requests.deletionRequests.collect { uris ->
-            if (uris.isNotEmpty() && !busy.value && confirmation.value.isEmpty()) {
-                confirmation.value = uris
-                requests.consumed()
+        viewModelScope.launch {
+            combine(requests.deletionRequests, busy, confirmation) { uris, isBusy, pendingConfirmation ->
+                if (uris.isNotEmpty() && !isBusy && pendingConfirmation.isEmpty()) uris else null
+            }.collect { uris ->
+                if (uris != null && !busy.value && confirmation.value.isEmpty()) {
+                    confirmation.value = uris
+                    requests.consumed()
+                }
             }
-        } }
+        }
     }
 
     fun openReview(id: String) {

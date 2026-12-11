@@ -61,7 +61,6 @@ class AudioDecoder @Inject constructor(
             extractor.selectTrack(trackIndex)
             val format = extractor.getTrackFormat(trackIndex)
             val mime = format.getString(MediaFormat.KEY_MIME)!!
-            var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             var startedRate: Int? = null
 
             codec = MediaCodec.createDecoderByType(mime)
@@ -100,48 +99,73 @@ class AudioDecoder @Inject constructor(
                 val outIndex = codec.dequeueOutputBuffer(bufferInfo, TIMEOUT_US)
                 when {
                     outIndex >= 0 -> {
-                        if (bufferInfo.size > 0) lastOutputAt = System.nanoTime()
-                        val outBuf = codec.getOutputBuffer(outIndex)!!
-                        val outFormat = codec.outputFormat
-                        // Some decoders report channel changes on the output format.
-                        channels = outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                        if (channels !in 1..32) throw DecodeException("Invalid audio channel count")
-                        val rate = outFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                        if (rate <= 0) throw DecodeException("Invalid sample rate")
-                        if (bufferInfo.size > 0 && startedRate == null) {
-                            startedRate = rate
-                            onStart(rate)
-                        } else if (startedRate != null && startedRate != rate) {
-                            throw DecodeException("Sample rate changed during decoding")
-                        }
-                        val encoding = if (outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING))
-                            outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING) else android.media.AudioFormat.ENCODING_PCM_16BIT
-                        if (encoding != android.media.AudioFormat.ENCODING_PCM_16BIT && encoding != android.media.AudioFormat.ENCODING_PCM_FLOAT) {
-                            throw DecodeException("Unsupported decoded PCM encoding: $encoding")
-                        }
-                        val isFloat = encoding == android.media.AudioFormat.ENCODING_PCM_FLOAT
+                        if (bufferInfo.size > 0) {
+                            lastOutputAt = System.nanoTime()
+                            val outBuf = codec.getOutputBuffer(outIndex)
+                                ?: throw DecodeException("Missing decoder output buffer")
+                            val outFormat = codec.outputFormat
+                            // Some decoders report channel changes on the output format.
+                            val channels = if (outFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                                outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                            } else {
+                                throw DecodeException("Missing audio channel count")
+                            }
+                            if (channels !in 1..32) throw DecodeException("Invalid audio channel count")
+                            val rate = if (outFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                                outFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                            } else {
+                                throw DecodeException("Missing sample rate")
+                            }
+                            if (rate <= 0) throw DecodeException("Invalid sample rate")
+                            if (startedRate == null) {
+                                startedRate = rate
+                                onStart(rate)
+                            } else if (startedRate != rate) {
+                                throw DecodeException("Sample rate changed during decoding")
+                            }
+                            val encoding = if (outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                                outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                            } else {
+                                android.media.AudioFormat.ENCODING_PCM_16BIT
+                            }
+                            if (encoding != android.media.AudioFormat.ENCODING_PCM_16BIT &&
+                                encoding != android.media.AudioFormat.ENCODING_PCM_FLOAT
+                            ) {
+                                throw DecodeException("Unsupported decoded PCM encoding: $encoding")
+                            }
+                            val isFloat = encoding == android.media.AudioFormat.ENCODING_PCM_FLOAT
 
-                        val frames: Int
-                        if (isFloat) {
-                            val fb = outBuf.order(ByteOrder.nativeOrder()).asFloatBuffer()
-                            frames = fb.remaining() / channels
-                            if (reusable.size < frames) reusable = FloatArray(frames)
-                            for (f in 0 until frames) {
-                                var acc = 0f
-                                for (c in 0 until channels) acc += fb.get(f * channels + c)
-                                reusable[f] = acc / channels
+                            val offset = bufferInfo.offset
+                            val end = offset + bufferInfo.size
+                            if (offset < 0 || end < offset || end > outBuf.capacity()) {
+                                throw DecodeException("Invalid decoder output buffer bounds")
                             }
-                        } else {
-                            val sb = outBuf.order(ByteOrder.nativeOrder()).asShortBuffer()
-                            frames = sb.remaining() / channels
-                            if (reusable.size < frames) reusable = FloatArray(frames)
-                            for (f in 0 until frames) {
-                                var acc = 0
-                                for (c in 0 until channels) acc += sb.get(f * channels + c).toInt()
-                                reusable[f] = acc.toFloat() / channels / 32768f
+                            outBuf.clear()
+                            outBuf.position(offset)
+                            outBuf.limit(end)
+
+                            val frames: Int
+                            if (isFloat) {
+                                val fb = outBuf.order(ByteOrder.nativeOrder()).asFloatBuffer()
+                                frames = fb.remaining() / channels
+                                if (reusable.size < frames) reusable = FloatArray(frames)
+                                for (f in 0 until frames) {
+                                    var acc = 0f
+                                    for (c in 0 until channels) acc += fb.get(f * channels + c)
+                                    reusable[f] = acc / channels
+                                }
+                            } else {
+                                val sb = outBuf.order(ByteOrder.nativeOrder()).asShortBuffer()
+                                frames = sb.remaining() / channels
+                                if (reusable.size < frames) reusable = FloatArray(frames)
+                                for (f in 0 until frames) {
+                                    var acc = 0
+                                    for (c in 0 until channels) acc += sb.get(f * channels + c).toInt()
+                                    reusable[f] = acc.toFloat() / channels / 32768f
+                                }
                             }
+                            if (frames > 0) onPcm(reusable, frames)
                         }
-                        if (frames > 0) onPcm(reusable, frames)
                         codec.releaseOutputBuffer(outIndex, false)
                         if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
                             outputDone = true

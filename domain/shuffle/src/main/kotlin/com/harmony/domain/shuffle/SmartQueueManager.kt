@@ -35,7 +35,9 @@ import com.harmony.domain.shuffle.brain.ShuffleBrainLogFormatter
 import com.harmony.domain.shuffle.model.JourneyState
 import com.harmony.domain.shuffle.model.ShuffleConfig
 import com.harmony.domain.shuffle.model.SmartShuffleStyle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,9 +45,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.Collections
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.random.Random
@@ -156,7 +164,7 @@ class SmartQueueManager @Inject constructor(
     val mixAvailable: Boolean get() = brain.available
 
     /** The shuffle mode before the mix started: [stopMix] goes back to it. */
-    private var modeBeforeMix: ShuffleMode? = null
+    @Volatile private var modeBeforeMix: ShuffleMode? = null
 
     /**
      * Where a mix started now draws from (Settings: OFFLINE unless online
@@ -171,10 +179,10 @@ class SmartQueueManager @Inject constructor(
     val keepStatus: StateFlow<Map<String, KeepStatus>> get() = keeper.status
 
     /** Counts the starts of a mix, so each has its own [MixSessionKey]. */
-    private var mixGeneration = 0L
+    private val mixGeneration = AtomicLong(0L)
 
     /** The online picks in the queue: song id → YouTube video id (for the skip feedback). */
-    private val onlinePicks = HashMap<Long, String>()
+    private val onlinePicks = ConcurrentHashMap<Long, String>()
 
     private val _telemetry = MutableStateFlow(ShuffleBrainTelemetry(engineAvailable = brain.available))
 
@@ -192,15 +200,15 @@ class SmartQueueManager @Inject constructor(
 
     /** Serializes brain calls and queue writes, so a burst of events can't double-append. Not reentrant. */
     private val mutex = Mutex()
-    private var managerScope: CoroutineScope? = null
-    private var configRefreshJob: Job? = null
+    @Volatile private var managerScope: CoroutineScope? = null
+    @Volatile private var configRefreshJob: Job? = null
     private val random = Random(System.nanoTime())
 
     /**
      * The re-entrancy guard: depth of queue writes this manager has in
-     * progress. Read and written on the manager's scope (the main thread).
+     * progress. Thread-safe so cross-dispatcher callers cannot race.
      */
-    private var mutationDepth = 0
+    private val mutationDepth = AtomicInteger(0)
 
     /**
      * A song of the phone's library. A computer's song in the queue (Universal
@@ -215,50 +223,62 @@ class SmartQueueManager @Inject constructor(
      */
     fun canMixFrom(song: Song): Boolean = inLibrary(song.id) || OnlineSongs.isOnline(song)
 
-    /** Whether [songId] was put in the current queue by this manager (a Smart Shuffle pick). Main thread. */
+    /** Whether [songId] was put in the current queue by this manager (a Smart Shuffle pick). */
     fun isPick(songId: Long): Boolean = songId in generated
 
     /** True while this manager is writing the queue; its own changes are not reacted to. */
-    val isMutatingQueue: Boolean get() = mutationDepth > 0
+    val isMutatingQueue: Boolean get() = mutationDepth.get() > 0
 
     /**
      * Ids of the songs this manager put into the CURRENT queue: the only ones
-     * a re-rank may replace. Cleared when the user starts a new list.
+     * a re-rank may replace. Cleared when the user starts a new list and pruned
+     * to songs still present in the active queue.
      */
-    private val generated = LinkedHashSet<Long>()
+    private val generated: MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
     /** Recent picks across queues, so a new batch doesn't repeat them (bounded by [SESSION_MEMORY]). */
     private val sessionPicks = ArrayDeque<Long>()
 
     /** Why each song this manager queued was picked, by song id (bounded). */
-    private val decisions = object : LinkedHashMap<Long, QueuedDecision>(64, 0.75f, false) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, QueuedDecision>?) = size > 200
-    }
+    private val decisions: MutableMap<Long, QueuedDecision> = Collections.synchronizedMap(
+        object : LinkedHashMap<Long, QueuedDecision>(64, 0.75f, false) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, QueuedDecision>?) = size > 200
+        },
+    )
 
     /** The pending re-rank (new Smart Shuffle settings, or the Regenerate button). */
-    private var reRankJob: Job? = null
+    @Volatile private var reRankJob: Job? = null
 
-    private var journeyAnchorSongId: Long? = null
+    @Volatile private var journeyAnchorSongId: Long? = null
 
     /**
      * The queue exactly as the user chose it, captured before shuffling
      * changed the upcoming part, so switching shuffle OFF can put the
      * original running order back.
      */
-    private var preShuffleQueue: List<Song>? = null
+    @Volatile private var preShuffleQueue: List<Song>? = null
 
     /** Shuffle mode as of the previous signal (null before the first). */
-    private var lastShuffleMode: ShuffleMode? = null
+    @Volatile private var lastShuffleMode: ShuffleMode? = null
 
     /** Queue generation as of the previous signal (null before the first: that one is the baseline). */
-    private var lastGeneration: Int? = null
+    @Volatile private var lastGeneration: Int? = null
 
     /** Last song reported to the brain as started, so each start is counted once. */
-    private var lastStartedSongId: Long? = null
+    @Volatile private var lastStartedSongId: Long? = null
 
     /** For the swipe boost: the Play next run as of the previous signal. */
-    private var lastPlayNextSongId: Long? = null
-    private var lastPlayNextCount = 0
+    @Volatile private var lastPlayNextSongId: Long? = null
+    @Volatile private var lastPlayNextCount = 0
+
+    private inline fun <T> runSuspendCatching(block: () -> T): Result<T> =
+        runCatching(block).onFailure { if (it is CancellationException) throw it }
+
+    private fun pruneGenerated(queue: List<Song>) {
+        if (generated.size <= QUEUE_TARGET * 4) return
+        val liveIds = queue.mapTo(HashSet(queue.size)) { it.id }
+        generated.retainAll(liveIds)
+    }
 
     private data class QueueSignal(
         val mode: ShuffleMode,
@@ -324,7 +344,7 @@ class SmartQueueManager @Inject constructor(
         managerScope = scope
         scope.launch {
             mutex.withLock {
-                runCatching {
+                runSuspendCatching {
                     brain.prepare()
                     brain.applyConfig(_config.value)
                 }
@@ -348,7 +368,7 @@ class SmartQueueManager @Inject constructor(
             playback.playOutcomes.collect { onPlayOutcome(it) }
         }
         scope.launch {
-            _config.collect { config -> mutex.withLock { runCatching { brain.applyConfig(config) } } }
+            _config.collect { config -> mutex.withLock { runSuspendCatching { brain.applyConfig(config) } } }
         }
         scope.launch {
             // A Bluetooth/notification shuffle button: the same as the app's own.
@@ -381,12 +401,11 @@ class SmartQueueManager @Inject constructor(
      * runs inside a caller's [mutex]).
      */
     private suspend fun <T> mutateQueue(block: suspend () -> T): T {
-        mutationDepth++
+        mutationDepth.incrementAndGet()
         try {
             return block()
         } finally {
-            mutationDepth--
-            if (mutationDepth == 0) {
+            if (mutationDepth.decrementAndGet() == 0) {
                 managerScope?.launch { if (!isMutatingQueue) react(playback.playerState.value.toSignal()) }
             }
         }
@@ -419,7 +438,7 @@ class SmartQueueManager @Inject constructor(
         if (state.shuffleMode == ShuffleMode.SMART && target.id !in generated && inLibrary(target.id)) {
             val scope = managerScope ?: return
             scope.launch {
-                val event = mutex.withLock { runCatching { brain.onManualSelect(target.id) }.getOrDefault(SessionEvent.NONE) }
+                val event = mutex.withLock { runSuspendCatching { brain.onManualSelect(target.id) }.getOrDefault(SessionEvent.NONE) }
                 publish(lastEvent = event)
             }
         }
@@ -440,7 +459,7 @@ class SmartQueueManager @Inject constructor(
         if (online.isEmpty()) return
         scope.launch {
             for (song in online) {
-                val kept = runCatching { keeper.keep(song) }.getOrNull() ?: continue
+                val kept = runSuspendCatching { keeper.keep(song) }.getOrNull() ?: continue
                 playFromLibrary(song, kept)
             }
         }
@@ -457,6 +476,7 @@ class SmartQueueManager @Inject constructor(
             if (i <= state.queueIndex) break
             if (state.queue[i].id == online.id) playback.replaceQueueRange(i, i + 1, listOf(kept), infos[i].origin)
         }
+        pruneGenerated(state.queue)
         if (online.id in generated) generated += kept.id
         decisions[online.id]?.let { decisions[kept.id] = it }
         onlinePicks[online.id]?.let { onlinePicks[kept.id] = it }
@@ -465,7 +485,7 @@ class SmartQueueManager @Inject constructor(
     /** An online song played to its end: counted, and kept by itself the second time when [autoKeep] is on. */
     private suspend fun noteFinished(songId: Long) {
         val song = playback.playerState.value.queue.firstOrNull { it.id == songId }?.takeIf(OnlineSongs::isOnline) ?: return
-        val times = runCatching { keeper.finished(song) }.getOrDefault(0)
+        val times = runSuspendCatching { keeper.finished(song) }.getOrDefault(0)
         if (autoKeep && times >= AUTO_KEEP_AFTER) {
             DiagnosticsLog.line("KEEP", "auto keep song=${song.id} plays=$times")
             keep(listOf(song))
@@ -487,7 +507,7 @@ class SmartQueueManager @Inject constructor(
         if (outcome.songId < 0 && outcome.fraction >= FINISHED_FRACTION) noteFinished(outcome.songId)
         if (mix != null && videoId != null && outcome.fraction < FAST_SKIP_FRACTION) online.onFastSkip(sessionKey(mix), videoId)
         val event = mutex.withLock {
-            runCatching {
+            runSuspendCatching {
                 brain.onPlaybackOutcome(
                     songId = outcome.songId,
                     fraction = outcome.fraction,
@@ -541,9 +561,27 @@ class SmartQueueManager @Inject constructor(
         val need = (queueTarget() - prefixIds.size).coerceAtLeast(0)
         val exclude = buildExcludeSet(state.queue.subList(0, from).map { it.id } + kept.map { it.id }).toMutableSet()
         val (picks, plan) = pickSongs(current, prefixIds, need, exclude, replacedTail = emptyList())
-        replaced.forEach(generated::remove)
-        picks.forEach { generated.add(it.id) }
-        mutateQueue { playback.replaceQueueRange(from, state.queue.size, kept + picks, QueueOrigin.AUTO) }
+        // Re-read live queue state after suspending in buildExcludeSet/pickSongs so stale indices
+        // never overwrite the playing song, a shifted next track, or newly added user entries.
+        val live = playback.playerState.value
+        if (live.shuffleMode != ShuffleMode.SMART || live.queueGeneration != state.queueGeneration || live.currentSong == null || live.queueIndex < 0) return@withLock
+        val liveInfos = live.infos()
+        val liveOnlineOnly = _mix.value?.source == MixSource.ONLINE && onlineCanDeliver()
+        val liveKeepNext = if (liveOnlineOnly) live.playNextCount else maxOf(1, live.playNextCount)
+        val liveFrom = (live.queueIndex + 1 + liveKeepNext).coerceAtMost(live.queue.size)
+        val liveTail = (liveFrom until live.queue.size)
+        val liveFreePick = { i: Int -> liveInfos[i].origin == QueueOrigin.AUTO && !liveInfos[i].isProtected }
+        val liveReplaced = liveTail.filter(liveFreePick).map { live.queue[it].id }
+        if (liveReplaced.isEmpty()) return@withLock
+        val liveKept = liveTail.filterNot(liveFreePick).map { live.queue[it] }
+        val retainedIds = live.queue.subList(0, liveFrom).mapTo(HashSet()) { it.id }.apply {
+            liveKept.forEach { add(it.id) }
+        }
+        val finalPicks = picks.filterNot { it.id in retainedIds }
+        liveReplaced.forEach(generated::remove)
+        pruneGenerated(live.queue)
+        finalPicks.forEach { generated.add(it.id) }
+        mutateQueue { playback.replaceQueueRange(liveFrom, live.queue.size, liveKept + finalPicks, QueueOrigin.AUTO) }
         publish(lastEvent = null, plan = plan)
         brainLog.write(ShuffleBrainLogFormatter.format(_telemetry.value, "refresh"))
     }
@@ -562,7 +600,7 @@ class SmartQueueManager @Inject constructor(
         if (!grew || signal.mode != ShuffleMode.SMART) return
         val state = playback.playerState.value
         val newest = state.queue.getOrNull(state.queueIndex + signal.playNextCount)?.takeIf { inLibrary(it.id) } ?: return
-        val event = mutex.withLock { runCatching { brain.onManualSelect(newest.id) }.getOrDefault(SessionEvent.NONE) }
+        val event = mutex.withLock { runSuspendCatching { brain.onManualSelect(newest.id) }.getOrDefault(SessionEvent.NONE) }
         publish(lastEvent = event)
     }
 
@@ -571,7 +609,7 @@ class SmartQueueManager @Inject constructor(
         if (currentSongId == null || currentSongId == lastStartedSongId) return
         lastStartedSongId = currentSongId
         if (!inLibrary(currentSongId)) return
-        val event = mutex.withLock { runCatching { brain.onTrackStarted(currentSongId) }.getOrDefault(SessionEvent.NONE) }
+        val event = mutex.withLock { runSuspendCatching { brain.onTrackStarted(currentSongId) }.getOrDefault(SessionEvent.NONE) }
         if (event != SessionEvent.NONE) publish(lastEvent = event)
     }
 
@@ -605,10 +643,17 @@ class SmartQueueManager @Inject constructor(
                 preShuffleQueue = state.queue
                 val id = state.currentSong?.id?.takeIf(::inLibrary) ?: return
                 // The manual pick boost: S_t = normalize(0.85 v + 0.15 S_t-1).
-                val event = mutex.withLock { runCatching { brain.onManualSelect(id) }.getOrDefault(SessionEvent.NONE) }
+                val event = mutex.withLock { runSuspendCatching { brain.onManualSelect(id) }.getOrDefault(SessionEvent.NONE) }
                 publish(lastEvent = event)
-                val runs = state.freeListRuns()
-                if (runs.isNotEmpty()) writeQueue { removeRuns(runs) }
+                mutex.withLock {
+                    val live = playback.playerState.value
+                    if (live.queueGeneration == signal.generation &&
+                        (live.shuffleMode == ShuffleMode.SMART || live.shuffleMode == ShuffleMode.JOURNEY)
+                    ) {
+                        val runs = live.freeListRuns()
+                        if (runs.isNotEmpty()) mutateQueue { removeRuns(runs) }
+                    }
+                }
             }
         }
     }
@@ -665,7 +710,7 @@ class SmartQueueManager @Inject constructor(
         if (wasSmart && !isSmart) {
             // The session ends with Smart Shuffle; habits stay.
             reRankJob?.cancel()
-            mutex.withLock { runCatching { brain.resetSession() } }
+            mutex.withLock { runSuspendCatching { brain.resetSession() } }
             publish(lastEvent = SessionEvent.NONE)
         }
         when {
@@ -708,10 +753,18 @@ class SmartQueueManager @Inject constructor(
 
         // A kept song that also sits in the restored order plays where the
         // user put it, not twice: one occurrence is dropped from the tail.
-        val restored = tail.toMutableList()
-        queuedByUser.forEach { queued ->
-            val duplicate = restored.indexOfFirst { it.id == queued.id }
-            if (duplicate >= 0) restored.removeAt(duplicate)
+        val toDrop = HashMap<Long, Int>(queuedByUser.size)
+        for (queued in queuedByUser) {
+            toDrop[queued.id] = (toDrop[queued.id] ?: 0) + 1
+        }
+        val restored = ArrayList<Song>(tail.size)
+        for (song in tail) {
+            val remaining = toDrop[song.id]
+            if (remaining != null && remaining > 0) {
+                toDrop[song.id] = remaining - 1
+            } else {
+                restored += song
+            }
         }
         val ordered = if (shuffle) restored.shuffled(random) else restored
         generated.clear()
@@ -841,29 +894,40 @@ class SmartQueueManager @Inject constructor(
      */
     private fun activate(mode: ShuffleMode) {
         val scope = managerScope
-        if (scope == null) {
+        if (scope == null || !scope.isActive) {
             playback.setShuffleMode(mode)
             return
         }
-        mutationDepth++
-        playback.setShuffleMode(mode)
-        val state = playback.playerState.value
-        if (preShuffleQueue == null) preShuffleQueue = state.queue
-        val current = state.currentSong?.id
-        val runs = state.freeListRuns()
-        scope.launch {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            mutationDepth.incrementAndGet()
+            var completedNormally = false
             try {
+                playback.setShuffleMode(mode)
+                val initialState = playback.playerState.value
+                if (preShuffleQueue == null) preShuffleQueue = initialState.queue
+                val initialGeneration = initialState.queueGeneration
                 mutex.withLock {
-                    runCatching {
+                    val current = playback.playerState.value.currentSong?.id
+                    runSuspendCatching {
                         brain.resetSession()
                         if (current != null && inLibrary(current)) brain.onTrackStarted(current)
                     }
-                    if (runs.isNotEmpty()) mutateQueue { removeRuns(runs) }
+                    val live = playback.playerState.value
+                    if (live.shuffleMode == mode && live.queueGeneration == initialGeneration) {
+                        val runs = live.freeListRuns()
+                        if (runs.isNotEmpty()) mutateQueue { removeRuns(runs) }
+                    }
                 }
                 publish(lastEvent = SessionEvent.SEEDED)
+                completedNormally = true
             } finally {
-                mutationDepth--
-                if (mutationDepth == 0) react(playback.playerState.value.toSignal())
+                if (mutationDepth.decrementAndGet() == 0) {
+                    if (completedNormally) {
+                        react(playback.playerState.value.toSignal())
+                    } else if (scope.isActive) {
+                        scope.launch { if (!isMutatingQueue) react(playback.playerState.value.toSignal()) }
+                    }
+                }
             }
         }
     }
@@ -899,7 +963,7 @@ class SmartQueueManager @Inject constructor(
      * mix to it. Returns false when there is nothing to start from.
      */
     fun startMix(source: MixSource = preferredMixSource): Boolean {
-        val scope = managerScope ?: return false
+        val scope = managerScope?.takeIf { it.isActive } ?: return false
         val state = playback.playerState.value
         // A library song, or a song an online mix prepared (its YouTube Music id is known).
         val seed = state.currentSong?.takeIf { canMixFrom(it) } ?: return false
@@ -912,7 +976,7 @@ class SmartQueueManager @Inject constructor(
             seedArtist = seed.artist,
             startedAtMillis = System.currentTimeMillis(),
             source = source,
-            generation = ++mixGeneration,
+            generation = mixGeneration.incrementAndGet(),
         )
         _mix.value = mixState
         onlinePicks.clear()
@@ -930,15 +994,17 @@ class SmartQueueManager @Inject constructor(
         reRankJob?.cancel()
         // As in activate: the guard goes up before the mode changes, so the
         // top-up can't append to the old queue in between.
-        mutationDepth++
         val switching = state.shuffleMode != ShuffleMode.SMART
-        if (switching) playback.setShuffleMode(ShuffleMode.SMART)
-        if (preShuffleQueue == null) preShuffleQueue = state.queue
-        val runs = if (switching) state.freeListRuns() else emptyList()
-        scope.launch {
+        val initialGeneration = state.queueGeneration
+        val mixGen = mixState.generation
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            mutationDepth.incrementAndGet()
+            var completedNormally = false
             try {
+                if (switching) playback.setShuffleMode(ShuffleMode.SMART)
+                if (preShuffleQueue == null) preShuffleQueue = state.queue
                 mutex.withLock {
-                    runCatching {
+                    runSuspendCatching {
                         brain.resetSession()
                         // The brain knows library songs only; an online seed leaves it to follow
                         // the library songs the mix plays.
@@ -947,13 +1013,27 @@ class SmartQueueManager @Inject constructor(
                             brain.onManualSelect(seed.id)
                         }
                     }
-                    if (runs.isNotEmpty()) mutateQueue { removeRuns(runs) }
+                    if (switching && _mix.value?.generation == mixGen) {
+                        val live = playback.playerState.value
+                        if (live.shuffleMode == ShuffleMode.SMART && live.queueGeneration == initialGeneration) {
+                            val runs = live.freeListRuns()
+                            if (runs.isNotEmpty()) mutateQueue { removeRuns(runs) }
+                        }
+                    }
                 }
-                publish(lastEvent = SessionEvent.MANUAL_ANCHOR)
-                reRankTail()
+                if (_mix.value?.generation == mixGen) {
+                    publish(lastEvent = SessionEvent.MANUAL_ANCHOR)
+                    reRankTail()
+                }
+                completedNormally = true
             } finally {
-                mutationDepth--
-                if (mutationDepth == 0) react(playback.playerState.value.toSignal())
+                if (mutationDepth.decrementAndGet() == 0) {
+                    if (completedNormally) {
+                        react(playback.playerState.value.toSignal())
+                    } else if (scope.isActive) {
+                        scope.launch { if (!isMutatingQueue) react(playback.playerState.value.toSignal()) }
+                    }
+                }
             }
         }
         return true
@@ -996,7 +1076,7 @@ class SmartQueueManager @Inject constructor(
      */
     private suspend fun avoidKeys(): Set<String> {
         val queue = playback.playerState.value.queue
-        val recent = runCatching { library.songsByIds(history.recentSongIds(_config.value.recentWindowMillis).toList()) }.getOrDefault(emptyList())
+        val recent = runSuspendCatching { library.songsByIds(history.recentSongIds(_config.value.recentWindowMillis).toList()) }.getOrDefault(emptyList())
         return (queue + recent).mapTo(HashSet()) { TrackIdentity.of(it.title, it.artist, it.durationMs).key }
     }
 
@@ -1077,6 +1157,7 @@ class SmartQueueManager @Inject constructor(
             val exclude = buildExcludeSet(state.queue.map { it.id }).toMutableSet()
             val songs = takeOnlinePicks(current, 1, state.queue.drop(state.queueIndex + 1).map { it.id }, exclude)
             if (songs.isEmpty()) return
+            pruneGenerated(playback.playerState.value.queue)
             songs.forEach { generated.add(it.id) }
             mutateQueue { playback.addToQueueAll(songs, QueueOrigin.AUTO) }
             // An ONLINE mix that ran dry (the last song ended while this one was prepared): go on.
@@ -1186,6 +1267,7 @@ class SmartQueueManager @Inject constructor(
         if (need <= 0) return
         val (songs, plan) = pickSongs(current, prefix, need, exclude, replacedTail = emptyList())
         if (songs.isEmpty()) return
+        pruneGenerated(playback.playerState.value.queue)
         songs.forEach { generated.add(it.id) }
         mutateQueue { playback.addToQueueAll(songs, QueueOrigin.AUTO) }
         publish(lastEvent = null, plan = plan)
@@ -1256,7 +1338,7 @@ class SmartQueueManager @Inject constructor(
         val mixState = _mix.value
         // The brain's mix needs a library seed; from an online seed the library's part is Smart Shuffle's.
         val mixPlan = if (mixState != null && inLibrary(mixState.seedSongId) && brain.available && anchor != null) {
-            runCatching {
+            runSuspendCatching {
                 brain.prepare()
                 brain.mix(
                     MixRequest(
@@ -1282,8 +1364,9 @@ class SmartQueueManager @Inject constructor(
                         "MIX seed=${mixState.seedSongId} batch=${mixState.batches + 1} songs=${mixPlan.songIds.size} " +
                             "candidates seed=${r.fromSeed} session=${r.fromSession} habits=${r.fromHabits} rare=${r.fromRare} " +
                             "merged=${r.merged} gated=${r.gatedOut} new=${r.newPlaced}/${r.newCap} filled=${r.filled} " +
-                            "history=${"%.2f".format(r.historyConfidence)} session=${"%.2f".format(r.sessionConfidence)} " +
-                            "feedback=${r.feedbackEvents} ms=${"%.2f".format(r.elapsedMs)}",
+                            "history=${String.format(Locale.ROOT, "%.2f", r.historyConfidence)} " +
+                            "session=${String.format(Locale.ROOT, "%.2f", r.sessionConfidence)} " +
+                            "feedback=${r.feedbackEvents} ms=${String.format(Locale.ROOT, "%.2f", r.elapsedMs)}",
                     ),
                 )
             }
@@ -1291,7 +1374,7 @@ class SmartQueueManager @Inject constructor(
         val plan = if (mixPlan != null) {
             mixPlan
         } else if (brain.available && anchor != null) {
-            runCatching {
+            runSuspendCatching {
                 brain.prepare()
                 brain.generate(
                     QueueRequest(
@@ -1341,7 +1424,7 @@ class SmartQueueManager @Inject constructor(
                 return
             }
             val t = ((state.step + 1).toFloat() / state.totalSteps).coerceIn(0f, 1f)
-            val plan = runCatching {
+            val plan = runSuspendCatching {
                 brain.journeyStep(state.fromSongId, state.toSongId, t, previous, exclude)
             }.getOrDefault(QueuePlan.EMPTY)
             // No path (an endpoint not indexed yet, nothing left near the
@@ -1354,6 +1437,7 @@ class SmartQueueManager @Inject constructor(
             val song = library.songById(id) ?: continue
             _journey.value = state.copy(step = state.step + 1)
             plan.traces.firstOrNull()?.let { decisions[id] = QueuedDecision(it, song.title, song.artist) }
+            pruneGenerated(playback.playerState.value.queue)
             generated.add(id)
             mutateQueue { playback.addToQueue(song, QueueOrigin.AUTO) }
             sessionPicks.addLast(id)
@@ -1376,7 +1460,7 @@ class SmartQueueManager @Inject constructor(
     /** Runs the brain's synthetic self-test, logs it and puts the report in [telemetry]. */
     suspend fun runBrainSelfTest(): String {
         val report = mutex.withLock {
-            runCatching { brain.runSelfTest() }.getOrElse { "RESULT: FAIL (self-test could not run: ${it.message})" }
+            runSuspendCatching { brain.runSelfTest() }.getOrElse { "RESULT: FAIL (self-test could not run: ${it.message})" }
         }
         brainLog.write(ShuffleBrainLogFormatter.formatSelfTest(report))
         _telemetry.value = _telemetry.value.copy(selfTestReport = report, updatedAtMillis = System.currentTimeMillis())
@@ -1385,8 +1469,8 @@ class SmartQueueManager @Inject constructor(
 
     /** Refreshes S_t (and the audit, when a plan is given) in [telemetry]. */
     private suspend fun publish(lastEvent: SessionEvent?, plan: QueuePlan? = null) {
-        val vector = runCatching { brain.sessionVector() }.getOrNull()
-        val size = runCatching { brain.librarySize() }.getOrDefault(_telemetry.value.librarySize)
+        val vector = runSuspendCatching { brain.sessionVector() }.getOrNull()
+        val size = runSuspendCatching { brain.librarySize() }.getOrDefault(_telemetry.value.librarySize)
         val previous = _telemetry.value
         _telemetry.value = previous.copy(
             sessionVector = vector?.toList() ?: emptyList(),

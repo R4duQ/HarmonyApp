@@ -97,14 +97,17 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -164,11 +167,12 @@ import com.harmony.core.model.RepeatMode
 import com.harmony.core.model.ShuffleMode
 import com.harmony.core.model.Song
 import com.harmony.core.ui.component.formatDuration
-import com.harmony.domain.playback.AudioLevel
 import com.harmony.domain.playback.AudioLevels
 import com.harmony.domain.shuffle.model.SmartShuffleStyle
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -321,10 +325,10 @@ fun NowPlayingScreen(
     // position, which reads as the bar rewinding rather than as one track
     // handing over to the next.
     val progressAnim = remember { Animatable(0f) }
-    var lastSongId by remember { mutableStateOf(song?.id) }
-    LaunchedEffect(song?.id, targetProgress) {
-        if (song?.id != lastSongId) {
-            lastSongId = song?.id
+    var hasStartedProgress by remember { mutableStateOf(false) }
+    val currentTargetProgress by rememberUpdatedState(targetProgress)
+    LaunchedEffect(song?.id) {
+        if (hasStartedProgress) {
             // Only carry the outgoing bar to the end when it was ALREADY
             // near the end, i.e. the track finished on its own. A manual
             // skip from the middle should not pretend the rest played —
@@ -340,33 +344,37 @@ fun NowPlayingScreen(
             // travel back from, and the waveform is morphing to the new
             // track's shape over the same moment.
             progressAnim.snapTo(0f)
-            return@LaunchedEffect
-        }
-        val delta = abs(targetProgress - progressAnim.value)
-        if (delta > 0.05f) {
-            progressAnim.animateTo(
-                targetProgress,
-                spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
-            )
         } else {
-            // Slightly longer than the 500ms tick interval so the animation
-            // is still running when the next position arrives. Matching it
-            // exactly leaves a gap at the end of each window where the bar
-            // sits still, which is the stutter this is meant to remove.
-            progressAnim.animateTo(
-                targetProgress,
-                tween(durationMillis = 560, easing = LinearEasing),
-            )
+            hasStartedProgress = true
+        }
+        snapshotFlow { currentTargetProgress }.collectLatest { target ->
+            val delta = abs(target - progressAnim.value)
+            if (delta > 0.05f) {
+                progressAnim.animateTo(
+                    target,
+                    spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                )
+            } else {
+                // Slightly longer than the 500ms tick interval so the animation
+                // is still running when the next position arrives. Matching it
+                // exactly leaves a gap at the end of each window where the bar
+                // sits still, which is the stutter this is meant to remove.
+                progressAnim.animateTo(
+                    target,
+                    tween(durationMillis = 560, easing = LinearEasing),
+                )
+            }
         }
     }
-    val animatedProgress = progressAnim.value
 
     // The frames draw the record at rest whether or not it plays.
     val playScale = 1f
     val waveform = rememberMorphingWaveform(song?.id)
+    val currentOnBack by rememberUpdatedState(onBack)
+    val currentUpThresholdPx by rememberUpdatedState(upThresholdPx)
 
     val onSeekCommit: (Float) -> Unit = { fraction ->
         if (state.durationMs > 0) {
@@ -435,8 +443,8 @@ fun NowPlayingScreen(
                     },
                     onDragEnd = {
                         when {
-                            totalDrag > containerHeight * 0.2f -> onBack()
-                            totalDrag < -upThresholdPx -> {
+                            totalDrag > containerHeight * 0.2f -> currentOnBack()
+                            totalDrag < -currentUpThresholdPx -> {
                                 showQueue = true
                                 gestureScope.launch { dragOffsetY.animateTo(0f) }
                             }
@@ -465,7 +473,7 @@ fun NowPlayingScreen(
             output = outputChoice,
             journeyProgress = journeyProgress,
             smartStyle = smartStyle,
-            progress = dragFraction ?: animatedProgress,
+            progress = dragFraction ?: targetProgress,
             dragFraction = dragFraction,
             waveform = waveform,
             playScale = playScale,
@@ -474,6 +482,7 @@ fun NowPlayingScreen(
             reason = pickReason(brain.nowPlaying?.takeIf { it.trace.trackId == song?.id }),
             steer = steer,
             scrollable = largeText,
+            progressProvider = { dragFraction ?: progressAnim.value },
             cb = NowPlayingCallbacks(
                 onBack = onBack,
                 onQueue = { showQueue = true },
@@ -602,6 +611,8 @@ internal fun ColumnScope.NowPlayingBody(
     steer: SteerCallbacks? = null,
     /** Large system text: the page scrolls and the record takes a fixed height. */
     scrollable: Boolean = false,
+    /** Deferred draw-phase progress reader so the waveform glides without recomposing the screen. */
+    progressProvider: (() -> Float)? = null,
 ) {
     val neu = neuPalette()
     val pp = neu.asPlayerPalette()
@@ -633,6 +644,9 @@ internal fun ColumnScope.NowPlayingBody(
     val playhead = rememberPlayheadMs(state.positionMs, state.durationMs, state.isPlaying, song?.id, still)
     val shownElapsed = dragFraction?.let { (it * state.durationMs).toLong() } ?: motion.elapsed(playhead, song?.id)
     val shownProgress = dragFraction ?: motion.progress(progress, song?.id)
+    val shownProgressProvider: (() -> Float)? = progressProvider?.let { provider ->
+        { dragFraction ?: motion.progress(provider(), song?.id) }
+    }
     // Previous replays the song from five seconds in (as the player does), and says so with its arrow.
     val replaying = song != null && !motion.swapping && state.positionMs > REPLAY_AFTER_MS
     var restarted by remember { mutableStateOf(false) }
@@ -734,6 +748,7 @@ internal fun ColumnScope.NowPlayingBody(
             elapsedAlpha = motion.elapsedAlpha.value,
             motion = motion,
             progress = shownProgress,
+            progressProvider = shownProgressProvider,
             waveform = waveform,
             playing = state.isPlaying,
             dragging = dragFraction != null,
@@ -839,7 +854,7 @@ internal fun ColumnScope.NowPlayingBody(
                 titleSize = if (short) 24f else 30f,
                 modifier = Modifier.padding(top = if (short) 9.dp else 13.dp, end = 54.dp),
             )
-            NeuFavoriteButton(isFavorite, cb.onToggleFavorite, neu, Modifier.align(Alignment.TopEnd).offset(y = if (short) 11.dp else 17.dp))
+            NeuFavoriteButton(isFavorite, cb.onToggleFavorite, neu, Modifier.align(Alignment.TopEnd).offset(y = if (short) 8.dp else 14.dp))
             formatRow(Modifier.offset(y = if (short) 61.dp else 73.dp), false)
         }
         timeCard(short)
@@ -908,6 +923,7 @@ private fun NeuTimeBlock(
     elapsedAlpha: Float,
     motion: com.harmony.feature.player.neu.NowPlayingMotion,
     progress: Float,
+    progressProvider: (() -> Float)?,
     waveform: FloatArray,
     playing: Boolean,
     dragging: Boolean,
@@ -918,12 +934,7 @@ private fun NeuTimeBlock(
 ) {
     // Only react while actually playing: paused on a loud peak would
     // otherwise leave the bars frozen mid-swell, which reads as a stuck UI.
-    val live = if (playing) liveAudioLevel() else AudioLevel()
-    val level by animateFloatAsState(
-        targetValue = live.level,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 320f),
-        label = "waveform-level",
-    )
+    val liveLevelProvider = rememberLiveAudioLevel(playing)
     val still = com.harmony.core.ui.theme.reducedMotion
     val seconds = elapsedMs / 1000
     var lastSeconds by remember { mutableStateOf(seconds) }
@@ -949,7 +960,9 @@ private fun NeuTimeBlock(
         onScrubFinished = cb.onScrubFinished,
         onScrubCancel = cb.onScrubCancel,
         compact = compact,
-        level = level,
+        level = 0f,
+        progressProvider = progressProvider,
+        levelProvider = liveLevelProvider,
         modifier = modifier,
     )
 }
@@ -973,7 +986,6 @@ private fun NeuTransport(
     height: Int,
 ) {
     val haptics = LocalHapticFeedback.current
-    val top = (height - 106) / 2f
     Box(Modifier.fillMaxWidth().height(height.dp).semantics { isTraversalGroup = true }) {
         NeuToggleButton(
             on = state.repeatMode != RepeatMode.OFF,
@@ -983,15 +995,18 @@ private fun NeuTransport(
             onClick = cb.onRepeat,
             dot = neu.repeatDot,
             badge = if (state.repeatMode == RepeatMode.ONE) "1" else null,
-            modifier = Modifier.offset(y = (32 + top).dp).semantics { traversalIndex = 4f },
+            modifier = Modifier.align(Alignment.CenterStart).semantics { traversalIndex = 4f },
         )
-        Row(Modifier.align(Alignment.TopCenter).offset(y = (7 + top).dp)) {
+        Row(
+            Modifier.align(Alignment.Center),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             NeuPreviousButton(
                 replay = replay,
                 onClick = onPrevious,
                 contentDescription = if (replay > 0.5f) "Back to the start" else "Previous",
                 palette = neu,
-                modifier = Modifier.offset(y = 17.dp).semantics { traversalIndex = 0f },
+                modifier = Modifier.semantics { traversalIndex = 0f },
             )
             Spacer(Modifier.width(12.dp))
             NeuPlayButton(
@@ -1007,14 +1022,14 @@ private fun NeuTransport(
                 width = 54.dp, height = 54.dp, radius = 27.dp, palette = neu,
                 timing = com.harmony.feature.player.neu.PressTiming.Skip,
                 pressedShiftX = 2.5.dp, pressedAlpha = 0.9f,
-                modifier = Modifier.offset(y = 17.dp).semantics { traversalIndex = 2f },
+                modifier = Modifier.semantics { traversalIndex = 2f },
             ) { NeuIcon(NeuGlyph.Next, neu.ink) }
         }
         val mode = state.shuffleMode
         val label = shuffleBadgeLabel(mode, smartStyle, journeyProgress)
         val description = when (mode) {
             ShuffleMode.OFF -> "Shuffle off. Tap to turn on Smart Shuffle"
-            ShuffleMode.SMART -> "Smart Shuffle on, ${label.lowercase()} style. Tap to turn off"
+            ShuffleMode.SMART -> "Smart Shuffle on, ${label.lowercase(Locale.ROOT)} style. Tap to turn off"
             ShuffleMode.RANDOM -> "Random shuffle on. Tap to turn off"
             ShuffleMode.JOURNEY -> "$label. Tap to turn shuffle off"
         } + ", long press for shuffle options."
@@ -1031,7 +1046,7 @@ private fun NeuTransport(
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 cb.onMixSheet()
             },
-            modifier = Modifier.align(Alignment.TopEnd).offset(y = (32 + top).dp).semantics { traversalIndex = 3f },
+            modifier = Modifier.align(Alignment.CenterEnd).semantics { traversalIndex = 3f },
         )
     }
 }
@@ -1091,6 +1106,9 @@ private fun ArtworkPager(
 ) {
     val offsetX = remember { Animatable(0f) }
     var width by remember { mutableIntStateOf(1) }
+    val currentOnPlayPause by rememberUpdatedState(onPlayPause)
+    val currentOnNext by rememberUpdatedState(onNext)
+    val currentOnPrevious by rememberUpdatedState(onPrevious)
     // The record is a control (accessibility A9): tap to play or pause, and
     // every swipe it answers is also an action a screen reader can pick.
     val playLabel = androidx.compose.ui.res.stringResource(if (isPlaying) R.string.player_pause else R.string.player_play)
@@ -1112,7 +1130,7 @@ private fun ArtworkPager(
                     androidx.compose.ui.semantics.CustomAccessibilityAction(queueLabel) { onQueue(); true },
                 )
             }
-            .pointerInput(Unit) { detectTapGestures(onTap = { onPlayPause() }) }
+            .pointerInput(Unit) { detectTapGestures(onTap = { currentOnPlayPause() }) }
             .pointerInput(Unit) {
                 var total = 0f
                 detectHorizontalDragGestures(
@@ -1133,11 +1151,11 @@ private fun ArtworkPager(
                                 // Far enough: the record settles back and swaps
                                 // to the next (or previous) song, as next does.
                                 total <= -threshold -> {
-                                    onNext()
+                                    currentOnNext()
                                     offsetX.animateTo(0f, tween(160, easing = com.harmony.feature.player.neu.FigmaEaseOut))
                                 }
                                 total >= threshold -> {
-                                    onPrevious()
+                                    currentOnPrevious()
                                     offsetX.animateTo(0f, tween(160, easing = com.harmony.feature.player.neu.FigmaEaseOut))
                                 }
                                 // Not far enough: spring back, so a hesitant
@@ -1163,14 +1181,18 @@ private fun ArtworkPager(
         NeuRecord(
             artworkUri = motion.face.artworkUri,
             outgoingArt = motion.outgoing?.artworkUri,
-            settle = motion.settle.value,
+            settle = 1f,
             labelArt = motion.labelArt,
-            tuck = motion.tuck.value,
-            spin = motion.spin.value,
-            gloss = motion.gloss.value,
+            tuck = 0f,
+            spin = 0f,
+            gloss = 1f,
             albumName = motion.face.album,
             palette = neuPalette(),
             modifier = Modifier.fillMaxSize(),
+            tuckProvider = { motion.tuck.value },
+            spinProvider = { motion.spin.value },
+            glossProvider = { motion.gloss.value },
+            settleProvider = { motion.settle.value },
         )
     }
 }
@@ -1202,7 +1224,7 @@ internal fun NowPlayingAudioQuality(
             val shape = RoundedCornerShape(10.dp)
             val fontScale = LocalDensity.current.fontScale
             val rate = resolved.sampleRateHz?.takeIf { it > 0 }
-            val khz = rate?.let { if (it % 1000 == 0) "${it / 1000}" else "%.1f".format(it / 1000.0) }
+            val khz = rate?.let { if (it % 1000 == 0) "${it / 1000}" else "%.1f".format(Locale.ROOT, it / 1000.0) }
             val fields = buildList {
                 add("Format" to (resolved.format ?: "Audio"))
                 add("Quality" to if (resolved.isLossless) "Lossless" else "Lossy")
@@ -1238,7 +1260,7 @@ internal fun NowPlayingAudioQuality(
                     fields.forEachIndexed { i, (label, value) ->
                         if (i > 0) Box(Modifier.fillMaxHeight().width(1.dp).background(palette.controlEdge))
                         Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp)) {
-                            Text(label.uppercase(), style = MaterialTheme.typography.labelSmall, color = palette.muted, maxLines = 1)
+                            Text(label.uppercase(Locale.ROOT), style = MaterialTheme.typography.labelSmall, color = palette.muted, maxLines = 1)
                             Text(
                                 value,
                                 style = MaterialTheme.typography.labelLarge,
@@ -1260,33 +1282,46 @@ internal fun NowPlayingAudioQuality(
 internal class OutputChoice(val form: OutputForm?, val chosen: Boolean, val pick: ((OutputForm?) -> Unit)?)
 
 /**
- * The music's level and brightness, read from the EQ engine's analyser once
- * per frame into an array allocated once (see AudioLevels), with a fast-rise,
- * slow-fall meter on top.
+ * The music's level, read from the EQ engine's analyser once per frame into an
+ * array allocated once (see AudioLevels), with a fast-rise, slow-fall meter on
+ * top. Returned as a lambda so only the waveform Canvas redraws at frame rate.
  */
 @Composable
-private fun liveAudioLevel(): AudioLevel {
+private fun rememberLiveAudioLevel(playing: Boolean): () -> Float {
     val bars = remember { FloatArray(AudioLevels.SPECTRUM_BARS) }
-    var shown by remember { mutableStateOf(AudioLevel()) }
-    DisposableEffect(Unit) {
-        AudioLevels.startWatching()
-        onDispose { AudioLevels.stopWatching() }
+    val shown = remember { mutableFloatStateOf(0f) }
+    DisposableEffect(playing) {
+        if (playing) {
+            AudioLevels.startWatching()
+            onDispose { AudioLevels.stopWatching() }
+        } else {
+            onDispose { }
+        }
     }
-    LaunchedEffect(Unit) {
-        var level = 0f
-        var brightness = 0f
+    LaunchedEffect(playing) {
+        if (!playing) {
+            var level = shown.floatValue
+            while (level > 0.004f) {
+                withFrameNanos {
+                    level *= 0.82f
+                    shown.floatValue = if (level <= 0.004f) 0f else level
+                }
+            }
+            shown.floatValue = 0f
+            return@LaunchedEffect
+        }
+        var level = shown.floatValue
         while (true) {
             withFrameNanos {
                 val now = AudioLevels.levelOf(bars, AudioLevels.poll(bars, null))
                 level += (now.level - level) * if (now.level > level) 0.5f else 0.12f
-                brightness += (now.brightness - brightness) * 0.2f
-                if (kotlin.math.abs(level - shown.level) > 0.004f || kotlin.math.abs(brightness - shown.brightness) > 0.004f) {
-                    shown = AudioLevel(level, brightness)
+                if (kotlin.math.abs(level - shown.floatValue) > 0.004f) {
+                    shown.floatValue = level
                 }
             }
         }
     }
-    return shown
+    return { shown.floatValue }
 }
 
 /** Short, human name for what shuffle is doing — shown under the button. */

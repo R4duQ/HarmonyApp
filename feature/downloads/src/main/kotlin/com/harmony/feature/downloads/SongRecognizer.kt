@@ -10,7 +10,9 @@ import android.media.audiofx.AudioEffect
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -49,25 +51,45 @@ class SongRecognizer @Inject constructor(
     private val _history = MutableStateFlow<List<RecognizedSong>>(emptyList())
     val history: StateFlow<List<RecognizedSong>> = _history.asStateFlow()
 
-    private var loaded = false
+    private val loadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val loadLock = Any()
+    @Volatile private var loaded = false
 
     /** Reads the stored history once; cheap to call again. */
     fun load() {
         if (loaded) return
-        loaded = true
-        _history.value = RecognitionHistoryCodec.decode(prefs.getString(KEY_HISTORY, null))
-        // Left over from the AudD version, which kept a token here.
-        if (prefs.contains(KEY_OLD_TOKEN)) prefs.edit().remove(KEY_OLD_TOKEN).apply()
+        loadScope.launch { loadSync() }
+    }
+
+    private fun loadSync() {
+        synchronized(loadLock) {
+            if (loaded) return
+            val stored = RecognitionHistoryCodec.decode(prefs.getString(KEY_HISTORY, null))
+            if (_history.value.isEmpty()) _history.value = stored
+            // Left over from the AudD version, which kept a token here.
+            if (prefs.contains(KEY_OLD_TOKEN)) prefs.edit().remove(KEY_OLD_TOKEN).apply()
+            loaded = true
+        }
     }
 
     fun forget(song: RecognizedSong) {
-        _history.value = _history.value.filterNot { it == song }
-        prefs.edit().putString(KEY_HISTORY, RecognitionHistoryCodec.encode(_history.value)).apply()
+        val updated = synchronized(loadLock) {
+            val next = _history.value.filterNot { it == song }
+            _history.value = next
+            next
+        }
+        loadScope.launch {
+            prefs.edit().putString(KEY_HISTORY, RecognitionHistoryCodec.encode(updated)).apply()
+        }
     }
 
     private fun remember(song: RecognizedSong) {
-        _history.value = RecognitionHistoryCodec.add(_history.value, song)
-        prefs.edit().putString(KEY_HISTORY, RecognitionHistoryCodec.encode(_history.value)).apply()
+        val updated = synchronized(loadLock) {
+            val next = RecognitionHistoryCodec.add(_history.value, song)
+            _history.value = next
+            next
+        }
+        prefs.edit().putString(KEY_HISTORY, RecognitionHistoryCodec.encode(updated)).apply()
     }
 
     /**
@@ -83,8 +105,8 @@ class SongRecognizer @Inject constructor(
         onProgress: (Float) -> Unit,
         onUploading: () -> Unit,
     ): RecognitionOutcome = coroutineScope {
-        load()
-        val capture = Capture()
+        withContext(Dispatchers.IO) { loadSync() }
+        val capture = withContext(Dispatchers.IO) { Capture() }
         val microphone = launch(Dispatchers.IO) { capture.record(onLevel, onProgress) }
         try {
             var heard = false
@@ -96,20 +118,24 @@ class SongRecognizer @Inject constructor(
                 state.failure?.let { return@coroutineScope it }
                 val final = seconds == CHECKPOINT_SECONDS.last() || state.ended
                 if (final) onUploading()
-                val window = capture.samples.copyOfRange(
-                    RecognitionWindow.start(state.filled, capture.rate, WINDOW_SECONDS), state.filled,
-                )
-                if (Pcm.level(window) < SILENCE_LEVEL) {
+                val signature = withContext(Dispatchers.Default) {
+                    val window = capture.samples.copyOfRange(
+                        RecognitionWindow.start(state.filled, capture.rate, WINDOW_SECONDS), state.filled,
+                    )
+                    if (Pcm.level(window) < SILENCE_LEVEL) {
+                        null
+                    } else {
+                        ShazamSignature.of(Pcm.normalize(Pcm.resample(window, window.size, capture.rate, ShazamSignature.SAMPLE_RATE)))
+                    }
+                }
+                if (signature == null) {
                     if (final) break else continue
                 }
                 heard = true
-                val signature = withContext(Dispatchers.Default) {
-                    ShazamSignature.of(Pcm.normalize(Pcm.resample(window, window.size, capture.rate, ShazamSignature.SAMPLE_RATE)))
-                }
                 if (signature.peakCount > 0) {
                     when (val outcome = ask(signature)) {
                         is RecognitionOutcome.Match -> {
-                            remember(outcome.song)
+                            withContext(Dispatchers.IO) { remember(outcome.song) }
                             return@coroutineScope outcome
                         }
                         is RecognitionOutcome.Failed -> if (outcome.retryable) problem = outcome else return@coroutineScope outcome

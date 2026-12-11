@@ -23,17 +23,22 @@ object RemoteSongs {
     /** A shared queue content key of a computer's song. */
     fun isRemoteKey(mediaId: String): Boolean = mediaId.startsWith("pc:")
 
-    /** A song id of such a song (below zero; library ids never are). */
-    fun isRemote(songId: Long): Boolean = songId < 0
+    /**
+     * A song id of a computer's song: negative and even (partitioned from
+     * [OnlineSongs.idFor], which always produces negative odd ids, and from
+     * library ids which are non-negative).
+     */
+    fun isRemote(songId: Long): Boolean = songId < 0 && (songId and 1L) == 0L
 
     fun isRemote(song: Song): Boolean = song.uri.startsWith(PREFIX)
 
-    /** The song id of the computer's song [key]: below zero, the same for the same key. */
+    /** The song id of the computer's song [key]: below zero and even, the same for the same key. */
     fun idFor(key: String): Long {
         val d = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
         var v = 0L
         for (i in 0 until 8) v = (v shl 8) or (d[i].toLong() and 0xFF)
-        return -((v ushr 1) or 1L)
+        val mag = (v ushr 1) and -2L
+        return -(if (mag == 0L) 2L else mag)
     }
 
     fun uriFor(key: String): String = PREFIX + URLEncoder.encode(key, "UTF-8")

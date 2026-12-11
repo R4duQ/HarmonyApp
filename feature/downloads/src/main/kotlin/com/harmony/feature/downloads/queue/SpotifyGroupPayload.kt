@@ -43,18 +43,25 @@ data class SpotifyGroupPayload(
     companion object {
         const val KIND = "SPOTIFY_PLAYLIST"
 
-        fun decode(json: String?): SpotifyGroupPayload? {
-            val o = json?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
-            val array = o.optJSONArray("entries") ?: JSONArray()
-            return SpotifyGroupPayload(
-                playlistName = o.optString("playlistName"),
-                spotifyPlaylistId = if (o.has("spotifyPlaylistId")) o.optString("spotifyPlaylistId") else null,
-                existingPlaylistId = if (o.has("existingPlaylistId")) o.optLong("existingPlaylistId") else null,
-                entries = (0 until array.length()).map { i ->
-                    val e = array.getJSONObject(i)
-                    Entry(e.getString("key"), e.optInt("position"), if (e.has("songId")) e.optLong("songId") else null)
-                },
-            )
+        fun decode(json: String?): SpotifyGroupPayload? = json?.let { raw ->
+            runCatching {
+                val o = JSONObject(raw)
+                val array = o.optJSONArray("entries") ?: JSONArray()
+                SpotifyGroupPayload(
+                    playlistName = o.optString("playlistName"),
+                    spotifyPlaylistId = if (o.has("spotifyPlaylistId") && !o.isNull("spotifyPlaylistId")) o.optString("spotifyPlaylistId") else null,
+                    existingPlaylistId = if (o.has("existingPlaylistId") && !o.isNull("existingPlaylistId")) o.optLong("existingPlaylistId") else null,
+                    entries = (0 until array.length()).mapNotNull { i ->
+                        val e = array.optJSONObject(i) ?: return@mapNotNull null
+                        if (!e.has("key") || e.isNull("key")) return@mapNotNull null
+                        Entry(
+                            key = e.optString("key"),
+                            position = e.optInt("position"),
+                            songId = if (e.has("songId") && !e.isNull("songId")) e.optLong("songId") else null,
+                        )
+                    },
+                )
+            }.getOrNull()
         }
     }
 }

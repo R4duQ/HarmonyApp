@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.pm.ServiceInfo
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.hilt.work.HiltWorker
@@ -32,9 +33,12 @@ import com.harmony.domain.playback.PlaybackController
 import com.harmony.feature.downloads.MusicDownloadRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
@@ -66,7 +70,10 @@ class TransferWorker @AssistedInject constructor(
         val pc = computers.paired().firstOrNull { it.id == pcId } ?: return Result.failure()
         channels()
         runCatching { setForeground(foreground(pc.name, "Starting…", null)) }
-            .onFailure { Log.w(TAG, "transfer runs without its notification (${it.javaClass.simpleName})") }
+            .onFailure {
+                if (it is CancellationException) throw it
+                Log.w(TAG, "transfer runs without its notification (${it.javaClass.simpleName})")
+            }
 
         val base = File(applicationContext.filesDir, "transfers")
         val staging = File(base, "staging")
@@ -81,15 +88,17 @@ class TransferWorker @AssistedInject constructor(
             onProgress = { showProgress(pc.name, it) },
             log = { note(applicationContext, it) },
         )
-        val began = System.currentTimeMillis()
+        val began = SystemClock.elapsedRealtime()
         note(applicationContext, "transfer ${offerId.take(8)}: run $runAttemptCount started")
         val result = withContext(Dispatchers.IO) { runner.run(offerId) }
-        val counts = result.statuses.values.groupingBy { s -> s.state.name.lowercase() + (s.reason?.let { "/" + it.name.lowercase() } ?: "") }.eachCount()
+        val counts = result.statuses.values.groupingBy { s ->
+            s.state.name.lowercase(Locale.ROOT) + (s.reason?.let { "/" + it.name.lowercase(Locale.ROOT) } ?: "")
+        }.eachCount()
         val mb = result.statuses.values.sumOf { it.bytes } / 1_048_576.0
         note(
             applicationContext,
-            "transfer ${offerId.take(8)}: ${result.outcome.name.lowercase()} after ${(System.currentTimeMillis() - began) / 1000} s · " +
-                "${"%.1f".format(java.util.Locale.US, mb)} MB on the phone · $counts",
+            "transfer ${offerId.take(8)}: ${result.outcome.name.lowercase(Locale.ROOT)} after ${(SystemClock.elapsedRealtime() - began) / 1000} s · " +
+                "${"%.1f".format(Locale.US, mb)} MB on the phone · $counts",
         )
         return when (result.outcome) {
             RunOutcome.FINISHED -> {
@@ -102,7 +111,9 @@ class TransferWorker @AssistedInject constructor(
             }
             RunOutcome.RETRY_LATER -> {
                 // The computer may have a new address on the network.
-                withContext(Dispatchers.IO) { runCatching { computers.relocate(pcId) } }
+                withContext(Dispatchers.IO) {
+                    runCatching { computers.relocate(pcId) }.onFailure { if (it is CancellationException) throw it }
+                }
                 if (runAttemptCount + 1 < MAX_RUNS) Result.retry() else {
                     notifyResult(offerId, "Transfer from ${pc.name} paused", "The computer can't be reached. Open Harmony on both, on the same Wi-Fi, and send again: it carries on where it stopped.")
                     Result.failure()
@@ -119,8 +130,8 @@ class TransferWorker @AssistedInject constructor(
     }
 
     private fun showProgress(pcName: String, p: RunProgress) {
-        val now = System.currentTimeMillis()
-        if (now - lastNotified < 700) return
+        val now = SystemClock.elapsedRealtime()
+        if (lastNotified != 0L && now - lastNotified < 700L) return
         lastNotified = now
         val total = p.offer.items.size
         val item = p.item ?: return
@@ -212,18 +223,24 @@ class TransferWorker @AssistedInject constructor(
          */
         fun note(context: Context, message: String) {
             Log.i(TAG, message)
-            runCatching {
-                val dir = context.getExternalFilesDir(null) ?: context.filesDir
-                val file = File(dir, "transfer-log.txt")
-                synchronized(LOG_LOCK) {
-                    if (file.length() > LOG_MAX_BYTES) file.writeText(file.readText().takeLast((LOG_MAX_BYTES / 2).toInt()))
-                    val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date())
-                    file.appendText("$stamp $message\n")
+            val appContext = context.applicationContext
+            val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(java.util.Date())
+            LOG_EXECUTOR.execute {
+                runCatching {
+                    val dir = appContext.getExternalFilesDir(null) ?: appContext.filesDir
+                    val file = File(dir, "transfer-log.txt")
+                    synchronized(LOG_LOCK) {
+                        if (file.length() > LOG_MAX_BYTES) file.writeText(file.readText().takeLast((LOG_MAX_BYTES / 2).toInt()))
+                        file.appendText("$stamp $message\n")
+                    }
                 }
             }
         }
 
         private val LOG_LOCK = Any()
+        private val LOG_EXECUTOR = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "Harmony-Transfer-Log").apply { isDaemon = true }
+        }
         private const val LOG_MAX_BYTES = 256 * 1024L
 
         fun workName(offerId: String) = "harmony-transfer-$offerId"
