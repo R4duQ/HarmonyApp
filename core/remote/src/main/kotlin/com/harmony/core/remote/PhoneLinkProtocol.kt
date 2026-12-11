@@ -45,6 +45,8 @@ data class PhoneNowPlaying(
     val hasNext: Boolean = true,
     /** Where the computer gets the phone's library (null: not offered). */
     val library: LibraryOffer? = null,
+    /** The phone's media volume (0..1), when reported. */
+    val volume: Float? = null,
 ) {
     fun toJson(): String = JSONObject()
         .put("phone", phoneName)
@@ -57,6 +59,7 @@ data class PhoneNowPlaying(
         .put("hasPrevious", hasPrevious)
         .put("hasNext", hasNext)
         .putOpt("library", library?.toJsonObject())
+        .apply { volume?.let { put("volume", it.coerceIn(0f, 1f).toDouble()) } }
         .toString()
 
     companion object {
@@ -73,6 +76,7 @@ data class PhoneNowPlaying(
                 hasPrevious = o.optBoolean("hasPrevious", true),
                 hasNext = o.optBoolean("hasNext", true),
                 library = o.optJSONObject("library")?.let { LibraryOffer.fromJson(it) },
+                volume = if (o.has("volume")) o.optDouble("volume").toFloat().coerceIn(0f, 1f) else null,
             )
         }.getOrNull()
     }
@@ -84,7 +88,7 @@ data class PhoneNowPlaying(
  * [LinkCommand.index]), play one next, add one to the queue. A phone that
  * doesn't know an action skips it.
  */
-enum class LinkAction { PLAY, PAUSE, NEXT, PREVIOUS, SEEK, SHUFFLE, REPEAT, PLAY_SONGS, PLAY_NEXT, ADD_TO_QUEUE }
+enum class LinkAction { PLAY, PAUSE, NEXT, PREVIOUS, SEEK, SHUFFLE, REPEAT, PLAY_SONGS, PLAY_NEXT, ADD_TO_QUEUE, VOLUME }
 
 /** One press, numbered in the order the computer took them. [positionMs] goes with [LinkAction.SEEK]. */
 data class LinkCommand(
@@ -95,6 +99,8 @@ data class LinkCommand(
     val songIds: List<Long> = emptyList(),
     /** Where in [songIds] to start ([LinkAction.PLAY_SONGS]). */
     val index: Int? = null,
+    /** Target phone media volume 0..1 ([LinkAction.VOLUME]). */
+    val volume: Float? = null,
 ) {
     fun toJsonObject(): JSONObject = JSONObject()
         .put("seq", seq)
@@ -102,6 +108,7 @@ data class LinkCommand(
         .putOpt("positionMs", positionMs)
         .apply { if (songIds.isNotEmpty()) put("songs", JSONArray().apply { songIds.forEach { put(it) } }) }
         .putOpt("index", index)
+        .apply { volume?.let { put("volume", it.coerceIn(0f, 1f).toDouble()) } }
 
     companion object {
         fun fromJson(o: JSONObject): LinkCommand? = runCatching {
@@ -112,6 +119,7 @@ data class LinkCommand(
                 positionMs = if (o.has("positionMs")) o.getLong("positionMs") else null,
                 songIds = if (songs == null) emptyList() else List(songs.length()) { songs.getLong(it) },
                 index = if (o.has("index")) o.getInt("index") else null,
+                volume = if (o.has("volume")) o.optDouble("volume").toFloat().coerceIn(0f, 1f) else null,
             )
         }.getOrNull()
     }

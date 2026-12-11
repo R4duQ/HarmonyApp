@@ -32,6 +32,17 @@ data class UnsureHandoff(
     val mayPlayThere: Boolean,
 )
 
+/** Which device initiated a synced volume change. */
+enum class VolumeOrigin { PHONE, COMPUTER }
+
+/** One synced volume change to display briefly as live text feedback. */
+data class VolumeFeedback(
+    val percent: Int,
+    val targetName: String,
+    val origin: VolumeOrigin,
+    val seq: Long,
+)
+
 data class ConnectState(
     val searching: Boolean = false,
     val computers: List<ConnectComputer> = emptyList(),
@@ -46,6 +57,10 @@ data class ConnectState(
     val phoneCache: PhoneCache? = null,
     /** Asks "Continue here?" after a handoff that ended unsure. */
     val unsure: UnsureHandoff? = null,
+    /** Current computer volume (0..1) while playing on a computer. */
+    val remoteVolume: Float? = null,
+    /** Latest synced volume change (either from the phone keys or from the computer). */
+    val volumeFeedback: VolumeFeedback? = null,
 )
 
 /**

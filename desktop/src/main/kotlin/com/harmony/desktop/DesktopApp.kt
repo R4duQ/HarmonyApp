@@ -22,6 +22,9 @@ import java.io.File
 /** Scan progress: songs looked at so far, out of how many. */
 data class ScanProgress(val done: Int, val total: Int)
 
+/** Brief live text shown when volume changes on the computer or a synced phone. */
+data class VolumeNotice(val text: String, val seq: Long)
+
 /**
  * Everything the desktop app is made of, wired together once: settings,
  * the library, the player and the Connect receiver.
@@ -78,6 +81,10 @@ class DesktopApp(
     private val _muted = MutableStateFlow(false)
     val muted: StateFlow<Boolean> = _muted.asStateFlow()
 
+    private val volumeNoticeSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val _volumeNotice = MutableStateFlow<VolumeNotice?>(null)
+    val volumeNotice: StateFlow<VolumeNotice?> = _volumeNotice.asStateFlow()
+
     private val _sends = MutableStateFlow(transfers?.entries() ?: emptyList())
 
     /** Everything sent to phones, as it stands (the phone's last word on each file). */
@@ -87,10 +94,19 @@ class DesktopApp(
         transfers?.onChange = { _sends.value = transfers.entries() }
         engine.volume = settings.current.volume
         player.crossfadeSeconds = settings.current.crossfadeSeconds
-        // A phone turned this computer up or down: the slider and the number follow.
+        // A phone turned this computer up or down: the slider, number and live text follow.
         player.onRemoteVolume = { v ->
+            val clamped = v.coerceIn(0f, 1f)
             _muted.value = false
-            update { it.copy(volume = v.coerceIn(0f, 1f)) }
+            update { it.copy(volume = clamped) }
+            val pct = kotlin.math.round(clamped * 100f).toInt().coerceIn(0, 100)
+            val phoneName = player.nowPlaying.value?.fromPhone ?: "phone"
+            postVolumeNotice("Volum PC: $pct% · de pe $phoneName")
+        }
+        // A linked phone changed its own volume: show live synced text on the PC.
+        remote.onPhoneVolume = { phoneName, v ->
+            val pct = kotlin.math.round(v.coerceIn(0f, 1f) * 100f).toInt().coerceIn(0, 100)
+            postVolumeNotice("Volum $phoneName: $pct% · schimbat pe telefon")
         }
         engine.eq = settings.current.eq
         countPlays()
@@ -233,9 +249,26 @@ class DesktopApp(
     }
 
     fun setVolume(v: Float) {
+        val clamped = v.coerceIn(0f, 1f)
         _muted.value = false
-        player.setOutputVolume(v)
-        update { it.copy(volume = v.coerceIn(0f, 1f)) }
+        player.setOutputVolume(clamped)
+        update { it.copy(volume = clamped) }
+        val pct = kotlin.math.round(clamped * 100f).toInt().coerceIn(0, 100)
+        val suffix = if (player.nowPlaying.value?.fromPhone != null) " · sincronizat cu telefonul" else ""
+        postVolumeNotice("Volum PC: $pct%$suffix")
+    }
+
+    /** Sets the linked phone's media volume from this computer and shows live text feedback. */
+    fun setPhoneVolume(v: Float) {
+        val clamped = v.coerceIn(0f, 1f)
+        if (!deck.setPhoneVolume(clamped)) return
+        val pct = kotlin.math.round(clamped * 100f).toInt().coerceIn(0, 100)
+        val phoneName = deck.nowPlaying.value?.fromPhone ?: "telefon"
+        postVolumeNotice("Volum $phoneName: $pct% · din PC")
+    }
+
+    private fun postVolumeNotice(text: String) {
+        _volumeNotice.value = VolumeNotice(text, volumeNoticeSeq.incrementAndGet())
     }
 
     fun setDarkTheme(dark: Boolean) = update { it.copy(darkTheme = dark) }

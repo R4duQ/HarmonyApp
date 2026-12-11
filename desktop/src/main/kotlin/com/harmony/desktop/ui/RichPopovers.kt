@@ -265,8 +265,11 @@ private fun VolumePanel(
     val user by app.user.data.collectAsState()
     val muted by app.muted.collectAsState()
     val sleep by app.sleep.mode.collectAsState()
+    val np by app.deck.nowPlaying.collectAsState()
+    val phoneVolume by app.deck.phoneVolume.collectAsState()
+    val onPhone = np?.onPhone == true
     val eq = settings.eq
-    val volume = if (muted) 0f else settings.volume
+    val volume = if (onPhone) (phoneVolume ?: 1f) else if (muted) 0f else settings.volume
     val comfort = user.int("comfortLimit", 100)
     val safety = user.int("safetyLimit", 100)
     val devices = remember { runCatching { app.outputDevices() }.getOrDefault(emptyList()) }
@@ -275,16 +278,16 @@ private fun VolumePanel(
         Row(Modifier.rise(t, 0).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Icon(RichIcons.Monitor, null, tint = c.ink, modifier = Modifier.size(16.dp))
             Column(Modifier.padding(start = 10.dp).weight(1f)) {
-                Body("This computer", size = 14.sp, weight = FontWeight.SemiBold, color = c.ink)
-                Body(settings.outputDevice ?: "Windows default output", size = 11.sp)
+                Body(if (onPhone) (np?.fromPhone ?: "Phone") else "This computer", size = 14.sp, weight = FontWeight.SemiBold, color = c.ink)
+                Body(if (onPhone) "Phone volume · synced live" else (settings.outputDevice ?: "Windows default output"), size = 11.sp)
             }
             SmallRound(RichIcons.Settings, "Device setup", { onClose(); onOpenDeviceSetup() }, 26.dp)
         }
         // The volume: − slider + and the number.
         Row(Modifier.rise(t, 1).padding(top = 14.dp).fillMaxWidth().height(28.dp), verticalAlignment = Alignment.CenterVertically) {
-            SmallRound(RichIcons.Minus, "Quieter", { app.setVolumeLimited(volume - 0.02f) }, 24.dp, modifier = Modifier.background(c.soft, CircleShape), tint = c.ink)
-            BigVolume(volume, comfort / 100f, safety / 100f, { app.setVolumeLimited(it) }, Modifier.padding(horizontal = 10.dp).weight(1f).height(28.dp))
-            SmallRound(RichIcons.Plus, "Louder", { app.setVolumeLimited(volume + 0.02f) }, 24.dp, modifier = Modifier.background(c.soft, CircleShape), tint = c.ink)
+            SmallRound(RichIcons.Minus, "Quieter", { if (onPhone) app.setPhoneVolume(volume - 0.05f) else app.setVolumeLimited(volume - 0.02f) }, 24.dp, modifier = Modifier.background(c.soft, CircleShape), tint = c.ink)
+            BigVolume(volume, if (onPhone) 1f else comfort / 100f, if (onPhone) 1f else safety / 100f, { if (onPhone) app.setPhoneVolume(it) else app.setVolumeLimited(it) }, Modifier.padding(horizontal = 10.dp).weight(1f).height(28.dp))
+            SmallRound(RichIcons.Plus, "Louder", { if (onPhone) app.setPhoneVolume(volume + 0.05f) else app.setVolumeLimited(volume + 0.02f) }, 24.dp, modifier = Modifier.background(c.soft, CircleShape), tint = c.ink)
             Heading((volume * 100).roundToInt().toString(), 26.sp, Modifier.padding(start = 12.dp).width(42.dp))
         }
         // Limits.

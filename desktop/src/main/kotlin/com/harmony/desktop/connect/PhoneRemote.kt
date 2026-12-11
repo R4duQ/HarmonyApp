@@ -118,9 +118,14 @@ class PhoneRemote(
     /** The linked phone as the screen shows it; null when none is linked. */
     val phone: StateFlow<LinkedPhone?> = _phone.asStateFlow()
 
+    /** Called when the linked phone reports a new volume from the phone itself. */
+    @Volatile var onPhoneVolume: ((phoneName: String, volume: Float) -> Unit)? = null
+
     /** After play or pause here, the play state the phone is expected to come back with, and until when. */
     @Volatile private var expectPlaying: Boolean? = null
     @Volatile private var expectUntil = 0L
+    @Volatile private var expectVolume: Float? = null
+    @Volatile private var expectVolumeUntil = 0L
 
     /**
      * The phone said what it plays, or went away (from the link's threads).
@@ -129,10 +134,33 @@ class PhoneRemote(
      */
     fun changed(linked: LinkedPhone?) {
         libraryWord(linked)
+        val now = clock()
         val expected = expectPlaying
-        if (linked != null && expected != null && clock() < expectUntil && linked.nowPlaying.playing != expected) return
+        if (linked != null && expected != null && now < expectUntil && linked.nowPlaying.playing != expected) return
         if (linked == null || linked.nowPlaying.playing == expected) expectPlaying = null
-        _phone.value = linked
+
+        val prev = _phone.value
+        var next = linked
+        val expVol = expectVolume
+        if (next != null && expVol != null) {
+            val reported = next.nowPlaying.volume
+            if (now < expectVolumeUntil && reported != null && kotlin.math.abs(reported - expVol) > 0.03f) {
+                next = next.copy(nowPlaying = next.nowPlaying.copy(volume = expVol))
+            } else {
+                expectVolume = null
+            }
+        } else if (next == null) {
+            expectVolume = null
+        }
+
+        val reportedVol = next?.nowPlaying?.volume
+        val prevVol = prev?.nowPlaying?.volume
+        if (next != null && reportedVol != null && prev != null && prev.token == next.token && prevVol != null &&
+            kotlin.math.abs(reportedVol - prevVol) > 0.015f && expectVolume == null
+        ) {
+            onPhoneVolume?.invoke(next.phoneName, reportedVol)
+        }
+        _phone.value = next
     }
 
     /** Where the phone's song is now. */
@@ -189,8 +217,25 @@ class PhoneRemote(
     /** Into the phone's queue, at its end. */
     fun addToQueue(ids: List<Long>): Boolean = send(LinkAction.ADD_TO_QUEUE, songIds = ids)
 
-    private fun send(action: LinkAction, positionMs: Long? = null, songIds: List<Long> = emptyList(), index: Int? = null): Boolean =
-        links?.send(action, positionMs, songIds, index) == true
+    /** Sets the linked phone's media volume (0..1). */
+    fun setVolume(volume: Float): Boolean {
+        val p = _phone.value ?: return false
+        val clamped = volume.coerceIn(0f, 1f)
+        if (!send(LinkAction.VOLUME, volume = clamped)) return false
+        val now = clock()
+        expectVolume = clamped
+        expectVolumeUntil = now + EXPECT_MS
+        _phone.value = p.copy(nowPlaying = p.nowPlaying.copy(volume = clamped))
+        return true
+    }
+
+    private fun send(
+        action: LinkAction,
+        positionMs: Long? = null,
+        songIds: List<Long> = emptyList(),
+        index: Int? = null,
+        volume: Float? = null,
+    ): Boolean = links?.send(action, positionMs, songIds, index, volume) == true
 
     private companion object {
         /** How long a press here outweighs the phone's older word. */

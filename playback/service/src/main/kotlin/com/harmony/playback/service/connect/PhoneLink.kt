@@ -1,7 +1,12 @@
 package com.harmony.playback.service.connect
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
 import android.os.SystemClock
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import com.harmony.core.media.artwork.ArtworkCache
 import com.harmony.core.media.artwork.ArtworkProvider
@@ -71,6 +76,12 @@ class PhoneLink @Inject constructor(
 
     private val _status = MutableStateFlow<PhoneLinkStatus>(PhoneLinkStatus.Off)
     override val status: StateFlow<PhoneLinkStatus> = _status
+
+    private val _volumeFeedback = MutableStateFlow<com.harmony.domain.playback.VolumeFeedback?>(null)
+    override val volumeFeedback: StateFlow<com.harmony.domain.playback.VolumeFeedback?> = _volumeFeedback
+    private val volumeSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile private var lastRemoteVolumeAt = 0L
+    @Volatile private var lastObservedVolume: Float = -1f
 
     /** The client of the link now (null: none), for the shared queue, which talks to the same computer. */
     private val _queueClient = MutableStateFlow<ConnectClient?>(null)
@@ -239,6 +250,32 @@ class PhoneLink @Inject constructor(
             },
             log = { ConnectDiagnostics.log(it) },
         )
+        // Watch physical phone media volume keys while linked so the computer updates immediately.
+        lastObservedVolume = readPhoneVolume()
+        val volumeReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val vol = readPhoneVolume()
+                if (kotlin.math.abs(vol - lastObservedVolume) < 0.005f) return
+                lastObservedVolume = vol
+                pokeLink?.invoke()
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastRemoteVolumeAt >= REMOTE_VOLUME_SUPPRESS_MS) {
+                    val pcName = (_status.value as? PhoneLinkStatus.Linked)?.computer ?: pc.name
+                    _volumeFeedback.value = com.harmony.domain.playback.VolumeFeedback(
+                        percent = Math.round(vol * 100f).coerceIn(0, 100),
+                        targetName = pcName,
+                        origin = com.harmony.domain.playback.VolumeOrigin.PHONE,
+                        seq = volumeSeq.incrementAndGet(),
+                    )
+                }
+            }
+        }
+        val volumeFilter = IntentFilter(VOLUME_CHANGED_ACTION)
+        val receiverRegistered = runCatching {
+            ContextCompat.registerReceiver(context, volumeReceiver, volumeFilter, ContextCompat.RECEIVER_EXPORTED)
+            true
+        }.getOrDefault(false)
+
         // Keep the snapshot current and tell the computer about every change.
         val watcher = launch(Dispatchers.Main.immediate) {
             playback.playerState.collect { state ->
@@ -251,6 +288,7 @@ class PhoneLink @Inject constructor(
         try {
             ended.await()
         } finally {
+            if (receiverRegistered) runCatching { context.unregisterReceiver(volumeReceiver) }
             watcher.cancel()
             libraryWatch.cancel()
             offer = null
@@ -313,7 +351,11 @@ class PhoneLink @Inject constructor(
         val np = snap.nowPlaying
         val moved = if (np.playing) SystemClock.elapsedRealtime() - snap.anchorAt else 0L
         val at = snap.anchorMs + moved.coerceAtLeast(0)
-        return np.copy(positionMs = if (np.durationMs > 0) at.coerceAtMost(np.durationMs) else at, library = offer)
+        return np.copy(
+            positionMs = if (np.durationMs > 0) at.coerceAtMost(np.durationMs) else at,
+            library = offer,
+            volume = readPhoneVolume(),
+        )
     }
 
     /** A press on the computer, done as the phone's own buttons do it (main thread). */
@@ -342,7 +384,35 @@ class PhoneLink @Inject constructor(
             // Play next goes after the Play next songs already there, so several keep their order.
             LinkAction.PLAY_NEXT -> songsInOrder(c.songIds).forEach { playback.addNext(it) }
             LinkAction.ADD_TO_QUEUE -> songsInOrder(c.songIds).takeIf { it.isNotEmpty() }?.let { playback.addToQueueAll(it) }
+            LinkAction.VOLUME -> c.volume?.let { v ->
+                lastRemoteVolumeAt = SystemClock.elapsedRealtime()
+                val actual = writePhoneVolume(v)
+                lastObservedVolume = actual
+                val pcName = (_status.value as? PhoneLinkStatus.Linked)?.computer ?: "PC"
+                _volumeFeedback.value = com.harmony.domain.playback.VolumeFeedback(
+                    percent = Math.round(actual * 100f).coerceIn(0, 100),
+                    targetName = pcName,
+                    origin = com.harmony.domain.playback.VolumeOrigin.COMPUTER,
+                    seq = volumeSeq.incrementAndGet(),
+                )
+                pokeLink?.invoke()
+            }
         }
+    }
+
+    private fun readPhoneVolume(): Float {
+        val am = context.getSystemService(AudioManager::class.java) ?: return 1f
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        return (cur.toFloat() / max.toFloat()).coerceIn(0f, 1f)
+    }
+
+    private fun writePhoneVolume(volume: Float): Float {
+        val am = context.getSystemService(AudioManager::class.java) ?: return volume.coerceIn(0f, 1f)
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val step = Math.round(volume.coerceIn(0f, 1f) * max).coerceIn(0, max)
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, step, 0)
+        return step.toFloat() / max.toFloat()
     }
 
     /** The library's songs of [ids], in that order (ones gone from the library left out). */
@@ -396,6 +466,8 @@ class PhoneLink @Inject constructor(
         const val MAX_RETRY_MS = 60_000L
         const val MAX_COVER_BYTES = 2_000_000
         const val MAX_COVER_URLS = 48
+        const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
+        const val REMOTE_VOLUME_SUPPRESS_MS = 600L
         val LOSSLESS = setOf("FLAC", "WAV", "ALAC", "AIFF", "APE", "WV")
     }
 }

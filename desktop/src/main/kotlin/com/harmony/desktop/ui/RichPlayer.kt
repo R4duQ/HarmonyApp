@@ -124,6 +124,7 @@ fun RichPlayer(
     val repeat by app.deck.repeat.collectAsState()
     val settings by app.settingsFlow.collectAsState()
     val muted by app.muted.collectAsState()
+    val phoneVolume by app.deck.phoneVolume.collectAsState()
     val queue by app.player.queue.collectAsState()
     val qIndex by app.player.index.collectAsState()
     val engine by app.player.engineState.collectAsState()
@@ -241,16 +242,17 @@ fun RichPlayer(
                     onClick = { onPopover(if (popover == PlayerPopover.SIGNAL) null else PlayerPopover.SIGNAL) },
                 )
                 Spacer(Modifier.width(5.dp))
+                val onPhone = shown?.onPhone == true
                 DeviceCapsule(
                     name = when {
-                        shown?.onPhone == true -> shown?.fromPhone ?: "Phone"
+                        onPhone -> shown?.fromPhone ?: "Phone"
                         settings.outputDevice == null -> "This computer"
                         else -> shortOutput(settings.outputDevice)
                     },
-                    volume = if (muted) 0f else settings.volume,
+                    volume = if (onPhone) (phoneVolume ?: 1f) else if (muted) 0f else settings.volume,
                     open = popover == PlayerPopover.VOLUME,
                     compact = narrow,
-                    onVolume = { app.setVolumeLimited(it) },
+                    onVolume = { if (onPhone) app.setPhoneVolume(it) else app.setVolumeLimited(it) },
                     onClick = { onPopover(if (popover == PlayerPopover.VOLUME) null else PlayerPopover.VOLUME) },
                 )
                 Spacer(Modifier.width(12.dp))

@@ -128,6 +128,7 @@ class ConnectSession @Inject constructor(
     private var wantPlay = false
     private var remoteState: RemoteState? = null
     private var remoteVolume = 1f
+    private val volumeSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
     /** The position at [anchorAt], moving on from there while the computer plays. */
     private var anchorMs = 0L
@@ -529,7 +530,7 @@ class ConnectSession @Inject constructor(
             trustLocalUntil = SystemClock.elapsedRealtime() + TRUST_LOCAL_MS
             // The phone falls silent; from here on it is the remote.
             exo.playWhenReady = false
-            _state.update { it.copy(active = target, busyWith = null) }
+            _state.update { it.copy(active = target, busyWith = null, remoteVolume = remoteVolume, volumeFeedback = null) }
             holdLocks()
             if (!wasActive) player?.notifyRemoteChanged()
             player?.notifyPlayState()
@@ -564,7 +565,7 @@ class ConnectSession @Inject constructor(
             e.playWhenReady = false
             if (same) e.seekTo(position)
         }
-        _state.update { it.copy(active = null, busyWith = null, error = error) }
+        _state.update { it.copy(active = null, busyWith = null, error = error, remoteVolume = null, volumeFeedback = null) }
         player?.notifyRemoteChanged()
         player?.notifyPlayState()
     }
@@ -928,7 +929,7 @@ class ConnectSession @Inject constructor(
         anchor(positionMs)
         trustLocalUntil = SystemClock.elapsedRealtime() + TRUST_LOCAL_MS
         exo.playWhenReady = false
-        _state.update { it.copy(active = target, busyWith = null) }
+        _state.update { it.copy(active = target, busyWith = null, remoteVolume = remoteVolume, volumeFeedback = null) }
         holdLocks()
         if (!wasActive) player?.notifyRemoteChanged()
         player?.notifyPlayState()
@@ -1167,6 +1168,14 @@ class ConnectSession @Inject constructor(
         trustLocalUntil = SystemClock.elapsedRealtime() + TRUST_LOCAL_MS
         player?.notifyVolume()
         val v = remoteVolume
+        val targetName = computer?.name ?: "PC"
+        val fb = com.harmony.domain.playback.VolumeFeedback(
+            percent = Math.round(v * 100f).coerceIn(0, 100),
+            targetName = targetName,
+            origin = com.harmony.domain.playback.VolumeOrigin.PHONE,
+            seq = volumeSeq.incrementAndGet(),
+        )
+        _state.update { it.copy(remoteVolume = v, volumeFeedback = fb) }
         send { it.volume(v) }
     }
 
@@ -1266,6 +1275,16 @@ class ConnectSession @Inject constructor(
         if (kotlin.math.abs(status.volume - remoteVolume) > 0.005f && now >= trustLocalUntil) {
             remoteVolume = status.volume
             player.notifyVolume()
+            val targetName = computer?.name ?: "PC"
+            val fb = com.harmony.domain.playback.VolumeFeedback(
+                percent = Math.round(status.volume * 100f).coerceIn(0, 100),
+                targetName = targetName,
+                origin = com.harmony.domain.playback.VolumeOrigin.COMPUTER,
+                seq = volumeSeq.incrementAndGet(),
+            )
+            _state.update { it.copy(remoteVolume = status.volume, volumeFeedback = fb) }
+        } else if (_state.value.remoteVolume == null) {
+            _state.update { it.copy(remoteVolume = remoteVolume) }
         }
 
         // The computer let go of this phone's song (its own music took over, or it

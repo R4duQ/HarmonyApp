@@ -79,6 +79,7 @@ class PlayerViewModel @Inject constructor(
     /** The phone link (a paired computer showing and steering what plays here). */
     val linkEnabled: StateFlow<Boolean> = phoneLink.enabled
     val linkStatus: StateFlow<com.harmony.domain.playback.PhoneLinkStatus> = phoneLink.status
+    val linkVolumeFeedback: StateFlow<com.harmony.domain.playback.VolumeFeedback?> = phoneLink.volumeFeedback
 
     internal val playOnActions = PlayOnActions(
         search = connect::search,

@@ -7,12 +7,17 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
@@ -24,8 +29,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
@@ -293,6 +303,36 @@ fun HarmonyDesktopApp(app: DesktopApp, chrome: WindowChrome? = null) {
                 )
                 if (bookmarksOpen) BookmarksMenu(app, onClose = { bookmarksOpen = false })
                 fileInfo?.let { t -> FileInfoDialog(app, loader, t, onClose = { fileInfo = null }) }
+
+                val volumeNotice by app.volumeNotice.collectAsState()
+                var shownVolumeText by remember { mutableStateOf<String?>(null) }
+                androidx.compose.runtime.LaunchedEffect(volumeNotice?.seq) {
+                    val notice = volumeNotice ?: return@LaunchedEffect
+                    shownVolumeText = notice.text
+                    kotlinx.coroutines.delay(2_200L)
+                    if (shownVolumeText == notice.text) shownVolumeText = null
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = shownVolumeText != null,
+                    enter = fadeIn(tween(150)),
+                    exit = fadeOut(tween(220)),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 104.dp),
+                ) {
+                    shownVolumeText?.let { text ->
+                        Row(
+                            Modifier
+                                .richShadow(c, 16.dp, RoundedCornerShape(50), 0.14f)
+                                .clip(RoundedCornerShape(50))
+                                .background(c.surface.copy(alpha = 0.96f))
+                                .border(1.dp, c.line, RoundedCornerShape(50))
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(RichIcons.Volume, null, tint = c.accent, modifier = Modifier.size(15.dp))
+                            Body(text, Modifier.padding(start = 8.dp), size = 12.sp, weight = FontWeight.SemiBold, color = c.ink)
+                        }
+                    }
+                }
             }
         }
     }

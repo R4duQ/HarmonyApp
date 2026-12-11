@@ -396,6 +396,8 @@ private fun NpControls(app: DesktopApp, loader: ImageLoader, np: NowPlaying, tra
     val shuffle by app.deck.shuffle.collectAsState()
     val repeat by app.deck.repeat.collectAsState()
     val settings by app.settingsFlow.collectAsState()
+    val muted by app.muted.collectAsState()
+    val phoneVolume by app.deck.phoneVolume.collectAsState()
     Row(Modifier.fillMaxWidth().height(112.dp).padding(horizontal = side), verticalAlignment = Alignment.CenterVertically) {
         // Progress, as wide as the cover.
         NpProgressBar(app, np, playing, cover)
@@ -440,19 +442,38 @@ private fun NpControls(app: DesktopApp, loader: ImageLoader, np: NowPlaying, tra
         }
         Spacer(Modifier.width(24.dp))
         // Volume and Connect.
-        Icon(RichIcons.Volume, null, tint = c.ink, modifier = Modifier.size(17.dp).press({ app.toggleMute() }, label = "Mute"))
-        var v by remember { mutableFloatStateOf(settings.volume) }
-        LaunchedEffect(settings.volume) { v = settings.volume }
+        val onPhone = np.onPhone
+        val activeVolume = if (onPhone) (phoneVolume ?: 1f) else if (muted) 0f else settings.volume
+        Icon(
+            RichIcons.Volume,
+            null,
+            tint = c.ink,
+            modifier = Modifier.size(17.dp).press({
+                if (onPhone) app.setPhoneVolume(if (activeVolume > 0.01f) 0f else 0.5f) else app.toggleMute()
+            }, label = "Mute"),
+        )
+        var v by remember { mutableFloatStateOf(activeVolume) }
+        LaunchedEffect(activeVolume) { v = activeVolume }
         BoxWithConstraints(
             Modifier.padding(start = 10.dp).width(80.dp).height(18.dp).testTag("np_volume")
-                .pointerInput(Unit) { detectTapGestures { v = (it.x / size.width).coerceIn(0f, 1f); app.setVolumeLimited(v) } }
-                .pointerInput(Unit) { detectDragGestures { ch, _ -> v = (ch.position.x / size.width).coerceIn(0f, 1f); app.setVolumeLimited(v) } },
+                .pointerInput(onPhone) {
+                    detectTapGestures {
+                        v = (it.x / size.width).coerceIn(0f, 1f)
+                        if (onPhone) app.setPhoneVolume(v) else app.setVolumeLimited(v)
+                    }
+                }
+                .pointerInput(onPhone) {
+                    detectDragGestures { ch, _ ->
+                        v = (ch.position.x / size.width).coerceIn(0f, 1f)
+                        if (onPhone) app.setPhoneVolume(v) else app.setVolumeLimited(v)
+                    }
+                },
             contentAlignment = Alignment.CenterStart,
         ) {
             Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(c.ink.copy(alpha = 0.12f)))
             Box(Modifier.fillMaxWidth(v.coerceIn(0f, 1f)).height(4.dp).clip(RoundedCornerShape(2.dp)).background(c.ink))
         }
-        MonoText("${(v * 100).toInt()}", Modifier.padding(start = 8.dp).width(26.dp), size = 11.sp, color = c.ink)
+        MonoText("${kotlin.math.round(v * 100f).toInt().coerceIn(0, 100)}", Modifier.padding(start = 8.dp).width(26.dp), size = 11.sp, color = c.ink)
         SmallRound(RichIcons.Cast, "Connect", { nav.section(Section.CONNECT) }, 36.dp, tag = "np_connect")
     }
 }

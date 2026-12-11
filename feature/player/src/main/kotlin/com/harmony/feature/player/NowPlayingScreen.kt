@@ -57,6 +57,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -245,7 +246,32 @@ fun NowPlayingScreen(
     var showLyrics by remember { mutableStateOf(false) }
     var showPlayOn by rememberSaveable { mutableStateOf(openPlayOn) }
     val connectState by viewModel.connectState.collectAsStateWithLifecycle()
+    val linkVolumeFeedback by viewModel.linkVolumeFeedback.collectAsStateWithLifecycle()
     val mix by viewModel.mix.collectAsStateWithLifecycle()
+    val activeVolumeText = remember(connectState.active, connectState.volumeFeedback, linkVolumeFeedback) {
+        val fb = if (connectState.active != null) connectState.volumeFeedback else linkVolumeFeedback
+        fb?.let {
+            val text = if (connectState.active != null) {
+                when (it.origin) {
+                    com.harmony.domain.playback.VolumeOrigin.COMPUTER -> "Volum schimbat pe ${it.targetName}: ${it.percent}%"
+                    com.harmony.domain.playback.VolumeOrigin.PHONE -> "Volum ${it.targetName}: ${it.percent}%"
+                }
+            } else {
+                when (it.origin) {
+                    com.harmony.domain.playback.VolumeOrigin.COMPUTER -> "Volum telefon: ${it.percent}% · din ${it.targetName}"
+                    com.harmony.domain.playback.VolumeOrigin.PHONE -> "Volum telefon: ${it.percent}% · sincronizat cu ${it.targetName}"
+                }
+            }
+            it.seq to text
+        }
+    }
+    var shownVolumeBanner by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(activeVolumeText?.first) {
+        val msg = activeVolumeText?.second ?: return@LaunchedEffect
+        shownVolumeBanner = msg
+        kotlinx.coroutines.delay(2_200L)
+        if (shownVolumeBanner == msg) shownVolumeBanner = null
+    }
     val onlineMix by viewModel.onlineMix.collectAsStateWithLifecycle()
     // A handoff that ended unsure asks where the music should be (Universal Queue, stage 10).
     val unsureHandoff = connectState.unsure
@@ -405,6 +431,7 @@ fun NowPlayingScreen(
         onTune = { showShuffleSheet = true },
         onStartMix = viewModel::onStartMix,
     )
+    Box(Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -502,6 +529,31 @@ fun NowPlayingScreen(
                 onSteer = { showSteer = true },
             ),
         )
+    }
+    androidx.compose.animation.AnimatedVisibility(
+        visible = shownVolumeBanner != null,
+        enter = fadeIn(tween(150)),
+        exit = fadeOut(tween(220)),
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .statusBarsPadding()
+            .padding(top = 56.dp, start = 20.dp, end = 20.dp),
+    ) {
+        shownVolumeBanner?.let { banner ->
+            Text(
+                text = banner,
+                style = MaterialTheme.typography.labelLarge,
+                color = palette.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(palette.control.copy(alpha = 0.94f))
+                    .border(1.dp, palette.controlEdge, RoundedCornerShape(50))
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+            )
+        }
+    }
     }
 
     if (showSteer) SteerSheet(steer, onDismiss = { showSteer = false })

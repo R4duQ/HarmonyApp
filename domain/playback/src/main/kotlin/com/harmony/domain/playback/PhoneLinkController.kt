@@ -22,5 +22,7 @@ sealed interface PhoneLinkStatus {
 interface PhoneLinkController {
     val enabled: StateFlow<Boolean>
     val status: StateFlow<PhoneLinkStatus>
+    /** Latest synced phone volume change while linked to a computer. */
+    val volumeFeedback: StateFlow<VolumeFeedback?>
     fun setEnabled(on: Boolean)
 }

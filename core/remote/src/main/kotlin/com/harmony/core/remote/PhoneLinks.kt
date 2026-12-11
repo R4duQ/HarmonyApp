@@ -123,12 +123,22 @@ class PhoneLinks(
      * Pressed on this computer: queued for the linked phone. False when no
      * phone is linked (nothing to send it to).
      */
-    fun send(action: LinkAction, positionMs: Long? = null, songIds: List<Long> = emptyList(), index: Int? = null): Boolean = synchronized(lock) {
+    fun send(
+        action: LinkAction,
+        positionMs: Long? = null,
+        songIds: List<Long> = emptyList(),
+        index: Int? = null,
+        volume: Float? = null,
+    ): Boolean = synchronized(lock) {
         if (current == null) return false
         val now = clock()
         drop(now)
+        // Coalesce rapid slider drags into the latest volume value.
+        if (action == LinkAction.VOLUME) {
+            pending.removeAll { it.first.action == LinkAction.VOLUME }
+        }
         seq += 1
-        pending.addLast(LinkCommand(seq, action, positionMs, songIds.take(MAX_SONGS), index) to now)
+        pending.addLast(LinkCommand(seq, action, positionMs, songIds.take(MAX_SONGS), index, volume?.coerceIn(0f, 1f)) to now)
         while (pending.size > MAX_PENDING) pending.removeFirst()
         lock.notifyAll()
         true

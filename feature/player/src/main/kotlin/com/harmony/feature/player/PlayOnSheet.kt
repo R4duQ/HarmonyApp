@@ -287,7 +287,9 @@ internal fun PlayOnSheet(
                     icon = Icons.Rounded.Computer,
                     title = pc.name,
                     subtitle = when {
-                        active -> "Playing here"
+                        active -> connect.remoteVolume?.let { v ->
+                            "Playing here · Volume ${kotlin.math.round(v * 100f).toInt().coerceIn(0, 100)}%"
+                        } ?: "Playing here"
                         connect.busyWith == pc.id -> "Connecting…"
                         pc.nearby && pc.paired -> "On this Wi-Fi"
                         pc.nearby -> "On this Wi-Fi · needs its code once"

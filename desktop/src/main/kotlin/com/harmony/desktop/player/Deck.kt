@@ -58,6 +58,11 @@ class Deck(
         } else here
     }.stateIn(scope, SharingStarted.Eagerly, Repeat.OFF)
 
+    /** The linked phone's media volume (0..1) while shown, or null. */
+    val phoneVolume: StateFlow<Float?> = combine(source, remote.phone) { src, phone ->
+        if (src == Source.PHONE) phone?.nowPlaying?.volume else null
+    }.stateIn(scope, SharingStarted.Eagerly, null)
+
     private val phoneShown get() = source.value == Source.PHONE
 
     fun positionMs(): Long = if (phoneShown) remote.positionMs() else player.positionMs()
@@ -74,6 +79,7 @@ class Deck(
     fun seek(positionMs: Long) = if (phoneShown) remote.seek(positionMs) else player.seek(positionMs)
     fun toggleShuffle() = if (phoneShown) remote.toggleShuffle() else player.toggleShuffle()
     fun cycleRepeat() = if (phoneShown) remote.cycleRepeat() else player.cycleRepeat()
+    fun setPhoneVolume(volume: Float): Boolean = if (phoneShown) remote.setVolume(volume) else false
     fun playQueueItem(i: Int) {
         if (!phoneShown) player.playQueueItem(i)
     }
