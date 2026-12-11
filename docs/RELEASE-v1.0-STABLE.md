@@ -4,6 +4,20 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 202 — Every lossless source checked for you
+
+Everything from build 201, plus:
+
+- **All lossless sources are checked automatically.** Tidal, Qobuz, Deezer and Amazon are
+  checked together when downloads start, so a song downloads as long as any of them is
+  ready. A check in your browser is asked for only when every source is blocked.
+- **Verify all sources.** A new button under Get music checks every source again at once
+  and takes you through the ones that need your browser, one after another. Use it only if
+  downloads stop starting.
+- **A source that cannot be checked is no longer shown as ready,** and if none can be
+  checked, the real reason is shown.
+- Albums, Discover and Spotify playlist transfers use the same check.
+
 ## Build 201 — Reordering the queue follows your finger
 
 Everything from build 200, plus:
