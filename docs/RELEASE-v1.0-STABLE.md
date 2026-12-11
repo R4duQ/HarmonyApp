@@ -4,6 +4,19 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 204 — Online mix you can steer
+
+Everything from build 203, plus:
+
+- **Retry** in the online mix panel tries again right away, and restarts a mix that stopped
+  (no connection, nothing found).
+- **Skip a single upcoming song** from Details, without skipping its artist.
+- **Progress bar** while the next online song is found and prepared, and a live
+  "Keeping 3/8…" count while you save them.
+- **Two online songs are kept ready ahead**, so quick skips stay seamless, and a short
+  buffering hiccup no longer cancels a song being prepared.
+- Online songs are marked **Online** in the queue.
+
 ## Build 203 — Smoother queue dragging, volume in sync with Windows
 
 Everything from build 202, plus:
