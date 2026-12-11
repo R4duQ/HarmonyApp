@@ -782,7 +782,17 @@ class PlayerController(
         }
     }
 
+    /** A phone set this computer's volume: the app's slider and number follow it. */
+    @Volatile var onRemoteVolume: ((Float) -> Unit)? = null
+
+    /** Only a phone calls this (through Connect); this computer's own changes use [setOutputVolume]. */
     override fun setVolume(volume: Float) {
+        engine.volume = volume
+        onRemoteVolume?.invoke(volume)
+    }
+
+    /** The sound only, for mute and the sleep timer's fade: the saved volume stays as it is. */
+    fun setOutputVolume(volume: Float) {
         engine.volume = volume
     }
 

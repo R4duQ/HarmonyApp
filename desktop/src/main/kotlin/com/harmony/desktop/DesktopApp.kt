@@ -87,6 +87,11 @@ class DesktopApp(
         transfers?.onChange = { _sends.value = transfers.entries() }
         engine.volume = settings.current.volume
         player.crossfadeSeconds = settings.current.crossfadeSeconds
+        // A phone turned this computer up or down: the slider and the number follow.
+        player.onRemoteVolume = { v ->
+            _muted.value = false
+            update { it.copy(volume = v.coerceIn(0f, 1f)) }
+        }
         engine.eq = settings.current.eq
         countPlays()
         recordHistory()
@@ -150,7 +155,7 @@ class DesktopApp(
     fun toggleMute() {
         val m = !_muted.value
         _muted.value = m
-        player.setVolume(if (m) 0f else settings.current.volume)
+        player.setOutputVolume(if (m) 0f else settings.current.volume)
     }
 
     fun rescan() {
@@ -229,7 +234,7 @@ class DesktopApp(
 
     fun setVolume(v: Float) {
         _muted.value = false
-        player.setVolume(v)
+        player.setOutputVolume(v)
         update { it.copy(volume = v.coerceIn(0f, 1f)) }
     }
 

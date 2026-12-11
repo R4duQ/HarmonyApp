@@ -50,14 +50,14 @@ class SleepTimer(private val app: DesktopApp) {
                 try {
                     for (i in 1..steps) {
                         faded = true
-                        app.player.setVolume(startVolume * (1f - i.toFloat() / steps))
+                        app.player.setOutputVolume(startVolume * (1f - i.toFloat() / steps))
                         delay(fade / steps)
                     }
                     stop()
                 } finally {
                     if (faded) {
                         withContext(NonCancellable) {
-                            app.player.setVolume(if (app.muted.value) 0f else app.settingsFlow.value.volume)
+                            app.player.setOutputVolume(if (app.muted.value) 0f else app.settingsFlow.value.volume)
                         }
                     }
                 }
