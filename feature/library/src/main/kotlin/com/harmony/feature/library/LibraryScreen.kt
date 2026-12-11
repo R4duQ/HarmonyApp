@@ -3,7 +3,6 @@ package com.harmony.feature.library
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.harmony.core.ui.component.crateLetter
-import com.harmony.core.ui.component.CrateDivider
 import com.harmony.core.ui.component.AgendaIndexBar
 import android.Manifest
 import android.content.pm.PackageManager
@@ -28,7 +27,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -60,7 +58,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -287,7 +284,7 @@ fun LibraryScreen(
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
 
     // Collected once at screen level so switching tabs keeps Paging warm.
-    val pagedSongItems = viewModel.songsPagedWithHeaders.collectAsLazyPagingItems()
+    val pagedSongs = viewModel.songsPaged.collectAsLazyPagingItems()
     val albums by viewModel.albums.collectAsStateWithLifecycle()
     val artists by viewModel.artists.collectAsStateWithLifecycle()
     val dolbyCount by viewModel.dolbyVersionCount.collectAsStateWithLifecycle()
@@ -387,7 +384,7 @@ fun LibraryScreen(
                     ) { tab ->
                         when (tab) {
                             -1 -> DolbyAtmosTab(viewModel, palette)
-                            0 -> SongsTab(viewModel, pagedSongItems, palette, arcMode)
+                            0 -> SongsTab(viewModel, pagedSongs, palette, arcMode)
                             1 -> AlbumsTab(albums, palette, onAlbumClick)
                             2 -> ArtistsTab(artists, palette, onArtistClick)
                             3 -> playlists?.invoke()
@@ -592,7 +589,7 @@ private fun DolbyAtmosTab(
 @Composable
 private fun SongsTab(
     viewModel: LibraryViewModel,
-    songs: LazyPagingItems<SongListItem>,
+    songs: LazyPagingItems<Song>,
     palette: EditorialPalette,
     arcMode: Boolean,
 ) {
@@ -609,15 +606,14 @@ private fun SongsTab(
 @Composable
 private fun SongsTabContent(
     viewModel: LibraryViewModel,
-    songs: LazyPagingItems<SongListItem>,
+    songs: LazyPagingItems<Song>,
     palette: EditorialPalette,
     arcMode: Boolean,
 ) {
     var addToPlaylistSongId by remember { mutableStateOf<Long?>(null) }
     val deleteLabel = androidx.compose.ui.res.stringResource(R.string.library_delete_from_phone)
     if (arcMode) {
-        val rawSongs = viewModel.songsPaged.collectAsLazyPagingItems()
-        if (rawSongs.itemCount == 0) {
+        if (songs.itemCount == 0) {
             EmptyState(
                 title = "No music yet",
                 subtitle = "Songs appear here automatically as your device is scanned.",
@@ -625,16 +621,16 @@ private fun SongsTabContent(
             return
         }
         ArcSongList(
-            itemCount = rawSongs.itemCount,
+            itemCount = songs.itemCount,
             // get(), not peek(): get() tells Paging the index is being
             // displayed, which is what triggers the next page to load. peek()
             // only reads what's already there, so everything past page one
             // stayed null forever and rendered as a blank gap.
-            songAt = { index -> rawSongs[index] },
+            songAt = { index -> songs[index] },
             palette = palette,
             onPlay = { index ->
-                rawSongs.peek(index)?.let { song ->
-                    val window = buildSongPagedWindow(rawSongs, index, song)
+                songs.peek(index)?.let { song ->
+                    val window = buildSongPagedWindow(songs, index, song)
                     if (window != null) viewModel.onPagedSongClick(song, window)
                     else viewModel.onPagedSongClick(song)
                 }
@@ -650,112 +646,64 @@ private fun SongsTabContent(
         )
         return
     }
-    // The list is sorted by title, so each letter section also connects to the
-    // top agenda strip (#, A–Z) with live highlight and instant Paging jumps.
+    // Single clean horizontal agenda (#, A–Z) at the top: indices match 1:1
+    // with the paged song list so every jump lands immediately on the right song.
     val songLetterIndex by viewModel.songLetterIndex.collectAsStateWithLifecycle()
-    var pendingScrollLetter by remember { mutableStateOf<String?>(null) }
+    var selectedOverrideLetter by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val expanded = isExpandedWindow()
     val gridState = rememberLazyGridState()
     val listState = rememberLazyListState()
 
-    fun findLoadedSongHeaderIndex(letter: String): Int {
-        for (i in 0 until songs.itemCount) {
-            val header = songs.peek(i) as? SongListItem.Header
-            if (header != null && header.letter == letter) return i
-        }
-        return -1
-    }
-
-    suspend fun scrollSongListTo(index: Int) {
-        if (expanded) gridState.scrollToItem(index) else listState.scrollToItem(index)
-    }
-
-    LaunchedEffect(pendingScrollLetter, songs.itemSnapshotList.items.size, expanded) {
-        val targetLetter = pendingScrollLetter ?: return@LaunchedEffect
-        val loadedIdx = findLoadedSongHeaderIndex(targetLetter)
-        if (loadedIdx >= 0) {
-            scrollSongListTo(loadedIdx)
-            pendingScrollLetter = null
-        } else {
-            delay(800)
-            if (pendingScrollLetter == targetLetter) {
-                pendingScrollLetter = null
-            }
-        }
+    val isManualScrolling = if (expanded) gridState.isScrollInProgress else listState.isScrollInProgress
+    LaunchedEffect(isManualScrolling) {
+        if (isManualScrolling) selectedOverrideLetter = null
     }
 
     val activeLetter by remember(songs, songLetterIndex, expanded) {
         derivedStateOf {
-            pendingScrollLetter ?: run {
+            selectedOverrideLetter ?: run {
                 val firstVisible = if (expanded) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
-                when (val first = songs.peek(firstVisible)) {
-                    is SongListItem.Header -> first.letter
-                    is SongListItem.Entry -> crateLetter(first.song.title)
-                    null -> songLetterIndex.letters.firstOrNull() ?: "#"
-                }
+                songs.peek(firstVisible)?.let { crateLetter(it.title) }
+                    ?: songLetterIndex.letters.firstOrNull()
+                    ?: "#"
             }
         }
     }
 
     val onSelectAgendaLetter: (String) -> Unit = { letter ->
-        val loadedIdx = findLoadedSongHeaderIndex(letter)
-        if (loadedIdx >= 0) {
-            pendingScrollLetter = null
-            scope.launch { scrollSongListTo(loadedIdx) }
-        } else {
-            val rawSongIdx = songLetterIndex.firstItemIndexByLetter[letter]
-            if (rawSongIdx != null) {
-                val headersBefore = songLetterIndex.headerCountBeforeLetter[letter] ?: 0
-                val approxIdx = (rawSongIdx + headersBefore).coerceIn(0, (songs.itemCount - 1).coerceAtLeast(0))
-                pendingScrollLetter = letter
-                scope.launch { scrollSongListTo(approxIdx) }
+        val rawSongIdx = songLetterIndex.firstItemIndexByLetter[letter]
+        if (rawSongIdx != null) {
+            selectedOverrideLetter = letter
+            val targetIdx = rawSongIdx.coerceIn(0, (songs.itemCount - 1).coerceAtLeast(0))
+            scope.launch {
+                if (expanded) gridState.scrollToItem(targetIdx) else listState.scrollToItem(targetIdx)
             }
         }
     }
 
     val keyForIndex: (Int) -> Any = { index ->
-        when (val item = songs.peek(index)) {
-            is SongListItem.Header -> "header-${item.letter}-${item.firstSongId}"
-            is SongListItem.Entry -> "song-${item.song.id}"
-            null -> "placeholder-$index"
-        }
+        songs.peek(index)?.let { "song-${it.id}" } ?: "placeholder-$index"
     }
-    val contentTypeForIndex: (Int) -> String = { index ->
-        when (songs.peek(index)) {
-            is SongListItem.Header -> "header"
-            is SongListItem.Entry -> "song"
-            null -> "placeholder"
-        }
-    }
-    val renderItem: @Composable (Int, Modifier) -> Unit = { index, itemModifier ->
-        when (val item = songs[index]) {
-            is SongListItem.Header -> {
-                CrateDivider(
-                    item.letter,
-                    itemModifier.padding(top = if (index == 0) 0.dp else 12.dp, bottom = 4.dp),
+    val renderSong: @Composable (Int, Modifier) -> Unit = { index, itemModifier ->
+        val song = songs[index]
+        if (song != null) {
+            Box(itemModifier) {
+                GlassSongCard(
+                    song = song,
+                    palette = palette,
+                    onClick = {
+                        val window = buildSongPagedWindow(songs, index, song)
+                        if (window != null) viewModel.onPagedSongClick(song, window)
+                        else viewModel.onPagedSongClick(song)
+                    },
+                    onPlayNext = { viewModel.addToQueue(song) },
+                    onAddToPlaylist = { addToPlaylistSongId = song.id },
+                    onRemove = { viewModel.deleteSong(song) },
+                    removeLabel = deleteLabel,
+                    onSwipeToQueue = { viewModel.addToQueue(song) },
                 )
             }
-            is SongListItem.Entry -> {
-                val song = item.song
-                Box(itemModifier) {
-                    GlassSongCard(
-                        song = song,
-                        palette = palette,
-                        onClick = {
-                            val window = buildPagedWindow(songs, index, song)
-                            if (window != null) viewModel.onPagedSongClick(song, window)
-                            else viewModel.onPagedSongClick(song)
-                        },
-                        onPlayNext = { viewModel.addToQueue(song) },
-                        onAddToPlaylist = { addToPlaylistSongId = song.id },
-                        onRemove = { viewModel.deleteSong(song) },
-                        removeLabel = deleteLabel,
-                        onSwipeToQueue = { viewModel.addToQueue(song) },
-                    )
-                }
-            }
-            null -> Unit
         }
     }
     Column(Modifier.fillMaxSize()) {
@@ -775,12 +723,9 @@ private fun SongsTabContent(
                 items(
                     count = songs.itemCount,
                     key = keyForIndex,
-                    span = { index ->
-                        if (songs.peek(index) is SongListItem.Header) GridItemSpan(maxLineSpan) else GridItemSpan(1)
-                    },
-                    contentType = contentTypeForIndex,
+                    contentType = { "song" },
                 ) { index ->
-                    renderItem(index, Modifier.animateItem())
+                    renderSong(index, Modifier.animateItem())
                 }
             }
         } else {
@@ -792,9 +737,9 @@ private fun SongsTabContent(
                 items(
                     count = songs.itemCount,
                     key = keyForIndex,
-                    contentType = contentTypeForIndex,
+                    contentType = { "song" },
                 ) { index ->
-                    renderItem(index, Modifier.animateItem())
+                    renderSong(index, Modifier.animateItem())
                 }
             }
         }
@@ -804,31 +749,6 @@ private fun SongsTabContent(
             AddToPlaylistSheet(songId = id, onDismiss = { addToPlaylistSongId = null })
         }
     }
-}
-
-private fun buildPagedWindow(
-    items: LazyPagingItems<SongListItem>,
-    startIndex: Int,
-    clickedSong: Song,
-    maxCount: Int = 500,
-): List<Song>? {
-    val count = items.itemCount
-    val window = ArrayList<Song>(minOf(maxCount, (count - startIndex).coerceAtLeast(1)))
-    var hitGap = false
-    for (i in startIndex until count) {
-        if (window.size >= maxCount) break
-        when (val entry = items.peek(i)) {
-            is SongListItem.Entry -> window.add(entry.song)
-            is SongListItem.Header -> Unit
-            null -> {
-                hitGap = true
-                break
-            }
-        }
-    }
-    if (window.isEmpty() || window.first().id != clickedSong.id) return null
-    if (window.size <= 1 && hitGap) return null
-    return window
 }
 
 private fun buildSongPagedWindow(
@@ -854,11 +774,6 @@ private fun buildSongPagedWindow(
     return window
 }
 
-private sealed class AlbumGridRow(val letter: String) {
-    class Header(letter: String, val key: String) : AlbumGridRow(letter)
-    class Entry(letter: String, val album: com.harmony.core.model.Album) : AlbumGridRow(letter)
-}
-
 @Composable
 private fun AlbumsTab(
     albums: List<com.harmony.core.model.Album>,
@@ -869,26 +784,23 @@ private fun AlbumsTab(
         EmptyState("No albums yet", "Albums appear as your library is scanned.")
         return
     }
-    val (rows, letterToIndex) = remember(albums) {
-        val list = ArrayList<AlbumGridRow>(albums.size + 28)
-        val map = LinkedHashMap<String, Int>(28)
-        var prevLetter: String? = null
-        albums.forEachIndexed { index, album ->
-            val letter = crateLetter(album.name)
-            if (letter != prevLetter) {
-                map.putIfAbsent(letter, list.size)
-                list.add(AlbumGridRow.Header(letter, "letter-$letter-$index"))
-                prevLetter = letter
-            }
-            list.add(AlbumGridRow.Entry(letter, album))
+    val letterToIndex = remember(albums) {
+        LinkedHashMap<String, Int>(28).apply {
+            albums.forEachIndexed { index, album -> putIfAbsent(crateLetter(album.name), index) }
         }
-        list to map
     }
     val gridState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
-    val activeLetter by remember(rows) {
+    var selectedOverrideLetter by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(gridState.isScrollInProgress) {
+        if (gridState.isScrollInProgress) selectedOverrideLetter = null
+    }
+    val activeLetter by remember(albums, letterToIndex) {
         derivedStateOf {
-            rows.getOrNull(gridState.firstVisibleItemIndex)?.letter ?: rows.firstOrNull()?.letter ?: "#"
+            selectedOverrideLetter
+                ?: albums.getOrNull(gridState.firstVisibleItemIndex)?.let { crateLetter(it.name) }
+                ?: letterToIndex.keys.firstOrNull()
+                ?: "#"
         }
     }
     val wide = isWideWindow()
@@ -897,7 +809,10 @@ private fun AlbumsTab(
             activeLetter = activeLetter,
             availableLetters = letterToIndex.keys,
             onSelectLetter = { letter ->
-                letterToIndex[letter]?.let { idx -> scope.launch { gridState.scrollToItem(idx) } }
+                letterToIndex[letter]?.let { idx ->
+                    selectedOverrideLetter = letter
+                    scope.launch { gridState.scrollToItem(idx) }
+                }
             },
         )
         LazyVerticalGrid(
@@ -911,62 +826,45 @@ private fun AlbumsTab(
                 bottom = LocalFloatingChromeHeight.current,
             ),
         ) {
-            rows.forEachIndexed { index, row ->
-                when (row) {
-                    is AlbumGridRow.Header -> {
-                        item(key = row.key, span = { GridItemSpan(maxLineSpan) }, contentType = "divider") {
-                            CrateDivider(row.letter, Modifier.padding(top = if (index == 0) 0.dp else 10.dp, bottom = 2.dp), gutter = 6.dp)
-                        }
-                    }
-                    is AlbumGridRow.Entry -> {
-                        val album = row.album
-                        item(key = album.id, contentType = "album") {
-                            EditorialCard(
-                                palette = palette,
-                                onClick = { onAlbumClick(album.id) },
-                                modifier = Modifier
-                                    .padding(6.dp)
-                                    .fillMaxWidth()
-                                    .animateItem(),
-                            ) {
-                                Column(Modifier.padding(10.dp)) {
-                                    VinylAlbumCover(
-                                        artworkUri = album.artworkUri,
-                                        albumName = album.name,
-                                        palette = palette,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .aspectRatio(1f / 0.76f),
-                                    )
-                                    Text(
-                                        text = album.name,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 10.dp),
-                                    )
-                                    Text(
-                                        text = album.albumArtist ?: "${album.songCount} songs",
-                                        fontSize = 12.sp,
-                                        color = palette.muted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
+            items(albums, key = { it.id }, contentType = { "album" }) { album ->
+                EditorialCard(
+                    palette = palette,
+                    onClick = { onAlbumClick(album.id) },
+                    modifier = Modifier
+                        .padding(6.dp)
+                        .fillMaxWidth()
+                        .animateItem(),
+                ) {
+                    Column(Modifier.padding(10.dp)) {
+                        VinylAlbumCover(
+                            artworkUri = album.artworkUri,
+                            albumName = album.name,
+                            palette = palette,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1f / 0.76f),
+                        )
+                        Text(
+                            text = album.name,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 10.dp),
+                        )
+                        Text(
+                            text = album.albumArtist ?: "${album.songCount} songs",
+                            fontSize = 12.sp,
+                            color = palette.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
         }
     }
-}
-
-private sealed class ArtistRow(val letter: String) {
-    class Header(letter: String, val key: String) : ArtistRow(letter)
-    class Entry(letter: String, val artist: com.harmony.core.model.Artist) : ArtistRow(letter)
 }
 
 @Composable
@@ -979,29 +877,28 @@ private fun ArtistsTab(
         EmptyState("No artists yet", "Artists appear as your library is scanned.")
         return
     }
-    val (rows, letterToIndex) = remember(artists) {
-        val list = ArrayList<ArtistRow>(artists.size + 28)
-        val map = LinkedHashMap<String, Int>(28)
-        var prevLetter: String? = null
-        artists.forEachIndexed { index, artist ->
-            val letter = crateLetter(artist.name)
-            if (letter != prevLetter) {
-                map.putIfAbsent(letter, list.size)
-                list.add(ArtistRow.Header(letter, "letter-$letter-$index"))
-                prevLetter = letter
-            }
-            list.add(ArtistRow.Entry(letter, artist))
+    val letterToIndex = remember(artists) {
+        LinkedHashMap<String, Int>(28).apply {
+            artists.forEachIndexed { index, artist -> putIfAbsent(crateLetter(artist.name), index) }
         }
-        list to map
     }
     val wide = isWideWindow()
     val gridState = rememberLazyGridState()
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val activeLetter by remember(rows, wide) {
+    var selectedOverrideLetter by remember { mutableStateOf<String?>(null) }
+    val isManualScrolling = if (wide) gridState.isScrollInProgress else listState.isScrollInProgress
+    LaunchedEffect(isManualScrolling) {
+        if (isManualScrolling) selectedOverrideLetter = null
+    }
+    val activeLetter by remember(artists, letterToIndex, wide) {
         derivedStateOf {
-            val firstIdx = if (wide) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
-            rows.getOrNull(firstIdx)?.letter ?: rows.firstOrNull()?.letter ?: "#"
+            selectedOverrideLetter ?: run {
+                val firstIdx = if (wide) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
+                artists.getOrNull(firstIdx)?.let { crateLetter(it.name) }
+                    ?: letterToIndex.keys.firstOrNull()
+                    ?: "#"
+            }
         }
     }
     Column(Modifier.fillMaxSize()) {
@@ -1010,6 +907,7 @@ private fun ArtistsTab(
             availableLetters = letterToIndex.keys,
             onSelectLetter = { letter ->
                 letterToIndex[letter]?.let { idx ->
+                    selectedOverrideLetter = letter
                     scope.launch {
                         if (wide) gridState.scrollToItem(idx) else listState.scrollToItem(idx)
                     }
@@ -1025,25 +923,13 @@ private fun ArtistsTab(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                rows.forEachIndexed { index, row ->
-                    when (row) {
-                        is ArtistRow.Header -> {
-                            item(key = row.key, span = { GridItemSpan(maxLineSpan) }, contentType = "divider") {
-                                CrateDivider(row.letter, Modifier.padding(top = if (index == 0) 0.dp else 10.dp, bottom = 2.dp), gutter = 4.dp)
-                            }
-                        }
-                        is ArtistRow.Entry -> {
-                            val artist = row.artist
-                            item(key = artist.name, contentType = "artist") {
-                                ArtistCard(
-                                    artist = artist,
-                                    palette = palette,
-                                    modifier = Modifier.fillMaxWidth().animateItem(),
-                                    onArtistClick = onArtistClick,
-                                )
-                            }
-                        }
-                    }
+                items(artists, key = { it.name }, contentType = { "artist" }) { artist ->
+                    ArtistCard(
+                        artist = artist,
+                        palette = palette,
+                        modifier = Modifier.fillMaxWidth().animateItem(),
+                        onArtistClick = onArtistClick,
+                    )
                 }
             }
         } else {
@@ -1052,28 +938,16 @@ private fun ArtistsTab(
                 state = listState,
                 contentPadding = PaddingValues(top = 6.dp, bottom = LocalFloatingChromeHeight.current),
             ) {
-                rows.forEachIndexed { index, row ->
-                    when (row) {
-                        is ArtistRow.Header -> {
-                            item(key = row.key, contentType = "divider") {
-                                CrateDivider(row.letter, Modifier.padding(top = if (index == 0) 0.dp else 10.dp, bottom = 2.dp))
-                            }
-                        }
-                        is ArtistRow.Entry -> {
-                            val artist = row.artist
-                            item(key = artist.name, contentType = "artist") {
-                                ArtistCard(
-                                    artist = artist,
-                                    palette = palette,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 20.dp, vertical = 6.dp)
-                                        .animateItem(),
-                                    onArtistClick = onArtistClick,
-                                )
-                            }
-                        }
-                    }
+                items(artists, key = { it.name }, contentType = { "artist" }) { artist ->
+                    ArtistCard(
+                        artist = artist,
+                        palette = palette,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 6.dp)
+                            .animateItem(),
+                        onArtistClick = onArtistClick,
+                    )
                 }
             }
         }

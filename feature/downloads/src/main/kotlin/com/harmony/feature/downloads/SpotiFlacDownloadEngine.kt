@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.SystemClock
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,6 +51,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -145,6 +147,35 @@ class SpotiFlacDownloadEngine @Inject constructor(
     )
     val verificationEvents: Flow<SpotiFlacVerificationCallbackResult> =
         verificationEventChannel.asSharedFlow()
+
+    private val verificationTracker = SpotiFlacVerificationTracker(PENDING_CALLBACK_STATE_TTL_MS)
+    private val lastChallengeUrlDigests = ConcurrentHashMap<String, String>()
+    private val verificationEventSeq = AtomicLong(0L)
+    private val activeCallbackSeq = AtomicLong(0L)
+    private val activeCallbackGates = ConcurrentHashMap<Long, CompletableDeferred<Unit>>()
+    private val pendingCallbackStateLock = Any()
+
+    val isVerificationCallbackInFlight: Boolean
+        get() = activeCallbackGates.isNotEmpty()
+
+    suspend fun awaitPendingVerificationCallbacks() {
+        while (true) {
+            val pending = activeCallbackGates.values.toList()
+            if (pending.isEmpty()) return
+            pending.forEach { runCatching { it.await() } }
+        }
+    }
+
+    private fun emitVerificationEvent(
+        result: SpotiFlacVerificationCallbackResult,
+    ): SpotiFlacVerificationCallbackResult {
+        val stamped = result.copy(
+            eventId = verificationEventSeq.incrementAndGet(),
+            receivedAtElapsedMs = SystemClock.elapsedRealtime(),
+        )
+        verificationEventChannel.tryEmit(stamped)
+        return stamped
+    }
 
     // A source that asked for a check while another one delivered the song. The
     // download did not wait for it, but the check is still the listener's to do,
@@ -726,6 +757,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
     suspend fun getVerificationChallenge(providerId: String): SpotiFlacVerificationChallenge {
         val normalized = providerId.trim()
         require(normalized.isNotBlank()) { "Provider id is required for SpotiFLAC verification." }
+        awaitPendingVerificationCallbacks()
         ensureReady { }
         return withProviderStateExclusive { readVerificationChallengeNative(normalized) }
             .also { if (it.authenticated || !it.pending) clearSetAsideVerification(normalized) }
@@ -741,6 +773,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
      * (manual emergency "Verify all" action), every provider is checked fresh.
      */
     suspend fun verifyAllProviders(forceRefresh: Boolean = false): List<SpotiFlacVerificationChallenge> {
+        awaitPendingVerificationCallbacks()
         ensureReady { }
         return autoVerifyMutex.withLock {
             val now = SystemClock.elapsedRealtime()
@@ -832,8 +865,26 @@ class SpotiFlacDownloadEngine @Inject constructor(
             else -> null
         }
         if (earlyFailure != null) {
-            verificationEventChannel.tryEmit(earlyFailure)
-            return earlyFailure
+            return emitVerificationEvent(earlyFailure)
+        }
+
+        val callbackStateDigest = callbackState.takeIf(String::isNotBlank)?.let(::callbackStateDigest)
+        if (callbackStateDigest != null) {
+            val alreadyCompletedProvider = verificationTracker.findCompletedProviderForState(
+                stateDigest = callbackStateDigest,
+                nowElapsedMs = SystemClock.elapsedRealtime(),
+            )
+            if (!alreadyCompletedProvider.isNullOrBlank()) {
+                clearSetAsideVerification(alreadyCompletedProvider)
+                return emitVerificationEvent(
+                    SpotiFlacVerificationCallbackResult(
+                        accepted = true,
+                        providerId = alreadyCompletedProvider,
+                        credentialKind = "session_grant",
+                        message = "Provider verification already completed.",
+                    ),
+                )
+            }
         }
 
         try {
@@ -846,51 +897,56 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 providerId = "",
                 message = "Harmony received the verification callback, but the SpotiFLAC runtime could not initialize: ${t.message?.take(160) ?: "initialization failed"}",
             )
-            verificationEventChannel.tryEmit(result)
-            return result
-        }
-
-        // SpotiFLAC does not return the extension id in `state`. It returns a
-        // one-time nonce which must first be consumed by the Go runtime. The old
-        // Harmony bridge used that nonce as an extension id, so completeGrant
-        // ran against a nonexistent provider and Tidal remained pending.
-        //
-        // Android may kill the app while the browser challenge is open. The Go
-        // pending-state map is process-local, so retain only a SHA-256 digest of
-        // the nonce in SharedPreferences and use it as a narrowly-scoped fallback
-        // after process recreation. The raw nonce and signed grant are never
-        // persisted by Harmony.
-        val consumedProviderId = runCatching {
-            nativeControl { backend.consumeCallbackState(callbackState) }
-                .orEmpty()
-                .trim()
-        }.getOrNull()
-        val providerId = consumedProviderId
-            ?.takeIf(String::isNotBlank)
-            ?: resolvePersistedCallbackProvider(callbackState)
-        if (providerId.isNullOrBlank()) {
-            val result = SpotiFlacVerificationCallbackResult(
-                accepted = false,
-                providerId = "",
-                message = "The Tidal verification return was received, but its one-time state was expired or no longer belongs to this challenge. Tap Refresh, then Verify Tidal again.",
-            )
-            verificationEventChannel.tryEmit(result)
-            return result
+            return emitVerificationEvent(result)
         }
 
         val result = withProviderStateExclusive {
-            completeVerificationCallbackLocked(
-                expectedProviderId = providerId,
-                callbackUrl = callbackUrl,
-            )
+            // SpotiFLAC does not return the extension id in `state`. It returns a
+            // one-time nonce which must first be consumed by the runtime. The old
+            // Harmony bridge used that nonce as an extension id, so completeGrant
+            // ran against a nonexistent provider and Tidal remained pending.
+            //
+            // Android may kill the app while the browser challenge is open. The
+            // pending-state map is process-local, so retain only a SHA-256 digest of
+            // the nonce in SharedPreferences and use it as a narrowly-scoped fallback
+            // after process recreation. The raw nonce and signed grant are never
+            // persisted by Harmony.
+            val consumedProviderId = runCatching {
+                nativeControl { backend.consumeCallbackState(callbackState) }
+                    .orEmpty()
+                    .trim()
+            }.getOrNull()
+            val providerId = consumedProviderId
+                ?.takeIf(String::isNotBlank)
+                ?: resolvePersistedCallbackProvider(callbackState)
+            if (providerId.isNullOrBlank()) {
+                SpotiFlacVerificationCallbackResult(
+                    accepted = false,
+                    providerId = "",
+                    message = "The provider verification return was received, but its one-time state was expired or no longer belongs to this challenge. Tap Refresh, then verify again.",
+                )
+            } else {
+                completeVerificationCallbackLocked(
+                    expectedProviderId = providerId,
+                    callbackUrl = callbackUrl,
+                ).also { outcome ->
+                    if (outcome.accepted) {
+                        val completedProvider = outcome.providerId.ifBlank { providerId }
+                        runCatching { nativeControl { backend.clearPendingAuth(completedProvider) } }
+                        verificationTracker.recordCompleted(
+                            providerId = completedProvider,
+                            stateDigest = callbackStateDigest,
+                            verificationUrlDigest = lastChallengeUrlDigests.remove(completedProvider.lowercase(Locale.ROOT)),
+                            nowElapsedMs = SystemClock.elapsedRealtime(),
+                        )
+                        clearPersistedCallbackState(completedProvider)
+                        clearSetAsideVerification(completedProvider)
+                        markProviderVerifiedInAutoCache(completedProvider)
+                    }
+                }
+            }
         }
-        if (result.accepted) {
-            clearPersistedCallbackState(providerId)
-            clearSetAsideVerification(result.providerId.ifBlank { providerId })
-            lastAutoVerifyElapsedMs = 0L
-        }
-        verificationEventChannel.tryEmit(result)
-        return result
+        return emitVerificationEvent(result)
     }
 
     /**
@@ -899,17 +955,46 @@ class SpotiFlacDownloadEngine @Inject constructor(
      */
     fun enqueueExternalVerificationCallback(callbackUrl: String) {
         if (callbackUrl.isBlank()) return
+        val gateId = activeCallbackSeq.incrementAndGet()
+        val gate = CompletableDeferred<Unit>()
+        activeCallbackGates[gateId] = gate
         verificationCallbackScope.launch {
-            runCatching { acceptExternalVerificationCallback(callbackUrl) }
-                .onFailure { failure ->
-                    verificationEventChannel.tryEmit(
-                        SpotiFlacVerificationCallbackResult(
-                            accepted = false,
-                            providerId = "",
-                            message = "Harmony received the Tidal verification return, but could not finish it: ${failure.message?.take(160) ?: "callback completion failed"}",
-                        ),
-                    )
-                }
+            try {
+                runCatching { acceptExternalVerificationCallback(callbackUrl) }
+                    .onFailure { failure ->
+                        if (failure is CancellationException) throw failure
+                        emitVerificationEvent(
+                            SpotiFlacVerificationCallbackResult(
+                                accepted = false,
+                                providerId = "",
+                                message = "Harmony received the Tidal verification return, but could not finish it: ${failure.message?.take(160) ?: "callback completion failed"}",
+                            ),
+                        )
+                    }
+            } finally {
+                activeCallbackGates.remove(gateId)
+                gate.complete(Unit)
+            }
+        }
+    }
+
+    private fun markProviderVerifiedInAutoCache(providerId: String) {
+        lastAutoVerifyElapsedMs = 0L
+        val current = lastAutoVerifyResults
+        if (current.isEmpty()) return
+        lastAutoVerifyResults = current.map { entry ->
+            if (entry.providerId.equals(providerId, ignoreCase = true)) {
+                entry.copy(
+                    authenticated = true,
+                    pending = false,
+                    verificationUrl = null,
+                    callbackUrl = null,
+                    instructions = null,
+                    checkFailed = false,
+                )
+            } else {
+                entry
+            }
         }
     }
 
@@ -944,13 +1029,15 @@ class SpotiFlacDownloadEngine @Inject constructor(
         }
 
         val host = uri.host.orEmpty().lowercase(Locale.ROOT)
-        val isSignedSessionCallback = host == SPOTIFLAC_SESSION_GRANT_HOST
+        val grantParam = firstCallbackParameter(uri, "grant") ?: firstNestedCallbackParameter(uri, "grant")
+        val isSignedSessionCallback = host == SPOTIFLAC_SESSION_GRANT_HOST || !grantParam.isNullOrBlank()
 
         if (isSignedSessionCallback) {
             // SpotiFLAC v4.9.5 uses `grant`, with `code` accepted as a fallback.
             // Do not accept broad token/result names as a one-time session grant.
-            val sessionGrant = firstCallbackParameter(uri, "grant", "code")
-                ?: firstNestedCallbackParameter(uri, "grant", "code")
+            val sessionGrant = grantParam
+                ?: firstCallbackParameter(uri, "code")
+                ?: firstNestedCallbackParameter(uri, "code")
             if (sessionGrant.isNullOrBlank()) {
                 return SpotiFlacVerificationCallbackResult(
                     accepted = false,
@@ -974,19 +1061,13 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     message = "SpotiFLAC could not complete the signed-session verification: ${t.message?.take(160) ?: "native completion failed"}",
                 )
             }
-            val completion = runCatching { JSONObject(completionRaw) }.getOrNull()
-            val completed = completion?.optBoolean("success", false) == true
-            if (!completed) {
-                val safeMessage = completion
-                    ?.optString("error")
-                    ?.trim()
-                    ?.takeIf(String::isNotBlank)
-                    ?.take(180)
+            val verdict = SpotiFlacVerificationTracker.parseGrantCompletion(completionRaw)
+            if (!verdict.completed) {
                 return SpotiFlacVerificationCallbackResult(
                     accepted = false,
                     providerId = normalized,
                     credentialKind = "session_grant",
-                    message = safeMessage?.let { "SpotiFLAC could not complete provider verification: $it" }
+                    message = verdict.errorMessage?.let { "SpotiFLAC could not complete provider verification: $it" }
                         ?: "SpotiFLAC received the signed-session grant, but completeGrant did not report success.",
                 )
             }
@@ -1023,6 +1104,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
     suspend fun clearVerificationChallenge(providerId: String) {
         val normalized = providerId.trim()
         if (normalized.isBlank()) return
+        verificationTracker.invalidateCompleted(normalized)
+        lastChallengeUrlDigests.remove(normalized.lowercase(Locale.ROOT))
         ensureReady { }
         withProviderStateExclusive {
             runCatching { nativeControl { backend.clearPendingAuth(normalized) } }
@@ -1193,9 +1276,12 @@ class SpotiFlacDownloadEngine @Inject constructor(
             }
             initialized = true
             // Automatically warm up / renew all loaded provider sessions in the
-            // background so downloads do not require manual per-provider checks.
-            lookupScope.launch {
-                runCatching { verifyAllProviders(forceRefresh = false) }
+            // background so downloads do not require manual per-provider checks,
+            // except when waking directly for an incoming verification callback.
+            if (!isVerificationCallbackInFlight) {
+                lookupScope.launch {
+                    runCatching { verifyAllProviders(forceRefresh = false) }
+                }
             }
         }
     }
@@ -1710,6 +1796,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
 
                 if (errorType == "verification_required") {
                     lastAutoVerifyElapsedMs = 0L
+                    verificationTracker.invalidateCompleted(currentProvider)
                     // Verification state lives in SpotiFLAC's pending-auth store,
                     // not necessarily in DownloadByStrategy's JSON response. Read
                     // the exported pending-auth API before surfacing the challenge.
@@ -2013,7 +2100,10 @@ class SpotiFlacDownloadEngine @Inject constructor(
             put("tidal_id", track.tidalId ?: JSONObject.NULL)
             put("request_owner", owner.name)
         }.toString()
-        providerPrefs.edit().putString(KEY_PENDING_VERIFICATION_TRACK, json).apply()
+        providerPrefs.edit()
+            .putString(KEY_PENDING_VERIFICATION_TRACK, json)
+            .putString(KEY_PENDING_VERIFICATION_OWNER, owner.name)
+            .apply()
     }
 
     /** Claims a preflight challenge for a workflow before native download work starts. */
@@ -2021,6 +2111,20 @@ class SpotiFlacDownloadEngine @Inject constructor(
         track: IdentifiedTrack,
         owner: SpotiFlacRequestOwner,
     ) = rememberPendingVerificationTrack(track, owner)
+
+    /**
+     * Records which UI screen owns the browser verification currently in flight,
+     * clearing any stale track claim belonging to another screen so incoming
+     * callbacks always route back to the screen that opened the browser.
+     */
+    fun claimVerificationOwner(owner: SpotiFlacRequestOwner) {
+        val existingOwner = pendingVerificationOwner()
+        val edit = providerPrefs.edit().putString(KEY_PENDING_VERIFICATION_OWNER, owner.name)
+        if (existingOwner != null && existingOwner != owner) {
+            edit.remove(KEY_PENDING_VERIFICATION_TRACK)
+        }
+        edit.apply()
+    }
 
     fun pendingVerificationTrack(
         owner: SpotiFlacRequestOwner = SpotiFlacRequestOwner.DOWNLOADS,
@@ -2051,13 +2155,18 @@ class SpotiFlacDownloadEngine @Inject constructor(
 
     fun pendingVerificationOwner(): SpotiFlacRequestOwner? {
         val raw = providerPrefs.getString(KEY_PENDING_VERIFICATION_TRACK, null)?.trim().orEmpty()
-        if (raw.isBlank()) return null
-        return runCatching {
-            JSONObject(raw).optString("request_owner")
-                .takeIf(String::isNotBlank)
-                ?.let(SpotiFlacRequestOwner::valueOf)
-                ?: SpotiFlacRequestOwner.DOWNLOADS
-        }.getOrNull()
+        if (raw.isNotBlank()) {
+            val trackOwner = runCatching {
+                JSONObject(raw).optString("request_owner")
+                    .takeIf(String::isNotBlank)
+                    ?.let(SpotiFlacRequestOwner::valueOf)
+                    ?: SpotiFlacRequestOwner.DOWNLOADS
+            }.getOrNull()
+            if (trackOwner != null) return trackOwner
+        }
+        val explicit = providerPrefs.getString(KEY_PENDING_VERIFICATION_OWNER, null)?.trim().orEmpty()
+        if (explicit.isBlank()) return null
+        return runCatching { SpotiFlacRequestOwner.valueOf(explicit) }.getOrNull()
     }
 
     fun clearPendingVerificationTrackFor(owner: SpotiFlacRequestOwner) {
@@ -2065,7 +2174,10 @@ class SpotiFlacDownloadEngine @Inject constructor(
     }
 
     private fun clearPendingVerificationTrack() {
-        providerPrefs.edit().remove(KEY_PENDING_VERIFICATION_TRACK).apply()
+        providerPrefs.edit()
+            .remove(KEY_PENDING_VERIFICATION_TRACK)
+            .remove(KEY_PENDING_VERIFICATION_OWNER)
+            .apply()
     }
 
     private fun inferProviderFromRateLimit(response: JSONObject): String? {
@@ -2666,7 +2778,22 @@ class SpotiFlacDownloadEngine @Inject constructor(
             payload,
             setOf("instructions", "instruction", "prompt", "help", "description", "verification_message", "message"),
         )?.take(500)
-        val pending = !authenticated && (typedPendingMeaningful || hasMeaningfulJson(payload))
+        val challengeState = extractCallbackState(callbackUrl, verificationUrl)
+        val stateDigest = challengeState?.let(::callbackStateDigest)
+        val urlDigest = verificationUrl?.let(::callbackStateDigest)
+        val rawPending = !authenticated && (typedPendingMeaningful || hasMeaningfulJson(payload))
+        val staleCompleted = rawPending && verificationTracker.isStaleCompletedChallenge(
+            providerId = providerId,
+            stateDigest = stateDigest,
+            verificationUrlDigest = urlDigest,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+        )
+        val effectiveAuthenticated = authenticated || staleCompleted
+        val pending = rawPending && !staleCompleted
+
+        if (staleCompleted) {
+            DiagnosticsLog.line("DOWNLOAD", "ignoring stale completed challenge provider=$providerId")
+        }
 
         if (pending) {
             rememberPendingCallbackState(
@@ -2674,8 +2801,12 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 callbackUrl = callbackUrl,
                 verificationUrl = verificationUrl,
             )
+            if (urlDigest != null) {
+                lastChallengeUrlDigests[providerId.lowercase(Locale.ROOT)] = urlDigest
+            }
         } else {
             clearPersistedCallbackState(providerId)
+            lastChallengeUrlDigests.remove(providerId.lowercase(Locale.ROOT))
         }
 
         // Deliberately expose only a non-secret summary. Auth/callback URLs may
@@ -2683,16 +2814,19 @@ class SpotiFlacDownloadEngine @Inject constructor(
         // copied into Details/Room/logs.
         val safeDetails = JSONObject().apply {
             put("provider", providerId)
-            put("authenticated", authenticated)
+            put("authenticated", effectiveAuthenticated)
             put("pending", pending)
+            if (staleCompleted) put("stale_completed_ignored", true)
             put("typed_pending_auth_present", typedPendingMeaningful)
             put("typed_extension_matches", typedExtensionId.isBlank() || typedExtensionId.equals(providerId, ignoreCase = true))
-            put("has_auth_url", verificationUrl != null)
-            put("has_callback_url", callbackUrl != null)
-            callbackUrl?.let { raw ->
-                runCatching { URI(raw) }.getOrNull()?.let { uri ->
-                    if (!uri.scheme.isNullOrBlank()) put("callback_scheme", uri.scheme.lowercase(Locale.ROOT))
-                    if (!uri.host.isNullOrBlank()) put("callback_host", uri.host.lowercase(Locale.ROOT))
+            put("has_auth_url", if (pending) verificationUrl != null else false)
+            put("has_callback_url", if (pending) callbackUrl != null else false)
+            if (pending) {
+                callbackUrl?.let { raw ->
+                    runCatching { URI(raw) }.getOrNull()?.let { uri ->
+                        if (!uri.scheme.isNullOrBlank()) put("callback_scheme", uri.scheme.lowercase(Locale.ROOT))
+                        if (!uri.host.isNullOrBlank()) put("callback_host", uri.host.lowercase(Locale.ROOT))
+                    }
                 }
             }
             put("direct_pending_auth_present", hasMeaningfulJson(directPayload))
@@ -2701,21 +2835,17 @@ class SpotiFlacDownloadEngine @Inject constructor(
 
         return SpotiFlacVerificationChallenge(
             providerId = providerId,
-            authenticated = authenticated,
+            authenticated = effectiveAuthenticated,
             pending = pending,
-            verificationUrl = verificationUrl,
-            callbackUrl = callbackUrl,
-            instructions = instructions,
+            verificationUrl = if (pending) verificationUrl else null,
+            callbackUrl = if (pending) callbackUrl else null,
+            instructions = if (pending) instructions else null,
             safeDetails = safeDetails,
         )
     }
 
-    private fun rememberPendingCallbackState(
-        providerId: String,
-        callbackUrl: String?,
-        verificationUrl: String?,
-    ) {
-        val callbackState = sequenceOf(callbackUrl, verificationUrl)
+    private fun extractCallbackState(callbackUrl: String?, verificationUrl: String?): String? =
+        sequenceOf(callbackUrl, verificationUrl)
             .filterNotNull()
             .mapNotNull { raw ->
                 runCatching { Uri.parse(raw) }.getOrNull()?.let { uri ->
@@ -2724,46 +2854,86 @@ class SpotiFlacDownloadEngine @Inject constructor(
             }
             .firstOrNull()
             ?.trim()
-            .orEmpty()
-        if (callbackState.isBlank()) return
+            ?.takeIf(String::isNotBlank)
 
+    private fun rememberPendingCallbackState(
+        providerId: String,
+        callbackUrl: String?,
+        verificationUrl: String?,
+    ) {
+        val callbackState = extractCallbackState(callbackUrl, verificationUrl) ?: return
         val digest = callbackStateDigest(callbackState)
-        val existingProvider = providerPrefs.getString(KEY_PENDING_CALLBACK_PROVIDER, null)
-        val existingDigest = providerPrefs.getString(KEY_PENDING_CALLBACK_STATE_DIGEST, null)
-        if (existingProvider.equals(providerId, ignoreCase = true) && existingDigest == digest) return
-
-        providerPrefs.edit()
-            .putString(KEY_PENDING_CALLBACK_PROVIDER, providerId)
-            .putString(KEY_PENDING_CALLBACK_STATE_DIGEST, digest)
-            .putLong(KEY_PENDING_CALLBACK_CREATED_AT_MS, System.currentTimeMillis())
-            .apply()
+        val nowWallMs = System.currentTimeMillis()
+        synchronized(pendingCallbackStateLock) {
+            val existing = providerPrefs.getString(KEY_PENDING_CALLBACK_STATES, null)
+            val updated = SpotiFlacVerificationTracker.putPersistedPendingState(
+                existingJson = existing,
+                providerId = providerId,
+                stateDigest = digest,
+                nowWallMs = nowWallMs,
+                ttlMs = PENDING_CALLBACK_STATE_TTL_MS,
+            )
+            if (updated != existing) {
+                providerPrefs.edit().putString(KEY_PENDING_CALLBACK_STATES, updated).apply()
+            }
+        }
     }
 
     private fun resolvePersistedCallbackProvider(callbackState: String): String? {
-        val providerId = providerPrefs.getString(KEY_PENDING_CALLBACK_PROVIDER, null)
-            ?.trim()
-            ?.takeIf(String::isNotBlank)
-            ?: return null
-        val expectedDigest = providerPrefs.getString(KEY_PENDING_CALLBACK_STATE_DIGEST, null)
-            ?.trim()
-            ?.takeIf(String::isNotBlank)
-            ?: return null
-        val createdAtMs = providerPrefs.getLong(KEY_PENDING_CALLBACK_CREATED_AT_MS, 0L)
-        val ageMs = System.currentTimeMillis() - createdAtMs
-        if (createdAtMs <= 0L || ageMs < 0L || ageMs >= PENDING_CALLBACK_STATE_TTL_MS) {
-            clearPersistedCallbackState(providerId)
-            return null
-        }
-
         val actualDigest = callbackStateDigest(callbackState)
-        val matches = MessageDigest.isEqual(
-            expectedDigest.toByteArray(StandardCharsets.US_ASCII),
-            actualDigest.toByteArray(StandardCharsets.US_ASCII),
-        )
-        return providerId.takeIf { matches }
+        val nowWallMs = System.currentTimeMillis()
+        synchronized(pendingCallbackStateLock) {
+            val existing = providerPrefs.getString(KEY_PENDING_CALLBACK_STATES, null)
+            val (matched, pruned) = SpotiFlacVerificationTracker.resolvePersistedPendingProvider(
+                existingJson = existing,
+                stateDigest = actualDigest,
+                nowWallMs = nowWallMs,
+                ttlMs = PENDING_CALLBACK_STATE_TTL_MS,
+            )
+            if (pruned != existing) {
+                providerPrefs.edit().putString(KEY_PENDING_CALLBACK_STATES, pruned).apply()
+            }
+            if (!matched.isNullOrBlank()) return matched
+
+            // Fallback to legacy single-slot preferences for upgrades mid-challenge.
+            val legacyProvider = providerPrefs.getString(KEY_PENDING_CALLBACK_PROVIDER, null)
+                ?.trim()
+                ?.takeIf(String::isNotBlank)
+                ?: return null
+            val expectedDigest = providerPrefs.getString(KEY_PENDING_CALLBACK_STATE_DIGEST, null)
+                ?.trim()
+                ?.takeIf(String::isNotBlank)
+                ?: return null
+            val createdAtMs = providerPrefs.getLong(KEY_PENDING_CALLBACK_CREATED_AT_MS, 0L)
+            val ageMs = nowWallMs - createdAtMs
+            if (createdAtMs <= 0L || ageMs < 0L || ageMs >= PENDING_CALLBACK_STATE_TTL_MS) {
+                clearLegacyPersistedCallbackState(legacyProvider)
+                return null
+            }
+            val legacyMatches = MessageDigest.isEqual(
+                expectedDigest.toByteArray(StandardCharsets.US_ASCII),
+                actualDigest.toByteArray(StandardCharsets.US_ASCII),
+            )
+            return legacyProvider.takeIf { legacyMatches }
+        }
     }
 
     private fun clearPersistedCallbackState(providerId: String? = null) {
+        synchronized(pendingCallbackStateLock) {
+            val existing = providerPrefs.getString(KEY_PENDING_CALLBACK_STATES, null)
+            val updated = SpotiFlacVerificationTracker.removePersistedPendingState(existing, providerId)
+            val edit = providerPrefs.edit()
+            if (providerId.isNullOrBlank()) {
+                edit.remove(KEY_PENDING_CALLBACK_STATES)
+            } else if (updated != existing) {
+                edit.putString(KEY_PENDING_CALLBACK_STATES, updated)
+            }
+            edit.apply()
+            clearLegacyPersistedCallbackState(providerId)
+        }
+    }
+
+    private fun clearLegacyPersistedCallbackState(providerId: String? = null) {
         val storedProvider = providerPrefs.getString(KEY_PENDING_CALLBACK_PROVIDER, null)
         if (!providerId.isNullOrBlank() &&
             !storedProvider.isNullOrBlank() &&
@@ -4252,6 +4422,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
         private const val MAX_GATEWAY_COOLDOWN_SECONDS = 600L
         private const val PROVIDER_STATE_PREFS = "spotiflac_provider_state"
         private const val KEY_PENDING_VERIFICATION_TRACK = "pending_verification_track"
+        private const val KEY_PENDING_VERIFICATION_OWNER = "pending_verification_owner"
+        private const val KEY_PENDING_CALLBACK_STATES = "pending_callback_states_json"
         private const val KEY_PENDING_CALLBACK_PROVIDER = "pending_callback_provider"
         private const val KEY_PENDING_CALLBACK_STATE_DIGEST = "pending_callback_state_digest"
         private const val KEY_PENDING_CALLBACK_CREATED_AT_MS = "pending_callback_created_at_ms"

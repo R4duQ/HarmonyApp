@@ -82,6 +82,8 @@ data class SpotiFlacVerificationCallbackResult(
     val providerId: String,
     val credentialKind: String? = null,
     val message: String,
+    val eventId: Long = 0L,
+    val receivedAtElapsedMs: Long = 0L,
 )
 
 data class SpotiFlacTransferProgress(

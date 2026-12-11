@@ -53,9 +53,11 @@ class DiscoveryDownloadViewModel @Inject constructor(
 
     init {
         viewModelScope.launch { spoti.verificationEvents.collect { result ->
-            if (spoti.pendingVerificationOwner() == SpotiFlacRequestOwner.DISCOVERY_DOWNLOAD) {
+            val ownerMatches = spoti.pendingVerificationOwner() == SpotiFlacRequestOwner.DISCOVERY_DOWNLOAD
+            if (ownerMatches || providerCheck.value is ProviderCheck.ActionNeeded) {
                 providerCheck.value = if (result.accepted) ProviderCheck.Ready else ProviderCheck.ActionNeeded(result.message)
                 message.value = if (result.accepted) "Provider verified. Tap Download to continue." else null
+                if (result.accepted) spoti.clearPendingVerificationTrackFor(SpotiFlacRequestOwner.DISCOVERY_DOWNLOAD)
             }
         } }
     }
@@ -104,6 +106,7 @@ class DiscoveryDownloadViewModel @Inject constructor(
                     val batch = repository.state.value.batches.first { it.id == id }
                     val song = batch.songs.firstOrNull { it.key !in batch.uris && it.key !in batch.skipped }
                     if (song != null) spoti.rememberPendingVerificationTrackFor(identifiedDiscoverySong(song), SpotiFlacRequestOwner.DISCOVERY_DOWNLOAD)
+                    else spoti.claimVerificationOwner(SpotiFlacRequestOwner.DISCOVERY_DOWNLOAD)
                     val results = withTimeout(20_000) { spoti.verifyAllProviders(forceRefresh = false) }
                     val pending = results.filter { it.pending && !it.authenticated }
                         .sortedByDescending { it.verificationUrl != null }
@@ -112,6 +115,7 @@ class DiscoveryDownloadViewModel @Inject constructor(
                     } else {
                         val challenge = pending.first()
                         if (challenge.verificationUrl != null) {
+                            spoti.claimVerificationOwner(SpotiFlacRequestOwner.DISCOVERY_DOWNLOAD)
                             ProviderCheck.ActionNeeded(
                                 challenge.instructions ?: "All lossless sources need verification in your browser. Come back here afterwards.",
                                 challenge.verificationUrl,

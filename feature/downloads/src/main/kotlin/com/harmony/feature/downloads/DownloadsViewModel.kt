@@ -190,6 +190,8 @@ class DownloadsViewModel @Inject constructor(
     private var lastSpotiFlacTrack: IdentifiedTrack? = null
     private var pendingDownload: PendingDownload? = null
     private var verificationBrowserWasOpened = false
+    private var verificationResumeCheckJob: Job? = null
+    private var lastHandledVerificationEventId: Long = 0L
     private var manualVerifyQueue: List<SpotiFlacVerificationChallenge> = emptyList()
 
     private sealed interface PendingDownload {
@@ -343,7 +345,15 @@ class DownloadsViewModel @Inject constructor(
         }
         viewModelScope.launch {
             spotiFlacEngine.verificationEvents.collect { result ->
-                if (spotiFlacEngine.pendingVerificationOwner()?.let { it != SpotiFlacRequestOwner.DOWNLOADS } == true) return@collect
+                if (result.eventId != 0L && result.eventId == lastHandledVerificationEventId) return@collect
+                val owner = spotiFlacEngine.pendingVerificationOwner()
+                val matchesActivePrompt = _state.value.spotiFlacVerificationProvider != null &&
+                    (result.providerId.isBlank() || _state.value.spotiFlacVerificationProvider.equals(result.providerId, ignoreCase = true))
+                if (owner != null && owner != SpotiFlacRequestOwner.DOWNLOADS && !matchesActivePrompt) return@collect
+                val fresh = result.receivedAtElapsedMs == 0L ||
+                    (android.os.SystemClock.elapsedRealtime() - result.receivedAtElapsedMs) in 0L..60_000L
+                if (!fresh && !matchesActivePrompt && waitingForCheck().isEmpty()) return@collect
+                if (result.eventId != 0L) lastHandledVerificationEventId = result.eventId
                 handleSpotiFlacVerificationResult(result)
             }
         }
@@ -647,6 +657,7 @@ class DownloadsViewModel @Inject constructor(
     fun providerVerificationOpened() {
         val provider = _state.value.spotiFlacVerificationProvider.orEmpty()
         verificationBrowserWasOpened = true
+        spotiFlacEngine.claimVerificationOwner(SpotiFlacRequestOwner.DOWNLOADS)
         _state.update {
             it.copy(
                 message = if (provider.isBlank()) {
@@ -660,8 +671,9 @@ class DownloadsViewModel @Inject constructor(
 
     /**
      * Some browsers return to Harmony with Back instead of dispatching the
-     * custom-scheme callback. Recheck once when the Downloads screen resumes;
-     * the real signed callback still remains the authoritative completion path.
+     * custom-scheme callback. Wait for any incoming callback to settle first,
+     * then recheck once when the Downloads screen resumes; the signed callback
+     * still remains the authoritative completion path.
      */
     fun downloadsHostResumed() {
         // The folder is chosen in Settings now; this page may have been behind it.
@@ -671,10 +683,15 @@ class DownloadsViewModel @Inject constructor(
         }
         if (!verificationBrowserWasOpened) return
         verificationBrowserWasOpened = false
-        viewModelScope.launch {
-            // Let the browser finish its Activity transition and let an
-            // onNewIntent callback, when present, enter the engine first.
+        verificationResumeCheckJob?.cancel()
+        verificationResumeCheckJob = viewModelScope.launch {
+            // Give onNewIntent a moment to register an incoming callback in the engine.
             delay(350)
+            // Wait for any in-flight mornye:// callback (including completeGrant) to finish
+            // before deciding whether a manual fallback check is still needed.
+            spotiFlacEngine.awaitPendingVerificationCallbacks()
+            // Let the verificationEvents collector process the callback result on Main.
+            delay(100)
             if (!_state.value.isCheckingSpotiFlacVerification &&
                 _state.value.spotiFlacVerificationProvider != null
             ) {
@@ -707,6 +724,8 @@ class DownloadsViewModel @Inject constructor(
             return
         }
 
+        verificationResumeCheckJob?.cancel()
+        verificationBrowserWasOpened = false
         val wasManualVerify = manualVerifyQueue.isNotEmpty()
         val completedProvider = result.providerId.ifBlank { _state.value.spotiFlacVerificationProvider.orEmpty() }
         manualVerifyQueue = manualVerifyQueue.filterNot { it.providerId.equals(completedProvider, ignoreCase = true) }
@@ -734,6 +753,11 @@ class DownloadsViewModel @Inject constructor(
                 spotiFlacVerificationUrl = null,
                 spotiFlacVerificationChallenge = null,
                 spotiFlacPreflightReady = true,
+                error = null,
+                errorDetails = null,
+                showErrorDetails = false,
+                failedDownloadSource = null,
+                failureNeedsCheck = false,
                 verifyAllPendingCount = 0,
                 verifyAllSummary = if (wasManualVerify) {
                     "All sources verified. Downloads are unlocked."
@@ -803,8 +827,6 @@ class DownloadsViewModel @Inject constructor(
             _state.update { it.copy(isCheckingSpotiFlacVerification = true, message = "Checking ${providerDisplayName(provider)} verification…") }
             try {
                 val challenge = spotiFlacEngine.getVerificationChallenge(provider)
-                applyVerificationChallenge(challenge)
-                _state.update { current -> current.copy(isCheckingSpotiFlacVerification = false) }
                 if (challenge.authenticated || !challenge.pending) {
                     val wasManualVerify = manualVerifyQueue.isNotEmpty()
                     manualVerifyQueue = manualVerifyQueue.filterNot { it.providerId.equals(provider, ignoreCase = true) }
@@ -813,6 +835,7 @@ class DownloadsViewModel @Inject constructor(
                     if (nextManual != null) {
                         _state.update { current ->
                             current.copy(
+                                isCheckingSpotiFlacVerification = false,
                                 spotiFlacPreflightReady = true,
                                 verifyAllPendingCount = manualVerifyQueue.size,
                                 message = "${providerDisplayName(provider)} verified. Next pending source: ${providerDisplayName(nextManual.providerId)}.",
@@ -822,10 +845,16 @@ class DownloadsViewModel @Inject constructor(
                     } else {
                         _state.update { current ->
                             current.copy(
+                                isCheckingSpotiFlacVerification = false,
                                 spotiFlacPreflightReady = true,
                                 spotiFlacVerificationProvider = null,
                                 spotiFlacVerificationUrl = null,
                                 spotiFlacVerificationChallenge = null,
+                                error = null,
+                                errorDetails = null,
+                                showErrorDetails = false,
+                                failedDownloadSource = null,
+                                failureNeedsCheck = false,
                                 verifyAllPendingCount = 0,
                                 verifyAllSummary = if (wasManualVerify) {
                                     "All sources verified. Downloads are unlocked."
@@ -842,8 +871,10 @@ class DownloadsViewModel @Inject constructor(
                     }
                     resumeAfterCheck(waiting)
                 } else {
+                    applyVerificationChallenge(challenge)
                     _state.update {
                         it.copy(
+                            isCheckingSpotiFlacVerification = false,
                             message = if (challenge.verificationUrl != null) {
                                 "Verification is still pending. Reopen Verify ${providerDisplayName(provider)}; Android should return the signed callback to Harmony automatically when the provider finishes."
                             } else {

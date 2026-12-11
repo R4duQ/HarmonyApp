@@ -57,6 +57,19 @@ class AlbumDownloadViewModel @Inject constructor(
         viewModelScope.launch { internet.map { it.ready }.distinctUntilChanged().collect { ready ->
             if (!ready) searchKey = null
         } }
+        viewModelScope.launch {
+            spoti.verificationEvents.collect { result ->
+                val ownerMatches = spoti.pendingVerificationOwner() == SpotiFlacRequestOwner.ALBUM_DOWNLOAD
+                if (!ownerMatches && verificationUrl.value == null) return@collect
+                if (result.accepted) {
+                    verificationUrl.value = null
+                    spoti.clearPendingVerificationTrackFor(SpotiFlacRequestOwner.ALBUM_DOWNLOAD)
+                    message.value = "Sources verified. Tap Resume."
+                } else if (verificationUrl.value != null) {
+                    message.value = result.message
+                }
+            }
+        }
     }
 
     fun search(id: String, title: String, artist: String, artistAliases: Set<String> = emptySet()) {
@@ -136,10 +149,23 @@ class AlbumDownloadViewModel @Inject constructor(
 
     fun verify(id: String) = action(online = true) {
         val album = journeys.value.first { it.id == id }
-        val track = album.selectedMissing.firstOrNull() ?: return@action
-        spoti.rememberPendingVerificationTrackFor(IdentifiedTrack(track.artist, track.title,
-            "${track.artist} - ${track.title}", album.coverUrl, album.title, track.durationMs, metadataId = track.id),
-            SpotiFlacRequestOwner.ALBUM_DOWNLOAD)
+        val track = album.selectedMissing.firstOrNull()
+        if (track != null) {
+            spoti.rememberPendingVerificationTrackFor(
+                IdentifiedTrack(
+                    track.artist,
+                    track.title,
+                    "${track.artist} - ${track.title}",
+                    album.coverUrl,
+                    album.title,
+                    track.durationMs,
+                    metadataId = track.id,
+                ),
+                SpotiFlacRequestOwner.ALBUM_DOWNLOAD,
+            )
+        } else {
+            spoti.claimVerificationOwner(SpotiFlacRequestOwner.ALBUM_DOWNLOAD)
+        }
         val results = spoti.verifyAllProviders(forceRefresh = true)
         val pending = results.filter { it.pending && !it.authenticated }
             .sortedByDescending { it.verificationUrl != null }

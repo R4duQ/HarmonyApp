@@ -149,9 +149,9 @@ class SpotifyPlaylistTransferViewModel @Inject constructor(
         }
         viewModelScope.launch {
             spotiFlacEngine.verificationEvents.collect { result ->
-                if (spotiFlacEngine.pendingVerificationOwner() !=
+                val ownerMatches = spotiFlacEngine.pendingVerificationOwner() ==
                     SpotiFlacRequestOwner.PLAYLIST_TRANSFER
-                ) return@collect
+                if (!ownerMatches && !_state.value.pausedForVerification) return@collect
                 if (result.accepted) {
                     resumeAfterProviderVerification()
                 } else if (_state.value.pausedForVerification) {
