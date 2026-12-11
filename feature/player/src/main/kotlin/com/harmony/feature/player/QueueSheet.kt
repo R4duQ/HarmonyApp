@@ -305,6 +305,7 @@ internal fun QueueSheetContent(
         val desiredRowTop = fingerY - grabOffsetInRow
         val desiredRowBottom = desiredRowTop + rowHeight
 
+        val startIndex = dragTo
         var order: List<QueueEntry> = current
         var swapped = false
 
@@ -335,7 +336,9 @@ internal fun QueueSheetContent(
         }
 
         if (swapped) {
-            holdViewport()
+            val firstVisible = listState.firstVisibleItemIndex
+            val touchedAnchor = firstVisible in minOf(startIndex, dragTo)..maxOf(startIndex, dragTo)
+            if (touchedAnchor) holdViewport()
             localOrder = order
         }
     }
@@ -409,7 +412,12 @@ internal fun QueueSheetContent(
                     if (speed == 0f) break
 
                     val consumed = listState.scrollBy(speed * dtSec)
-                    if (consumed == 0f) break
+                    // A layout pass triggered by holdViewport()/requestScrollToItem can make
+                    // scrollBy return 0f for a single frame. Breaking here would kill
+                    // auto-scroll permanently because snapshotFlow stays true while the finger
+                    // is held at the top edge; continuing resumes on the next frame, and the
+                    // loop still exits cleanly as soon as computeAutoScrollSpeed() == 0f.
+                    if (consumed == 0f) continue
                     updateSwapFromFingerPosition()
                 }
             }
