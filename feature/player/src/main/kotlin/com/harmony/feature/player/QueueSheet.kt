@@ -19,7 +19,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,10 +71,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -237,7 +243,13 @@ internal fun QueueSheetContent(
     // the queue itself changed meanwhile (a move still awaiting the player's
     // answer is not a change: the screen already shows it).
     var dragPlayerKeys by remember { mutableStateOf<List<Long>>(emptyList()) }
-    var dragOffset by remember { mutableFloatStateOf(0f) }
+    // Pointer Y in LazyColumn viewport coordinates and the offset within the
+    // grabbed row. Driving both visuals and swaps directly from the container's
+    // pointer coordinates prevents drift across section headers, graphicsLayer
+    // clamping, or item swaps, and keeps the gesture alive even when scrolling
+    // past viewport edges.
+    var fingerY by remember { mutableFloatStateOf(0f) }
+    var grabOffsetInRow by remember { mutableFloatStateOf(0f) }
     // All rows are the same height, so one measurement serves every drag.
     var rowHeightPx by remember { mutableFloatStateOf(0f) }
     // Edge auto-scroll arms only after the user drags toward that edge, so
@@ -245,6 +257,7 @@ internal fun QueueSheetContent(
     var autoScrollUpArmed by remember { mutableStateOf(false) }
     var autoScrollDownArmed by remember { mutableStateOf(false) }
     val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
     val fallbackRowHeightPx = with(density) { 72.dp.toPx() }
     fun currentRowHeightPx(): Float = rowHeightPx.takeIf { it > 0f } ?: fallbackRowHeightPx
 
@@ -276,73 +289,102 @@ internal fun QueueSheetContent(
         listState.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
     }
 
-    // Swaps the dragged row locally across every row threshold crossed by
-    // `dragOffset`, keeping `dragTo` inside the composed viewport so
-    // LazyColumn never disposes the dragged item mid-gesture. When dragging
-    // past the top or bottom edge, the auto-scroll loop brings the next row
-    // into view first and then calls this again to step into it.
-    fun applyPendingSwaps(rowHeight: Float) {
+    // Swaps the dragged row locally across every visible neighbor whose midpoint
+    // the dragged row has crossed, using the pointer's direct Y position inside
+    // the LazyColumn viewport. Keeping swaps within visible items ensures the
+    // dragged row stays visible while the auto-scroll loop brings off-screen
+    // rows into view one by one.
+    fun updateSwapFromFingerPosition() {
         val current = localOrder ?: return
-        if (rowHeight <= 0f || dragTo !in current.indices) return
+        val rowHeight = currentRowHeightPx()
+        if (draggedKey == null || rowHeight <= 0f || dragTo !in current.indices) return
+
         val visible = listState.layoutInfo.visibleItemsInfo
-        val minIndex = visible.firstOrNull()?.index ?: 0
-        val maxIndex = visible.lastOrNull()?.index ?: current.lastIndex
+        if (visible.isEmpty()) return
+
+        val desiredRowTop = fingerY - grabOffsetInRow
+        val desiredRowBottom = desiredRowTop + rowHeight
+
         var order: List<QueueEntry> = current
-        while (dragOffset > rowHeight / 2f && dragTo < minOf(order.lastIndex, maxIndex)) {
-            order = order.moved(dragTo, dragTo + 1)
-            dragTo += 1
-            dragOffset -= rowHeight
+        var swapped = false
+
+        while (dragTo < order.lastIndex) {
+            val nextInfo = visible.firstOrNull { it.index == dragTo + 1 } ?: break
+            val nextRowTop = nextInfo.offset + (nextInfo.size - rowHeight).coerceAtLeast(0f)
+            val nextRowMid = nextRowTop + rowHeight / 2f
+            if (desiredRowBottom > nextRowMid) {
+                order = order.moved(dragTo, dragTo + 1)
+                dragTo += 1
+                swapped = true
+            } else {
+                break
+            }
         }
-        while (dragOffset < -rowHeight / 2f && dragTo > maxOf(0, minIndex)) {
-            order = order.moved(dragTo, dragTo - 1)
-            dragTo -= 1
-            dragOffset += rowHeight
+
+        while (dragTo > 0) {
+            val prevInfo = visible.firstOrNull { it.index == dragTo - 1 } ?: break
+            val prevRowTop = prevInfo.offset + (prevInfo.size - rowHeight).coerceAtLeast(0f)
+            val prevRowMid = prevRowTop + rowHeight / 2f
+            if (desiredRowTop < prevRowMid) {
+                order = order.moved(dragTo, dragTo - 1)
+                dragTo -= 1
+                swapped = true
+            } else {
+                break
+            }
         }
-        if (order !== current) {
+
+        if (swapped) {
             holdViewport()
             localOrder = order
         }
     }
 
-    // Auto-scroll the queue when holding a dragged row near the top or bottom
-    // edge of the viewport so a track far down in a long queue can be dragged
-    // all the way to the true top (or bottom) of the queue in one gesture.
+    // Auto-scroll the queue when holding a dragged row near or past the top or
+    // bottom edge of the viewport so a track far down in a long queue can be
+    // dragged all the way to the true top (or bottom) in one gesture.
     // Driven by snapshotFlow so no animation frames are scheduled while idle
     // or once the list reaches the top/bottom.
     LaunchedEffect(draggedKey) {
         val activeKey = draggedKey ?: return@LaunchedEffect
-        val maxSpeedPxPerSec = with(density) { 900.dp.toPx() }
-        val minSpeedPxPerSec = with(density) { 120.dp.toPx() }
-        val maxEdgeZonePx = with(density) { 72.dp.toPx() }
+        val minSpeedPxPerSec = with(density) { 80.dp.toPx() }
+        val edgeSpeedPxPerSec = with(density) { 320.dp.toPx() }
+        val maxSpeedPxPerSec = with(density) { 640.dp.toPx() }
+        val maxEdgeZonePx = with(density) { 56.dp.toPx() }
+        val pastEdgeBoostPx = with(density) { 96.dp.toPx() }
+
+        fun speedForOverlap(overlap: Float, edgeZone: Float): Float {
+            return if (overlap <= edgeZone) {
+                val t = (overlap / edgeZone).coerceIn(0f, 1f)
+                minSpeedPxPerSec + (edgeSpeedPxPerSec - minSpeedPxPerSec) * t * t
+            } else {
+                val extra = ((overlap - edgeZone) / pastEdgeBoostPx).coerceIn(0f, 1f)
+                edgeSpeedPxPerSec + (maxSpeedPxPerSec - edgeSpeedPxPerSec) * extra
+            }
+        }
 
         fun computeAutoScrollSpeed(): Float {
             val layoutInfo = listState.layoutInfo
-            val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeKey } ?: return 0f
             val viewportStart = layoutInfo.viewportStartOffset.toFloat()
             val viewportEnd = layoutInfo.viewportEndOffset.toFloat()
             val viewportHeight = viewportEnd - viewportStart
             if (viewportHeight <= 0f) return 0f
 
             val rowHeight = currentRowHeightPx()
-            val rowTopInViewport = itemInfo.offset + (itemInfo.size - rowHeight).coerceAtLeast(0f)
-            val visualTop = rowTopInViewport + dragOffset
-            val visualBottom = visualTop + rowHeight
+            val desiredRowTop = fingerY - grabOffsetInRow
+            val desiredRowBottom = desiredRowTop + rowHeight
 
-            val edgeZone = minOf(maxEdgeZonePx, viewportHeight * 0.25f)
+            val edgeZone = minOf(maxEdgeZonePx, viewportHeight * 0.20f)
             if (edgeZone <= 0f) return 0f
 
-            val topOverlap = (viewportStart + edgeZone) - visualTop
-            val bottomOverlap = visualBottom - (viewportEnd - edgeZone)
+            val topOverlap = (viewportStart + edgeZone) - desiredRowTop
+            val bottomOverlap = desiredRowBottom - (viewportEnd - edgeZone)
 
             return when {
-                autoScrollUpArmed && topOverlap > 0f && topOverlap > bottomOverlap && listState.canScrollBackward -> {
-                    val intensity = (topOverlap / edgeZone).coerceIn(0f, 1f)
-                    -(minSpeedPxPerSec + (maxSpeedPxPerSec - minSpeedPxPerSec) * intensity * intensity)
-                }
-                autoScrollDownArmed && bottomOverlap > 0f && bottomOverlap > topOverlap && listState.canScrollForward -> {
-                    val intensity = (bottomOverlap / edgeZone).coerceIn(0f, 1f)
-                    minSpeedPxPerSec + (maxSpeedPxPerSec - minSpeedPxPerSec) * intensity * intensity
-                }
+                autoScrollUpArmed && topOverlap > 0f && topOverlap > bottomOverlap && listState.canScrollBackward ->
+                    -speedForOverlap(topOverlap, edgeZone)
+                autoScrollDownArmed && bottomOverlap > 0f && bottomOverlap > topOverlap && listState.canScrollForward ->
+                    speedForOverlap(bottomOverlap, edgeZone)
                 else -> 0f
             }
         }
@@ -368,8 +410,7 @@ internal fun QueueSheetContent(
 
                     val consumed = listState.scrollBy(speed * dtSec)
                     if (consumed == 0f) break
-                    dragOffset += consumed
-                    applyPendingSwaps(currentRowHeightPx())
+                    updateSwapFromFingerPosition()
                 }
             }
     }
@@ -436,7 +477,117 @@ internal fun QueueSheetContent(
             state = listState,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = maxSheetHeight),
+                .heightIn(max = maxSheetHeight)
+                .pointerInput(layoutDirection) {
+                    val handleWidthPx = 48.dp.toPx()
+                    val armThreshold = 8.dp.toPx()
+                    val disarmThreshold = 16.dp.toPx()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val inHandleX = if (layoutDirection == LayoutDirection.Rtl) {
+                            down.position.x >= size.width - handleWidthPx
+                        } else {
+                            down.position.x <= handleWidthPx
+                        }
+                        if (!inHandleX) return@awaitEachGesture
+
+                        val rowHeight = currentRowHeightPx()
+                        val hitInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                            val rowTop = info.offset + (info.size - rowHeight).coerceAtLeast(0f)
+                            val rowBottom = info.offset + info.size.toFloat()
+                            down.position.y in rowTop..rowBottom
+                        } ?: return@awaitEachGesture
+                        val hitKey = hitInfo.key as? Long ?: return@awaitEachGesture
+
+                        val longPress = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+
+                        val order = latestUpcoming
+                        val startIndex = order.indexOfFirst { it.key == hitKey }
+                        if (startIndex < 0) return@awaitEachGesture
+
+                        val startRowHeight = currentRowHeightPx()
+                        val currentInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == hitKey }
+                        val startRowTop = if (currentInfo != null) {
+                            currentInfo.offset + (currentInfo.size - startRowHeight).coerceAtLeast(0f)
+                        } else {
+                            longPress.position.y - startRowHeight / 2f
+                        }
+
+                        localOrder = order
+                        draggedKey = hitKey
+                        dragFrom = startIndex
+                        dragTo = startIndex
+                        dragBase = latestFirstUpcoming
+                        dragPlayerKeys = latestEntries.map { it.key }
+                        grabOffsetInRow = (longPress.position.y - startRowTop).coerceIn(0f, startRowHeight)
+                        fingerY = longPress.position.y
+                        autoScrollUpArmed = false
+                        autoScrollDownArmed = false
+                        var upwardTravel = 0f
+                        var downwardTravel = 0f
+
+                        var finishedNormally = false
+                        try {
+                            // Read subsequent moves and the final UP in Initial pass so this
+                            // container gesture runs before LazyColumn's own scrollable and
+                            // before QueueRow's clickable: neither can steal the drag or fire
+                            // onClick on release.
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == longPress.id } ?: break
+                                if (!change.pressed) {
+                                    if (change.changedToUp()) {
+                                        change.consume()
+                                        finishedNormally = true
+                                    }
+                                    break
+                                }
+                                val deltaY = change.position.y - change.previousPosition.y
+                                change.consume()
+                                if (deltaY < 0f) {
+                                    upwardTravel += -deltaY
+                                    downwardTravel = 0f
+                                    if (upwardTravel >= armThreshold) autoScrollUpArmed = true
+                                    if (upwardTravel >= disarmThreshold) autoScrollDownArmed = false
+                                } else if (deltaY > 0f) {
+                                    downwardTravel += deltaY
+                                    upwardTravel = 0f
+                                    if (downwardTravel >= armThreshold) autoScrollDownArmed = true
+                                    if (downwardTravel >= disarmThreshold) autoScrollUpArmed = false
+                                }
+                                fingerY = change.position.y
+                                updateSwapFromFingerPosition()
+                            }
+                        } finally {
+                            val finalOrder = localOrder
+                            val from = dragFrom
+                            val to = dragTo
+                            draggedKey = null
+                            dragFrom = -1
+                            dragTo = -1
+                            autoScrollUpArmed = false
+                            autoScrollDownArmed = false
+
+                            if (!finishedNormally || finalOrder == null) {
+                                localOrder = null
+                            } else {
+                                val started = finalOrder.moved(to, from)
+                                val now = latestEntries
+                                if (now.map { it.key } == dragPlayerKeys && latestFirstUpcoming == dragBase) {
+                                    commitMove(started, from, to, dragBase)
+                                } else {
+                                    // The queue changed under the finger. Keep what the
+                                    // user meant, "this song right after that one", on the
+                                    // queue as it is now; indices from the start would be
+                                    // refused, and the row would jump back.
+                                    val move = QueueDrop.retarget(now.map { it.key }, hitKey, finalOrder.map { it.key }, to)
+                                    if (move == null) localOrder = null
+                                    else commitMove(now, move.first, move.second, latestFirstUpcoming)
+                                }
+                            }
+                        }
+                    }
+                },
         ) {
             itemsIndexed(items = upcoming, key = { _, entry -> entry.key }) { rel, entry ->
                 val song = entry.song
@@ -452,7 +603,7 @@ internal fun QueueSheetContent(
                     label = "queue-shadow",
                 )
 
-                Column {
+                Column(modifier = Modifier.zIndex(if (isDragging) 1f else 0f)) {
                     when {
                         state.playNextCount > 0 && absolute == firstUpcoming ->
                             QueueSectionLabel("You added", palette, accent = true)
@@ -472,7 +623,7 @@ internal fun QueueSheetContent(
                         isDragging = isDragging,
                         canMoveUp = rel > 0,
                         canMoveDown = rel < upcoming.lastIndex,
-                        onClick = { onPlay(absolute) },
+                        onClick = { if (draggedKey == null) onPlay(absolute) },
                         onRemove = { onRemove(absolute) },
                         onMoveUp = { commitMove(upcoming, rel, rel - 1, firstUpcoming) },
                         onMoveDown = { commitMove(upcoming, rel, rel + 1, firstUpcoming) },
@@ -484,23 +635,20 @@ internal fun QueueSheetContent(
                             // Non-dragged rows slide out of the way; the dragged
                             // one is positioned by its own translation instead.
                             .then(if (isDragging) Modifier else Modifier.animateItem())
-                            .zIndex(if (isDragging) 1f else 0f)
                             .graphicsLayer {
                                 translationY = if (isDragging) {
                                     val layoutInfo = listState.layoutInfo
                                     val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == entry.key }
                                     val rowHeight = currentRowHeightPx()
                                     if (itemInfo != null && layoutInfo.viewportEndOffset > layoutInfo.viewportStartOffset) {
-                                        val rowTop = itemInfo.offset + (itemInfo.size - rowHeight).coerceAtLeast(0f)
-                                        val minTranslation = layoutInfo.viewportStartOffset - rowTop
-                                        val maxTranslation = (layoutInfo.viewportEndOffset - rowHeight) - rowTop
-                                        if (minTranslation <= maxTranslation) {
-                                            dragOffset.coerceIn(minTranslation, maxTranslation)
-                                        } else {
-                                            dragOffset
-                                        }
+                                        val actualRowTop = itemInfo.offset + (itemInfo.size - rowHeight).coerceAtLeast(0f)
+                                        val desiredRowTop = fingerY - grabOffsetInRow
+                                        val viewportStart = layoutInfo.viewportStartOffset.toFloat()
+                                        val maxTop = (layoutInfo.viewportEndOffset - rowHeight).coerceAtLeast(viewportStart)
+                                        val clampedTop = desiredRowTop.coerceIn(viewportStart, maxTop)
+                                        clampedTop - actualRowTop
                                     } else {
-                                        dragOffset
+                                        0f
                                     }
                                 } else {
                                     0f
@@ -509,97 +657,6 @@ internal fun QueueSheetContent(
                                 scaleY = liftScale
                                 shadowElevation = liftShadow
                             },
-                        dragModifier = Modifier.pointerInput(entry.key) {
-                            var rowHeight = 0f
-                            var upwardTravel = 0f
-                            var downwardTravel = 0f
-                            val armThreshold = 4.dp.toPx()
-                            val disarmThreshold = 16.dp.toPx()
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = {
-                                    // This row's place now: the list as shown
-                                    // (a move still on its way to the player
-                                    // included) and the queue index it starts at.
-                                    val order = latestUpcoming
-                                    val index = order.indexOfFirst { it.key == entry.key }
-                                    if (index >= 0) {
-                                        localOrder = order
-                                        draggedKey = entry.key
-                                        dragFrom = index
-                                        dragTo = index
-                                        dragBase = latestFirstUpcoming
-                                        dragPlayerKeys = latestEntries.map { it.key }
-                                        dragOffset = 0f
-                                        autoScrollUpArmed = false
-                                        autoScrollDownArmed = false
-                                        upwardTravel = 0f
-                                        downwardTravel = 0f
-                                        rowHeight = currentRowHeightPx()
-                                    }
-                                },
-                                onDrag = { change, amount ->
-                                    if (draggedKey == entry.key && localOrder != null) {
-                                        change.consume()
-                                        if (amount.y < 0f) {
-                                            upwardTravel += -amount.y
-                                            downwardTravel = 0f
-                                            if (upwardTravel >= armThreshold) autoScrollUpArmed = true
-                                            if (upwardTravel >= disarmThreshold) autoScrollDownArmed = false
-                                        } else if (amount.y > 0f) {
-                                            downwardTravel += amount.y
-                                            upwardTravel = 0f
-                                            if (downwardTravel >= armThreshold) autoScrollDownArmed = true
-                                            if (downwardTravel >= disarmThreshold) autoScrollUpArmed = false
-                                        }
-                                        dragOffset += amount.y
-                                        applyPendingSwaps(rowHeight)
-                                    }
-                                },
-                                onDragEnd = {
-                                    if (draggedKey == entry.key) {
-                                        val order = localOrder
-                                        val from = dragFrom
-                                        val to = dragTo
-                                        draggedKey = null
-                                        dragFrom = -1
-                                        dragTo = -1
-                                        dragOffset = 0f
-                                        autoScrollUpArmed = false
-                                        autoScrollDownArmed = false
-                                        // One move for the whole gesture, from
-                                        // the order the drag started on.
-                                        if (order == null) {
-                                            localOrder = null
-                                        } else {
-                                            val started = order.moved(to, from)
-                                            val now = latestEntries
-                                            if (now.map { it.key } == dragPlayerKeys && latestFirstUpcoming == dragBase) {
-                                                commitMove(started, from, to, dragBase)
-                                            } else {
-                                                // The queue changed under the finger. Keep what the
-                                                // user meant, "this song right after that one", on the
-                                                // queue as it is now; indices from the start would be
-                                                // refused, and the row would jump back.
-                                                val move = QueueDrop.retarget(now.map { it.key }, entry.key, order.map { it.key }, to)
-                                                if (move == null) localOrder = null
-                                                else commitMove(now, move.first, move.second, latestFirstUpcoming)
-                                            }
-                                        }
-                                    }
-                                },
-                                onDragCancel = {
-                                    if (draggedKey == entry.key) {
-                                        draggedKey = null
-                                        dragFrom = -1
-                                        dragTo = -1
-                                        dragOffset = 0f
-                                        autoScrollUpArmed = false
-                                        autoScrollDownArmed = false
-                                        localOrder = null
-                                    }
-                                },
-                            )
-                        },
                     )
                 }
             }

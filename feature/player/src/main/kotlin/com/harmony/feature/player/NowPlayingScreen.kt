@@ -507,7 +507,10 @@ fun NowPlayingScreen(
     if (showSteer) SteerSheet(steer, onDismiss = { showSteer = false })
 
     if (showQueue) {
-        ModalBottomSheet(onDismissRequest = { showQueue = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showQueue = false },
+            sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
             QueueSheet(viewModel)
         }
     }

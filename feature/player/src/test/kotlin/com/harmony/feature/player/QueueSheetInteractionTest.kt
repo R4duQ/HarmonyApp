@@ -316,6 +316,100 @@ class QueueSheetInteractionTest {
         assertEquals(expected, player.upcomingTags())
     }
 
+    @Test fun draggingWellAboveFirstVisibleWithLiveFingerJitterReachesTrueTop() {
+        val player = show(*(listOf("Now") + (1..30).map { "S$it" }).toTypedArray())
+        rule.onNode(hasScrollAction()).performScrollToNode(hasContentDescription("Reorder S22"))
+        rule.waitForIdle()
+        assertFalse("S1 should be scrolled out of view before dragging", "S1" in shown())
+
+        val step = rowHeight()
+        val node = handle("S20")
+        val travelUp = (shown().indexOf("S20") + 3) * step
+        node.performTouchInput {
+            down(center)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 100)
+            repeat(10) {
+                moveBy(Offset(0f, -travelUp / 10f))
+                advanceEventTime(16)
+            }
+        }
+        // Simulate a real thumb generating continuous tiny move events while holding above the list.
+        repeat(45) { tick ->
+            val jitter = if (tick % 2 == 0) -1.5f else 1.5f
+            node.performTouchInput {
+                moveBy(Offset(0f, jitter))
+                advanceEventTime(16)
+            }
+            rule.mainClock.advanceTimeBy(80)
+        }
+        rule.waitForIdle()
+        node.performTouchInput { up() }
+        rule.waitForIdle()
+
+        val expected = (1..30).toMutableList().apply {
+            add(0, removeAt(indexOf(20)))
+        }
+        assertEquals(expected, player.upcomingTags())
+        assertEquals("S20", shown().first())
+    }
+
+    @Test fun draggingAboveFirstVisibleAcrossSectionHeadersReachesTrueTop() {
+        val titles = listOf("Now") + (1..30).map { "S$it" }
+        val player = FakePlayer(titles)
+        player.state = player.state.copy(playNextCount = 3)
+        rule.setContent {
+            QueueSheetContent(player.state, onPlay = {}, onRemove = {}, onMove = { from, to, songId, onDone ->
+                player.move(from, to, songId, onDone)
+                player.state = player.state.copy(playNextCount = 4)
+            })
+        }
+        rule.waitForIdle()
+        rule.onNode(hasScrollAction()).performScrollToNode(hasContentDescription("Reorder S24"))
+        rule.waitForIdle()
+        assertFalse("S1 should be off-screen", "S1" in shown())
+
+        val step = rowHeight()
+        val node = handle("S22")
+        val travelUp = (shown().indexOf("S22") + 3) * step
+        node.performTouchInput {
+            down(center)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 100)
+            repeat(12) {
+                moveBy(Offset(0f, -travelUp / 12f))
+                advanceEventTime(16)
+            }
+        }
+        rule.mainClock.advanceTimeBy(4_500)
+        rule.waitForIdle()
+        node.performTouchInput { up() }
+        rule.waitForIdle()
+
+        val expected = (1..30).toMutableList().apply {
+            add(0, removeAt(indexOf(22)))
+        }
+        assertEquals(expected, player.upcomingTags())
+        assertEquals("S22", shown().first())
+    }
+
+    @Test fun longPressHandleWithoutMovingDoesNotPlaySong() {
+        val player = FakePlayer(listOf("Now", "A", "B", "C"))
+        var played = -1
+        rule.setContent {
+            QueueSheetContent(player.state, onPlay = { played = it }, onRemove = {}, onMove = player::move)
+        }
+        rule.waitForIdle()
+
+        handle("B").performTouchInput {
+            down(center)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 100)
+            up()
+        }
+        rule.waitForIdle()
+
+        assertEquals(-1, played)
+        assertEquals(listOf(1, 2, 3), player.upcomingTags())
+    }
+
     // ---- The song changing around a move.
 
     @Test fun dragAfterTheSongChanged() {
