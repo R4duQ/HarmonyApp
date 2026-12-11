@@ -108,6 +108,12 @@ object OnlineMixModule {
                 DiagnosticsLog.line("ONLINE_MIX", line.removePrefix("ONLINE_MIX "))
             },
             onError = { what, error -> DiagnosticsLog.error("ONLINE_MIX", what, error) },
+            // Keep 2 online songs ready ahead so fast skips stay seamless, allow 2 radio
+            // expansions for longer sessions, and tolerate brief 2.5s buffering spikes
+            // without discarding an in-flight FLAC transfer.
+            lookahead = 2,
+            maxExpansions = 2,
+            busyGraceMs = 2_500L,
         ).also { coordinator ->
             // A check finished in Downloads: the mix that waited for it carries on now.
             scope.launch { engine.verificationEvents.collect { if (it.accepted) coordinator.retryAfterSignIn() } }

@@ -17,6 +17,7 @@ import com.harmony.domain.library.repository.LibraryRepository
 import com.harmony.domain.library.repository.PlaybackHistoryRepository
 import com.harmony.domain.online.MixSessionKey
 import com.harmony.domain.online.OnlineMixFeed
+import com.harmony.domain.online.progress
 import com.harmony.domain.online.OnlineMixState
 import com.harmony.domain.online.ReadyPick
 import com.harmony.domain.online.SeedTrack
@@ -467,6 +468,31 @@ class SmartQueueManager @Inject constructor(
 
     /** Every online song of the queue (played or still to come), for "Keep all". */
     fun keepAllOnline() = keep(playback.playerState.value.queue)
+
+    /** Retries the online side of the active mix right away (restarting if the seed or radio ran dry). */
+    fun retryOnlineMix() {
+        val current = _mix.value ?: return
+        if (current.source == MixSource.OFFLINE) return
+        val progress = online.state.value.progress()
+        val restartNeeded = progress is com.harmony.domain.online.OnlineProgress.Stopped && (
+            progress.reason == com.harmony.domain.online.StopReason.NOT_FOUND ||
+                progress.reason == com.harmony.domain.online.StopReason.NO_CONNECTION ||
+                progress.reason == com.harmony.domain.online.StopReason.CATALOG_ERROR ||
+                progress.reason == com.harmony.domain.online.StopReason.NONE_LEFT
+            )
+        if (restartNeeded) {
+            startMix(current.source)
+        } else {
+            online.retryNow()
+        }
+    }
+
+    /** Drops one upcoming/preparing online candidate without banning its artist. */
+    fun dropOnlineCandidate(videoId: String) {
+        val current = _mix.value ?: return
+        if (current.source == MixSource.OFFLINE) return
+        online.dropCandidate(sessionKey(current), videoId)
+    }
 
     /** The upcoming entries of [online] become the library's [kept], in place, with what they were. */
     private suspend fun playFromLibrary(online: Song, kept: Song) = writeQueue {

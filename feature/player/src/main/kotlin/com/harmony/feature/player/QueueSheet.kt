@@ -48,7 +48,9 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -184,6 +186,8 @@ fun QueueSheet(viewModel: PlayerViewModel) {
         mixAvailable = viewModel.mixAvailable,
         onStartMix = viewModel::onStartMix,
         onStopMix = viewModel::onStopMix,
+        onRetryOnline = viewModel::onRetryOnlineMix,
+        onDropCandidate = viewModel::onDropOnlineCandidate,
     )
 }
 
@@ -209,6 +213,8 @@ internal fun QueueSheetContent(
     /** The source "Start mix" uses; null while online mixes are off (library only). */
     mixChoice: MixSource? = null,
     onChooseMixSource: (MixSource) -> Unit = {},
+    onRetryOnline: () -> Unit = {},
+    onDropCandidate: (String) -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     val palette = playerPalette()
@@ -412,11 +418,6 @@ internal fun QueueSheetContent(
                     if (speed == 0f) break
 
                     val consumed = listState.scrollBy(speed * dtSec)
-                    // A layout pass triggered by holdViewport()/requestScrollToItem can make
-                    // scrollBy return 0f for a single frame. Breaking here would kill
-                    // auto-scroll permanently because snapshotFlow stays true while the finger
-                    // is held at the top edge; continuing resumes on the next frame, and the
-                    // loop still exits cleanly as soon as computeAutoScrollSpeed() == 0f.
                     if (consumed == 0f) continue
                     updateSwapFromFingerPosition()
                 }
@@ -472,8 +473,23 @@ internal fun QueueSheetContent(
         }
         if (mix != null && mix.source != MixSource.OFFLINE) {
             // "Save all to library" while an online song of the queue is not in the library yet.
-            val unkept = state.queue.count { OnlineSongs.isOnline(it) && keepStatus.of(it) !is KeepStatus.Kept }
-            OnlineMixPanel(online, mix.source, upcomingEmpty = queueUpcoming.isEmpty(), palette, unkept = unkept, onKeepAll = onKeepAll)
+            val onlineInQueue = state.queue.filter(OnlineSongs::isOnline)
+            val unkept = onlineInQueue.count { keepStatus.of(it) !is KeepStatus.Kept }
+            val keepingCount = onlineInQueue.count { keepStatus.of(it) is KeepStatus.Keeping }
+            val keptCount = onlineInQueue.count { keepStatus.of(it) is KeepStatus.Kept }
+            OnlineMixPanel(
+                online = online,
+                source = mix.source,
+                upcomingEmpty = queueUpcoming.isEmpty(),
+                palette = palette,
+                unkept = unkept,
+                keepingCount = keepingCount,
+                keptCount = keptCount,
+                totalOnline = onlineInQueue.size,
+                onKeepAll = onKeepAll,
+                onRetry = onRetryOnline,
+                onDropCandidate = onDropCandidate,
+            )
         }
 
         if (upcoming.isEmpty()) {
@@ -628,6 +644,7 @@ internal fun QueueSheetContent(
                         durationMs = song.durationMs,
                         palette = palette,
                         picked = state.playNextCount > 0 && absolute <= priorityEnd,
+                        isOnline = OnlineSongs.isOnline(song),
                         isDragging = isDragging,
                         canMoveUp = rel > 0,
                         canMoveDown = rel < upcoming.lastIndex,
@@ -933,10 +950,16 @@ private fun OnlineMixPanel(
     upcomingEmpty: Boolean,
     palette: PlayerPalette,
     unkept: Int = 0,
+    keepingCount: Int = 0,
+    keptCount: Int = 0,
+    totalOnline: Int = 0,
     onKeepAll: () -> Unit = {},
+    onRetry: () -> Unit = {},
+    onDropCandidate: (String) -> Unit = {},
 ) {
     var details by remember { mutableStateOf(false) }
-    val status = statusLine(online.progress(), source, upcomingEmpty)
+    val currentProgress = online.progress()
+    val status = statusLine(currentProgress, source, upcomingEmpty)
     val seedLine = (online.seed as? SeedStatus.Identified)?.let { seed ->
         when (seed.basis) {
             SeedBasis.KNOWN, SeedBasis.TAGS -> "Found on YouTube Music"
@@ -947,7 +970,16 @@ private fun OnlineMixPanel(
             SeedBasis.GENRE -> "Song not found: looser picks by genre"
         }
     }
-    val shown = online.candidates.filter { it.stage != CandidateStage.QUEUED }.take(5)
+    val canRetry = currentProgress is OnlineProgress.Stopped ||
+        online.candidates.any {
+            it.stage == CandidateStage.RETRY_LATER ||
+                it.stage == CandidateStage.HELD ||
+                it.stage == CandidateStage.NOT_VERIFIED
+        }
+    val shown = online.candidates
+        .filter { it.stage != CandidateStage.QUEUED && it.stage != CandidateStage.DROPPED }
+        .take(6)
+
     Column(
         Modifier
             .fillMaxWidth()
@@ -967,7 +999,38 @@ private fun OnlineMixPanel(
                     .weight(1f)
                     .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
             )
-            if (unkept > 0) {
+            if (canRetry) {
+                Row(
+                    Modifier
+                        .padding(start = 6.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button, onClickLabel = "Retry online mix now", onClick = onRetry)
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, tint = palette.accent, modifier = Modifier.size(14.dp))
+                    Text(
+                        "Retry",
+                        style = com.harmony.core.ui.theme.RoomType.labelSmall,
+                        color = palette.accent,
+                        modifier = Modifier.padding(start = 3.dp),
+                    )
+                }
+            }
+            if (keepingCount > 0 && totalOnline > 0) {
+                Row(
+                    Modifier.padding(start = 8.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(Modifier.size(12.dp), color = palette.accent, strokeWidth = 1.8.dp)
+                    Text(
+                        "Keeping $keptCount/$totalOnline…",
+                        style = com.harmony.core.ui.theme.RoomType.labelSmall,
+                        color = palette.accent,
+                        modifier = Modifier.padding(start = 5.dp),
+                    )
+                }
+            } else if (unkept > 0) {
                 Text(
                     if (unkept == 1) "Keep" else "Keep all ($unkept)",
                     style = com.harmony.core.ui.theme.RoomType.labelSmall,
@@ -980,6 +1043,52 @@ private fun OnlineMixPanel(
                 )
             }
         }
+
+        // Inline subtle progress bar while searching or preparing the next online song.
+        when (currentProgress) {
+            is OnlineProgress.Preparing -> {
+                val frac = currentProgress.progress
+                if (frac != null) {
+                    LinearProgressIndicator(
+                        progress = { frac.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = palette.accent,
+                        trackColor = palette.ink.copy(alpha = 0.12f),
+                        gapSize = 0.dp,
+                        drawStopIndicator = {},
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = palette.accent,
+                        trackColor = palette.ink.copy(alpha = 0.12f),
+                        gapSize = 0.dp,
+                    )
+                }
+            }
+            OnlineProgress.Finding -> {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .height(2.5.dp)
+                        .clip(RoundedCornerShape(50)),
+                    color = palette.accent,
+                    trackColor = palette.ink.copy(alpha = 0.12f),
+                    gapSize = 0.dp,
+                )
+            }
+            else -> Unit
+        }
+
         Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 seedLine.orEmpty(),
@@ -991,7 +1100,7 @@ private fun OnlineMixPanel(
             )
             if (shown.isNotEmpty()) {
                 Text(
-                    if (details) "Hide details" else "Details",
+                    if (details) "Hide details" else "Details (${shown.size})",
                     style = com.harmony.core.ui.theme.RoomType.labelSmall,
                     color = palette.accent,
                     modifier = Modifier
@@ -1002,6 +1111,12 @@ private fun OnlineMixPanel(
             }
         }
         if (details) shown.forEach { c ->
+            val droppable = c.stage == CandidateStage.FOUND ||
+                c.stage == CandidateStage.PREPARING ||
+                c.stage == CandidateStage.RETRY_LATER ||
+                c.stage == CandidateStage.HELD ||
+                c.stage == CandidateStage.READY ||
+                c.stage == CandidateStage.NOT_VERIFIED
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     c.track.title + " · " + c.track.artist,
@@ -1018,6 +1133,21 @@ private fun OnlineMixPanel(
                     maxLines = 1,
                     modifier = Modifier.padding(start = 8.dp),
                 )
+                if (droppable) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = "Skip ${c.track.title}",
+                        tint = palette.muted,
+                        modifier = Modifier
+                            .padding(start = 4.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(role = Role.Button, onClickLabel = "Skip ${c.track.title}") {
+                                onDropCandidate(c.videoId)
+                            }
+                            .padding(4.dp)
+                            .size(16.dp),
+                    )
+                }
             }
         }
     }
@@ -1079,7 +1209,7 @@ private fun stageLabel(c: OnlineCandidate): String = when (c.stage) {
     CandidateStage.RETRY_LATER -> if (c.retryAtMillis != null) "Retrying soon" else "Gave up"
     CandidateStage.REJECTED_AUDIO -> "Rejected" + (c.detail?.let { " · $it" } ?: "")
     CandidateStage.HELD -> "Waiting" + (c.detail?.let { " · $it" } ?: "")
-    CandidateStage.DROPPED -> "Skipped artist"
+    CandidateStage.DROPPED -> if (c.detail == "skipped") "Skipped" else "Skipped artist"
 }
 
 @Composable
@@ -1113,6 +1243,8 @@ private fun QueueRow(
     canMoveUp: Boolean,
     /** Queued by hand ("Play next"): it keeps its place ahead of shuffle and the mix. */
     picked: Boolean = false,
+    /** True when this row is a prepared online mix track not yet saved in the library. */
+    isOnline: Boolean = false,
     canMoveDown: Boolean,
     onClick: () -> Unit,
     onRemove: () -> Unit,
@@ -1186,6 +1318,10 @@ private fun QueueRow(
                 buildAnnotatedString {
                     if (picked) {
                         withStyle(SpanStyle(color = palette.accent, fontWeight = FontWeight.SemiBold)) { append("You added it") }
+                        append("  ·  ")
+                    }
+                    if (isOnline) {
+                        withStyle(SpanStyle(color = palette.accent, fontWeight = FontWeight.Medium)) { append("Online") }
                         append("  ·  ")
                     }
                     append("$artist · ${formatDuration(durationMs)}")

@@ -339,6 +339,12 @@ class PlayerViewModel @Inject constructor(
     /** "Save all to library": every online song in the queue. */
     fun onKeepAll() = queueManager.keepAllOnline()
 
+    /** Retries a paused, held, or stopped online mix right away. */
+    fun onRetryOnlineMix() = queueManager.retryOnlineMix()
+
+    /** Skips an upcoming or currently preparing online candidate before it joins the queue. */
+    fun onDropOnlineCandidate(videoId: String) = queueManager.dropOnlineCandidate(videoId)
+
     // -- Queue --------------------------------------------------------------
     /** A tap on a queued song: seekTo(index, 0), the queue unchanged. */
     fun onQueueItemClick(index: Int) = queueManager.playQueueItem(index)

@@ -154,6 +154,9 @@ class OnlineMixPreparer @Inject constructor(
         return null
     }
 
+    /** Clears cached online mix files not currently in the queue. Call off the main thread. */
+    fun clearUnusedCache(): Int = cache.clearUnused(inUse())
+
     /** The online songs in the queue now: their files are never evicted. */
     private fun inUse(): Set<String> =
         playback.playerState.value.queue.mapNotNullTo(HashSet()) { OnlineSongs.keyOf(it.uri)?.let(OnlineSongs::videoIdOf) }

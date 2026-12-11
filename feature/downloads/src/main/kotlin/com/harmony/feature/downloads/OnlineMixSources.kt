@@ -82,6 +82,18 @@ internal class OnlineCache(private val dir: File) {
         }
     }
 
+    /** Deletes every cached online FLAC not currently in [inUse]; returns how many files were removed. */
+    @Synchronized
+    fun clearUnused(inUse: Set<String>): Int {
+        val files = dir.listFiles { f -> f.isFile && (f.name.endsWith(".flac") || f.name.endsWith(".part")) } ?: return 0
+        var removed = 0
+        for (f in files) {
+            if (f.nameWithoutExtension in inUse) continue
+            if (f.delete()) removed++
+        }
+        return removed
+    }
+
     companion object {
         const val LIMIT_BYTES = 1L * 1024 * 1024 * 1024
     }

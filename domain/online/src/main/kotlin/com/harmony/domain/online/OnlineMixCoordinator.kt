@@ -56,6 +56,12 @@ interface OnlineMixFeed {
     /** While true (buffering, a Cast handoff), nothing is prepared: playback comes first. */
     fun setPlaybackBusy(busy: Boolean)
 
+    /** Immediately retries paused, held, or waiting candidates without waiting for their backoff timer. */
+    fun retryNow() = Unit
+
+    /** Drops one queued/preparing candidate from the current online mix without banning its artist. */
+    fun dropCandidate(session: MixSessionKey, videoId: String) = Unit
+
     companion object {
         val NONE: OnlineMixFeed = object : OnlineMixFeed {
             override val state: StateFlow<OnlineMixState> = MutableStateFlow(OnlineMixState())
@@ -111,6 +117,12 @@ class OnlineMixCoordinator(
     private val guesser: SongGuesser = SongGuesser.NONE,
     /** Told of each seed's radio, for the offline mix's taste memory. */
     private val radioObserver: RadioObserver = RadioObserver.NONE,
+    /** How many prepared online songs to keep ready ahead of the queue. */
+    private val lookahead: Int = LOOKAHEAD,
+    /** How many times the radio batch may be expanded when candidates run out. */
+    private val maxExpansions: Int = MAX_EXPANSIONS,
+    /** Grace window before playback buffering cancels an in-flight preparation (0 = immediate). */
+    private val busyGraceMs: Long = 0L,
 ) : OnlineMixFeed {
     private val _state = MutableStateFlow(OnlineMixState())
     override val state: StateFlow<OnlineMixState> = _state.asStateFlow()
@@ -125,6 +137,7 @@ class OnlineMixCoordinator(
     @Volatile private var wake = Channel<Unit>(Channel.CONFLATED)
     private val busy = MutableStateFlow(false)
     private val skippedArtists = MutableStateFlow<Set<String>>(emptySet())
+    private val droppedVideos = MutableStateFlow<Set<String>>(emptySet())
 
     private val identified = ExpiringCache<String, MatchOutcome>(200, clock)
     private val radios = ExpiringCache<String, CatalogResult<List<CatalogTrack>>>(50, clock)
@@ -141,6 +154,7 @@ class OnlineMixCoordinator(
             if (source == MixSource.OFFLINE) return
             val gen = generation.incrementAndGet()
             skippedArtists.value = emptySet()
+            droppedVideos.value = emptySet()
             val sessionWake = Channel<Unit>(Channel.CONFLATED)
             wake = sessionWake
             _state.value = OnlineMixState(session = session, source = source, seed = SeedStatus.Identifying)
@@ -215,6 +229,47 @@ class OnlineMixCoordinator(
             })
         }
         wake.trySend(Unit)
+    }
+
+    override fun retryNow() {
+        val now = clock()
+        pausedUntil = null
+        _state.update { s ->
+            s.copy(candidates = s.candidates.map { c ->
+                when (c.stage) {
+                    CandidateStage.RETRY_LATER -> c.copy(retryAtMillis = now, attempts = 0)
+                    CandidateStage.HELD, CandidateStage.NOT_VERIFIED -> c.copy(retryAtMillis = now)
+                    else -> c
+                }
+            })
+        }
+        wake.trySend(Unit)
+    }
+
+    override fun dropCandidate(session: MixSessionKey, videoId: String) {
+        val s = _state.value
+        if (s.session != session) return
+        droppedVideos.update { it + videoId }
+        var dropped = false
+        _state.update { st ->
+            if (st.session != session) st else st.copy(candidates = st.candidates.map { c ->
+                val droppable = c.stage == CandidateStage.FOUND ||
+                    c.stage == CandidateStage.RETRY_LATER ||
+                    c.stage == CandidateStage.HELD ||
+                    c.stage == CandidateStage.READY ||
+                    c.stage == CandidateStage.IN_LIBRARY ||
+                    c.stage == CandidateStage.NOT_VERIFIED ||
+                    c.stage == CandidateStage.PREPARING
+                if (droppable && c.videoId == videoId) {
+                    dropped = true
+                    c.copy(stage = CandidateStage.DROPPED, detail = "skipped", retryAtMillis = null, progress = null)
+                } else c
+            })
+        }
+        if (dropped) {
+            wake.trySend(Unit)
+            log("ONLINE_MIX drop video=$videoId")
+        }
     }
 
     override fun onFastSkip(session: MixSessionKey, videoId: String) {
@@ -448,7 +503,7 @@ class OnlineMixCoordinator(
             val s = _state.value
             val now = clock()
             val readyAhead = s.candidates.count { it.stage == CandidateStage.READY }
-            if (readyAhead >= LOOKAHEAD) { sessionWake.receive(); continue }
+            if (readyAhead >= lookahead) { sessionWake.receive(); continue }
             // A source asked for sign-in or a check: every other song would get the same
             // answer, so the mix waits and asks again with that song, instead of turning
             // the whole list away one by one (and never asking again).
@@ -466,7 +521,7 @@ class OnlineMixCoordinator(
                     }
                 }.minOrNull()
                 val nothingLeft = soonest == null && s.candidates.none { it.ready }
-                if (nothingLeft && expansions < MAX_EXPANSIONS) {
+                if (nothingLeft && expansions < maxExpansions) {
                     expansions++
                     radioLimit *= 2
                     if (!plan(gen, session, seed, seedId, radioLimit, avoid)) return
@@ -547,10 +602,11 @@ class OnlineMixCoordinator(
         val id = candidate.videoId
         val artist = candidate.identityKey.substringBefore('|')
         val session = _state.value.session ?: return
-        if (artist in skippedArtists.value) {
+        if (id in droppedVideos.value || artist in skippedArtists.value) {
+            val reason = if (id in droppedVideos.value) "skipped" else "artist skipped"
             apply(gen) { s ->
                 s.copy(candidates = s.candidates.map {
-                    if (it.videoId == id) it.copy(stage = CandidateStage.DROPPED, detail = "artist skipped", retryAtMillis = null, progress = null) else it
+                    if (it.videoId == id) it.copy(stage = CandidateStage.DROPPED, detail = reason, retryAtMillis = null, progress = null) else it
                 })
             }
             return
@@ -572,10 +628,11 @@ class OnlineMixCoordinator(
             PrepareOutcome.TemporaryError(t.javaClass.simpleName)
         }
         if (!current(gen)) return
-        if (outcome == null || artist in skippedArtists.value) {
+        if (outcome == null || id in droppedVideos.value || artist in skippedArtists.value) {
+            val reason = if (id in droppedVideos.value) "skipped" else "artist skipped"
             apply(gen) { s ->
                 s.copy(candidates = s.candidates.map {
-                    if (it.videoId == id) it.copy(stage = CandidateStage.DROPPED, detail = "artist skipped", retryAtMillis = null, progress = null) else it
+                    if (it.videoId == id) it.copy(stage = CandidateStage.DROPPED, detail = reason, retryAtMillis = null, progress = null) else it
                 })
             }
             return
@@ -618,12 +675,23 @@ class OnlineMixCoordinator(
     ): PrepareOutcome? = coroutineScope {
         val preparation = async { preparer.prepare(track, progress) }
         val playbackWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
-            busy.first { it }
-            preparation.cancel(PlaybackBusyCancellation())
+            while (true) {
+                busy.first { it }
+                if (busyGraceMs > 0L) {
+                    delay(busyGraceMs)
+                    if (!busy.value) continue
+                }
+                preparation.cancel(PlaybackBusyCancellation())
+                break
+            }
         }
         val skipWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
             skippedArtists.first { artistKey in it }
             preparation.cancel(ArtistSkippedCancellation())
+        }
+        val dropWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            droppedVideos.first { track.videoId in it }
+            preparation.cancel(CandidateDroppedCancellation())
         }
         try {
             preparation.await()
@@ -631,14 +699,18 @@ class OnlineMixCoordinator(
             PrepareOutcome.Held(PLAYBACK_BUSY_DETAIL, retryAfterMs = 0)
         } catch (e: ArtistSkippedCancellation) {
             null
+        } catch (e: CandidateDroppedCancellation) {
+            null
         } finally {
             playbackWatcher.cancel()
             skipWatcher.cancel()
+            dropWatcher.cancel()
         }
     }
 
     private class PlaybackBusyCancellation : CancellationException("playback needs the connection")
     private class ArtistSkippedCancellation : CancellationException("artist skipped")
+    private class CandidateDroppedCancellation : CancellationException("candidate dropped")
 
     // -- the catalog --------------------------------------------------------------------------
 
