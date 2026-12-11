@@ -4,6 +4,19 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 201 — Reordering the queue follows your finger
+
+Everything from build 200, plus:
+
+- **A dragged song stays under your finger.** It no longer drifts past section headings or
+  while the queue scrolls, and it takes a new place once it passes the middle of the song
+  next to it.
+- **Scrolling while you drag is gentler at the edge and faster past it,** so a song can be
+  carried to the very top or bottom of a long queue in one move.
+- **Holding the handle no longer plays the song,** and the list can no longer take the drag
+  over as a scroll.
+- **The queue opens at full height.**
+
 ## Build 200 — A faster library, steadier audio, a queue that scrolls with you
 
 Everything from build 199, plus:
