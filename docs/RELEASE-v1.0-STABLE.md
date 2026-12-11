@@ -4,6 +4,19 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 206 — Swipe across the tab bar
+
+Everything from build 205, plus:
+
+- **Slide a finger across the tab bar** to move between Home, Library and the rest; the glass
+  follows your finger, with a light tick as you pass each tab.
+- **The tab bar fits your phone's navigation**: a little lower with gesture navigation, the
+  right height above the three buttons.
+- **Volume sync with the PC** reacts only to the music volume (not ringtone or
+  notifications), and its text clears when the phone disconnects.
+- **Online mix**: clearing its cache keeps songs that are being prepared, and a short
+  buffering spike no longer cancels one.
+
 ## Build 205 — Volume in sync between phone and PC
 
 Everything from build 204, plus:
