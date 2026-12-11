@@ -33,13 +33,38 @@ import com.harmony.desktop.player.Art
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import java.net.HttpURLConnection
-import java.net.URL
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.time.Duration
+import java.util.concurrent.ConcurrentHashMap
+
+private val SharedImageHttp: HttpClient = HttpClient.newBuilder()
+    .connectTimeout(Duration.ofSeconds(6))
+    .followRedirects(HttpClient.Redirect.NORMAL)
+    .build()
+
+private fun defaultFetchUrl(url: String): ByteArray? {
+    val req = HttpRequest.newBuilder(URI(url))
+        .timeout(Duration.ofSeconds(8))
+        .header("User-Agent", "Harmony/1.0 (https://github.com/R4duQ/HarmonyApp; desktop music player)")
+        .header("Accept", "image/*,*/*;q=0.8")
+        .GET()
+        .build()
+    val res = SharedImageHttp.send(req, HttpResponse.BodyHandlers.ofByteArray())
+    return if (res.statusCode() in 200..299) res.body() else null
+}
 
 /** Covers, decoded once and kept while there's room: from the library's files, or from the phone. */
-class ImageLoader(private val covers: CoverCache) {
+class ImageLoader(
+    private val covers: CoverCache,
+    private val fetchUrl: (String) -> ByteArray? = ::defaultFetchUrl,
+) {
     private class KeyLock {
         val mutex = Mutex()
         var waiters = 0
@@ -49,6 +74,8 @@ class ImageLoader(private val covers: CoverCache) {
     private val memory = LinkedHashMap<String, ImageBitmap>(64, 0.75f, true)
     private var cachedBytes = 0L
     private val inFlight = HashMap<String, KeyLock>()
+    private val failedUrls = ConcurrentHashMap<String, Long>()
+    private val remotePermits = Semaphore(4)
 
     fun key(art: Art): String = when (art) {
         is Art.Local -> if (!art.track.hasCover) {
@@ -77,28 +104,34 @@ class ImageLoader(private val covers: CoverCache) {
         try {
             return keyLock.mutex.withLock {
                 synchronized(lock) { memory[k] }?.let { return@withLock it }
+                if (art is Art.Url) {
+                    val failedAt = failedUrls[art.url]
+                    if (failedAt != null && System.currentTimeMillis() - failedAt < FAILED_URL_TTL_MS) {
+                        return@withLock null
+                    }
+                }
                 val image = try {
-                    withContext(Dispatchers.IO) {
-                        val bytes = when (art) {
-                            is Art.Local -> covers.coverFor(art.track)?.readBytes()
-                            is Art.Url -> (URL(art.url).openConnection() as HttpURLConnection).run {
-                                connectTimeout = 4_000
-                                readTimeout = 6_000
-                                try {
-                                    if (responseCode == 200) inputStream.use { it.readBytes() } else null
-                                } finally {
-                                    disconnect()
-                                }
+                    when (art) {
+                        is Art.Local -> withContext(Dispatchers.IO) {
+                            covers.coverFor(art.track)?.readBytes()?.let { decodeScaled(it) }
+                        }
+                        is Art.Url -> remotePermits.withPermit {
+                            withContext(Dispatchers.IO) {
+                                fetchUrl(art.url)?.let { decodeScaled(it) }
                             }
                         }
-                        bytes?.let { decodeScaled(it) }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
                     null
                 }
-                if (image != null) put(k, image)
+                if (image != null) {
+                    if (art is Art.Url) failedUrls.remove(art.url)
+                    put(k, image)
+                } else if (art is Art.Url) {
+                    failedUrls[art.url] = System.currentTimeMillis()
+                }
                 image
             }
         } finally {
@@ -150,8 +183,9 @@ class ImageLoader(private val covers: CoverCache) {
 
     private companion object {
         const val MAX_IMAGE_DIM = 512
-        const val MAX_CACHE_BYTES = 64L * 1024 * 1024
-        const val MAX_CACHE_ENTRIES = 200
+        const val MAX_CACHE_BYTES = 96L * 1024 * 1024
+        const val MAX_CACHE_ENTRIES = 400
+        const val FAILED_URL_TTL_MS = 5L * 60_000L
     }
 }
 
@@ -178,11 +212,35 @@ private fun placeholderFor(art: Art?): List<Color> {
 
 /** A cover, or (while there's none) the album's own gradient with a note. */
 @Composable
-fun ArtImage(art: Art?, loader: ImageLoader, shape: Shape, modifier: Modifier = Modifier) {
-    val image by produceState(art?.let { loader.cached(it) }, art?.let { loader.key(it) }) {
-        value = art?.let { loader.load(it) }
+fun ArtImage(
+    art: Art?,
+    loader: ImageLoader,
+    shape: Shape,
+    modifier: Modifier = Modifier,
+    fallback: Art? = null,
+) {
+    val artKey = art?.let { loader.key(it) }
+    val fallbackKey = fallback?.let { loader.key(it) }
+    val initial = art?.let { loader.cached(it) } ?: fallback?.let { loader.cached(it) }
+    val image by produceState(initial, artKey, fallbackKey) {
+        val primaryCached = art?.let { loader.cached(it) }
+        if (primaryCached != null) {
+            value = primaryCached
+            return@produceState
+        }
+        if (fallback != null && value == null) {
+            value = loader.load(fallback)
+        }
+        val primary = art?.let { loader.load(it) }
+        if (primary != null) {
+            value = primary
+        } else if (fallback != null) {
+            if (value == null) value = loader.load(fallback)
+        } else {
+            value = null
+        }
     }
-    val colors = remember(art) { placeholderFor(art) }
+    val colors = remember(art ?: fallback) { placeholderFor(art ?: fallback) }
     BoxWithConstraints(
         modifier
             .clip(shape)

@@ -409,7 +409,13 @@ fun ArtistCircle(name: String, detail: String?, art: Art?, loader: ImageLoader, 
     val k by animateFloatAsState(if (hovered) 1.03f else 1f, spring(0.7f, 500f))
     Column(modifier.width(size).hoverable(src).press(onClick, label = name, tag = "card_$name"), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(size).graphicsLayer { scaleX = k; scaleY = k }.clip(CircleShape).background(c.soft)) {
-            ArtImage(imageUrl?.let { Art.Url(it) } ?: art, loader, CircleShape, Modifier.fillMaxSize())
+            ArtImage(
+                imageUrl?.let { Art.Url(it) } ?: art,
+                loader,
+                CircleShape,
+                Modifier.fillMaxSize(),
+                fallback = if (imageUrl != null) art else null,
+            )
         }
         Body(name, Modifier.padding(top = 10.dp), size = 13.sp, weight = FontWeight.SemiBold, color = c.ink, align = TextAlign.Center)
         if (detail != null) Body(detail, Modifier.padding(top = 3.dp), align = TextAlign.Center)

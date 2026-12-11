@@ -57,7 +57,13 @@ fun PersonAvatar(app: DesktopApp, name: String, size: Dp, fallback: com.harmony.
     val url = rememberArtistImage(app, name)
     val c = LocalHarmonyColors.current
     if (url != null || fallback != null) Box(Modifier.size(size).clip(CircleShape).background(c.soft)) {
-        ArtImage(url?.let { com.harmony.desktop.player.Art.Url(it) } ?: fallback, LocalImageLoader.current, CircleShape, Modifier.fillMaxSize())
+        ArtImage(
+            url?.let { com.harmony.desktop.player.Art.Url(it) } ?: fallback,
+            LocalImageLoader.current,
+            CircleShape,
+            Modifier.fillMaxSize(),
+            fallback = if (url != null) fallback else null,
+        )
     } else Initials(name, size)
 }
 

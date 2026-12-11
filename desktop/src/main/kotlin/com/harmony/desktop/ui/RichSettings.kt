@@ -1,6 +1,7 @@
 package com.harmony.desktop.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,12 +20,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -46,6 +51,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -90,40 +96,67 @@ fun SettingsPage(app: DesktopApp) {
     val tracks by app.tracks.collectAsState()
     val fx = LocalPlayerFx.current
     val scroll = rememberScrollState()
+    val sidebarScroll = rememberScrollState()
     val scope = rememberCoroutineScope()
-    val tops = remember { mutableStateMapOf<String, Int>() }
     var find by remember { mutableStateOf("") }
     var current by remember { mutableStateOf("General") }
+    val tops = remember(find) { mutableStateMapOf<String, Int>() }
+    val topPadPx = with(LocalDensity.current) { 34.dp.roundToPx() }
+    val activeSection by remember {
+        derivedStateOf {
+            if (scroll.maxValue > 0 && scroll.value >= scroll.maxValue - 8) {
+                SettingsSections.lastOrNull { tops.containsKey(it.name) }?.name ?: current
+            } else {
+                val threshold = scroll.value + 40
+                SettingsSections.lastOrNull { (tops[it.name] ?: Int.MAX_VALUE) <= threshold }?.name ?: current
+            }
+        }
+    }
     fun shown(vararg words: String) = find.isBlank() || words.any { it.contains(find, true) }
-    RichPage(tag = "settings_page", state = scroll) {
-        Row(Modifier.padding(horizontal = RichGutter).padding(top = 34.dp, bottom = 44.dp)) {
-            Column(Modifier.width(220.dp)) {
-                Heading("Settings", 36.sp)
-                Row(
-                    Modifier.padding(top = 14.dp).fillMaxWidth().height(34.dp).clip(RoundedCornerShape(8.dp)).background(c.surface).border(1.dp, c.line, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(RichIcons.Search, null, tint = c.muted, modifier = Modifier.size(14.dp))
-                    Box(Modifier.padding(start = 8.dp).weight(1f)) {
-                        if (find.isEmpty()) Body("Find a setting", size = 13.sp)
-                        BasicTextField(find, { find = it }, singleLine = true, textStyle = TextStyle(fontFamily = Inter, fontSize = 13.sp, color = c.ink), cursorBrush = SolidColor(c.accent), modifier = Modifier.fillMaxWidth().testTag("settings_find"))
-                    }
+    Row(Modifier.fillMaxSize().background(c.background).testTag("settings_page")) {
+        // Left navigation pane stays fixed while the right cards pane scrolls independently.
+        Column(
+            Modifier
+                .width(RichGutter + 220.dp + 18.dp)
+                .fillMaxHeight()
+                .padding(start = RichGutter, end = 18.dp, top = 34.dp, bottom = 24.dp),
+        ) {
+            Heading("Settings", 36.sp)
+            Row(
+                Modifier.padding(top = 14.dp).fillMaxWidth().height(34.dp).clip(RoundedCornerShape(8.dp)).background(c.surface).border(1.dp, c.line, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(RichIcons.Search, null, tint = c.muted, modifier = Modifier.size(14.dp))
+                Box(Modifier.padding(start = 8.dp).weight(1f)) {
+                    if (find.isEmpty()) Body("Find a setting", size = 13.sp)
+                    BasicTextField(find, { find = it }, singleLine = true, textStyle = TextStyle(fontFamily = Inter, fontSize = 13.sp, color = c.ink), cursorBrush = SolidColor(c.accent), modifier = Modifier.fillMaxWidth().testTag("settings_find"))
                 }
-                Column(Modifier.padding(top = 14.dp)) {
-                    SettingsSections.forEach { s ->
-                        HoverRow(Modifier.fillMaxWidth().height(36.dp), selected = s.name == current, onClick = {
-                            current = s.name
-                            tops[s.name]?.let { y -> scope.launch { scroll.animateScrollTo(y) } }
-                        }) {
-                            Icon(s.icon, null, tint = if (s.name == current) c.accent else c.ink, modifier = Modifier.padding(start = 10.dp).size(15.dp))
-                            Body(s.name, Modifier.padding(start = 10.dp), size = 13.sp, weight = if (s.name == current) FontWeight.SemiBold else FontWeight.Normal, color = if (s.name == current) c.accent else c.ink)
-                        }
+            }
+            Column(Modifier.padding(top = 14.dp).weight(1f).verticalScroll(sidebarScroll)) {
+                SettingsSections.forEach { s ->
+                    val selected = s.name == activeSection
+                    HoverRow(Modifier.fillMaxWidth().height(36.dp), selected = selected, onClick = {
+                        current = s.name
+                        tops[s.name]?.let { y -> scope.launch { scroll.animateScrollTo(y) } }
+                    }) {
+                        Icon(s.icon, null, tint = if (selected) c.accent else c.ink, modifier = Modifier.padding(start = 10.dp).size(15.dp))
+                        Body(s.name, Modifier.padding(start = 10.dp), size = 13.sp, weight = if (selected) FontWeight.SemiBold else FontWeight.Normal, color = if (selected) c.accent else c.ink)
                     }
                 }
             }
-            Spacer(Modifier.width(26.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                fun Modifier.at(name: String) = onGloballyPositioned { tops[name] = it.positionInParent().y.toInt() + 34 }
+        }
+        Box(Modifier.fillMaxHeight().width(1.dp).background(c.line))
+        Box(Modifier.weight(1f).fillMaxHeight()) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scroll)
+                    .padding(start = 26.dp, end = RichGutter, top = 34.dp, bottom = 44.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                fun Modifier.at(name: String) = onGloballyPositioned {
+                    tops[name] = (it.positionInParent().y.toInt() - topPadPx).coerceAtLeast(0)
+                }
                 if (shown("general", "appearance", "dark", "light", "theme", "name", "computer")) SettingsCard("General", "How Harmony looks and what it's called.", Modifier.at("General")) {
                     SetupRow("Appearance", "Light or dark, the same in every screen.") {
                         RSegmented(listOf("Light", "Dark"), if (settings.darkTheme) 1 else 0, { app.setDarkTheme(it == 1) }, tag = "settings_theme")
@@ -195,6 +228,7 @@ fun SettingsPage(app: DesktopApp) {
                     Body("Facts from Wikipedia and MusicBrainz, lyrics from LRCLIB, covers from the Cover Art Archive. Fonts: Inter, Instrument Serif and IBM Plex Mono (SIL Open Font License).", Modifier.padding(top = 12.dp), size = 12.sp, maxLines = 4)
                 }
             }
+            VerticalScrollbar(rememberScrollbarAdapter(scroll), Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 4.dp, horizontal = 2.dp))
         }
     }
 }

@@ -50,7 +50,10 @@ import java.util.Locale
 /** The artist's photo from Wikipedia, once fetched (null offline or unknown). */
 @Composable
 fun rememberArtistImage(app: DesktopApp, name: String): String? {
-    val url by produceState<String?>(null, name) { value = runCatching { app.online?.artist(name)?.imageUrl }.getOrNull() }
+    val initial = remember(app.online, name) { app.online?.cachedArtistImage(name) }
+    val url by produceState(initial, app.online, name) {
+        value = runCatching { app.online?.artistImage(name) }.getOrNull() ?: value
+    }
     return url
 }
 
@@ -347,7 +350,17 @@ private fun YourListening(app: DesktopApp, loader: ImageLoader, days: Map<LocalD
             TopCard("Top artists", label, Modifier.weight(1f)) {
                 artists.forEachIndexed { i, (a, n) ->
                     TopRow(i + 1, a, "$n plays", n.toFloat() / (artists.firstOrNull()?.value ?: 1), { nav.artist(a) }) {
-                        Box(Modifier.size(28.dp).clip(CircleShape).background(c.soft)) { ArtImage(rememberArtistImage(app, a)?.let { com.harmony.desktop.player.Art.Url(it) } ?: index.albumsBy(a).firstOrNull()?.cover?.art(), loader, CircleShape, Modifier.fillMaxSize()) }
+                        val artistUrl = rememberArtistImage(app, a)
+                        val fallbackArt = index.albumsBy(a).firstOrNull()?.cover?.art()
+                        Box(Modifier.size(28.dp).clip(CircleShape).background(c.soft)) {
+                            ArtImage(
+                                artistUrl?.let { com.harmony.desktop.player.Art.Url(it) } ?: fallbackArt,
+                                loader,
+                                CircleShape,
+                                Modifier.fillMaxSize(),
+                                fallback = if (artistUrl != null) fallbackArt else null,
+                            )
+                        }
                     }
                 }
                 if (artists.isEmpty()) Body("Nothing played in this time.", size = 12.sp)

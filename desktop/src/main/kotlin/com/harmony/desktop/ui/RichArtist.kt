@@ -44,7 +44,10 @@ import java.util.Calendar
 /** What Wikipedia and MusicBrainz say of the artist, once fetched. */
 @Composable
 fun rememberArtistInfo(app: DesktopApp, name: String): ArtistInfo? {
-    val info by produceState<ArtistInfo?>(null, name) { value = runCatching { app.online?.artist(name) }.getOrNull() }
+    val initial = remember(app.online, name) { app.online?.cachedArtist(name) }
+    val info by produceState(initial, app.online, name) {
+        value = runCatching { app.online?.artist(name) }.getOrNull() ?: value
+    }
     return info
 }
 
@@ -135,7 +138,13 @@ private fun ArtistHero(app: DesktopApp, loader: ImageLoader, artist: String, inf
             // The photo on the right, fading into the wash.
             val photo = info?.imageUrl
             if (photo != null) Box(Modifier.align(Alignment.TopEnd).width(maxWidth * 0.46f).fillMaxHeight()) {
-                ArtImage(Art.Url(photo), loader, RoundedCornerShape(0.dp), Modifier.fillMaxSize())
+                ArtImage(
+                    Art.Url(photo),
+                    loader,
+                    RoundedCornerShape(0.dp),
+                    Modifier.fillMaxSize(),
+                    fallback = albums.firstOrNull()?.cover?.art(),
+                )
                 Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to c.headerWash, 0.45f to c.headerWash.copy(alpha = 0.55f), 1f to c.headerWash.copy(alpha = 0f))))
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.6f to c.background.copy(alpha = 0f), 1f to c.background)))
             } else albums.firstOrNull()?.let { a ->

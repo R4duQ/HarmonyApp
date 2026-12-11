@@ -3,7 +3,9 @@ package com.harmony.desktop.online
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,12 +21,14 @@ import java.security.MessageDigest
 import java.time.Duration
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** An artist as Wikipedia and MusicBrainz tell it. */
 data class ArtistInfo(
     val about: String? = null,
     val aboutMore: String? = null,
     val imageUrl: String? = null,
+    val thumbnailUrl: String? = null,
     val wikiUrl: String? = null,
     val born: String? = null,
     val area: String? = null,
@@ -60,13 +64,41 @@ data class Lyrics(val lines: List<Pair<Long?, String>>, val synced: Boolean)
  * is sent, only the names being looked up.
  */
 class OnlineInfo(private val dir: File, private val enabled: () -> Boolean = { true }) {
+    private data class CachedEntry<T>(val value: T)
+
     private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).followRedirects(HttpClient.Redirect.NORMAL).build()
     private val mbLock = Mutex()
     private var lastMb = 0L
+    private val wikiPermits = Semaphore(4)
+    private val artistCache = ConcurrentHashMap<String, CachedEntry<ArtistInfo?>>()
+    private val artistImageCache = ConcurrentHashMap<String, CachedEntry<String?>>()
 
     private fun key(s: String) = MessageDigest.getInstance("SHA-1")
         .digest(s.lowercase(Locale.ROOT).toByteArray())
         .joinToString("") { "%02x".format(Locale.ROOT, it) }
+
+    fun cachedArtist(name: String): ArtistInfo? = artistCache[key(name)]?.value
+
+    fun cachedArtistImage(name: String): String? {
+        val k = key(name)
+        artistImageCache[k]?.let { return it.value }
+        return artistCache[k]?.value?.let { it.thumbnailUrl ?: it.imageUrl }
+    }
+
+    private fun writeCacheFile(f: File, json: JSONObject) = runCatching {
+        dir.mkdirs()
+        val tmp = File(dir, "${f.name}.${UUID.randomUUID()}.tmp")
+        try {
+            tmp.writeText(json.toString())
+            try {
+                Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: Exception) {
+                Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }
 
     private suspend fun cached(kind: String, id: String, fetch: suspend () -> JSONObject?): JSONObject? = withContext(Dispatchers.IO) {
         val f = File(dir, "$kind-${key(id)}.json")
@@ -127,50 +159,118 @@ class OnlineInfo(private val dir: File, private val enabled: () -> Boolean = { t
         get("https://en.wikipedia.org/api/rest_v1/page/summary/" + enc(title.replace(' ', '_')).replace("+", "_"))?.let { JSONObject(it) }
             ?.takeIf { it.optString("type") != "disambiguation" }
 
-    suspend fun artist(name: String): ArtistInfo? = cached("artist", name) {
-        val o = JSONObject()
-        val w = wiki("$name (musician)") ?: wiki("$name (rapper)") ?: wiki("$name (band)") ?: wiki(name)?.takeIf {
+    private fun wikiArtist(name: String): JSONObject? =
+        wiki("$name (musician)") ?: wiki("$name (rapper)") ?: wiki("$name (band)") ?: wiki(name)?.takeIf {
             val d = it.optString("description").lowercase(Locale.ROOT)
             listOf("singer", "rapper", "band", "musician", "producer", "duo", "group", "dj", "composer", "songwriter").any { k -> k in d }
         }
-        if (w != null) {
-            w.optString("extract").takeIf { it.isNotBlank() }?.let { o.put("extract", it) }
-            w.optJSONObject("originalimage")?.optString("source")?.takeIf { it.isNotBlank() }?.let { o.put("image", it) }
-            w.optJSONObject("content_urls")?.optJSONObject("desktop")?.optString("page")?.takeIf { it.isNotBlank() }?.let { o.put("url", it) }
+
+    /** Fast Wikipedia-only lookup for artist avatar thumbnails without waiting on MusicBrainz rate limits. */
+    suspend fun artistImage(name: String): String? {
+        val k = key(name)
+        artistImageCache[k]?.let { return it.value }
+        artistCache[k]?.value?.let { info ->
+            val img = info.thumbnailUrl ?: info.imageUrl
+            artistImageCache[k] = CachedEntry(img)
+            return img
         }
-        val search = mb("artist?query=" + enc("artist:\"$name\"") + "&limit=1&fmt=json")
-        val hit = search?.optJSONArray("artists")?.optJSONObject(0)?.takeIf { it.optInt("score") >= 90 }
-        if (hit != null) {
-            val full = mb("artist/${hit.getString("id")}?inc=aliases+artist-rels+label-rels+genres&fmt=json")
-            if (full != null) o.put("mb", full)
+        return withContext(Dispatchers.IO) {
+            val fullFile = File(dir, "artist-$k.json")
+            if (fullFile.exists() && System.currentTimeMillis() - fullFile.lastModified() < 30L * 24 * 3600 * 1000) {
+                val cached = runCatching { JSONObject(fullFile.readText()) }.getOrNull()
+                if (cached != null && cached.length() > 0) {
+                    val img = cached.optString("thumb").ifBlank { cached.optString("image").ifBlank { null } }
+                    artistImageCache[k] = CachedEntry(img)
+                    return@withContext img
+                }
+            }
+            val imgFile = File(dir, "artistimg-$k.json")
+            if (imgFile.exists()) {
+                val obj = runCatching { JSONObject(imgFile.readText()) }.getOrNull()
+                val ageMs = System.currentTimeMillis() - imgFile.lastModified()
+                val hit = obj?.optString("image")?.takeIf { it.isNotBlank() }
+                if (hit != null && ageMs < 30L * 24 * 3600 * 1000) {
+                    artistImageCache[k] = CachedEntry(hit)
+                    return@withContext hit
+                }
+                if (obj != null && obj.optBoolean("empty", false) && ageMs < 7L * 24 * 3600 * 1000) {
+                    artistImageCache[k] = CachedEntry(null)
+                    return@withContext null
+                }
+            }
+            if (!enabled()) return@withContext null
+            val img = try {
+                wikiPermits.withPermit {
+                    val w = wikiArtist(name)
+                    w?.optJSONObject("thumbnail")?.optString("source")?.takeIf { it.isNotBlank() }
+                        ?: w?.optJSONObject("originalimage")?.optString("source")?.takeIf { it.isNotBlank() }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Offline or Wikipedia down: not an answer, so nothing is saved and the next look tries again.
+                return@withContext null
+            }
+            val toSave = if (img != null) JSONObject().put("image", img) else JSONObject().put("empty", true)
+            writeCacheFile(imgFile, toSave)
+            artistImageCache[k] = CachedEntry(img)
+            img
         }
-        o.takeIf { it.length() > 0 }
-    }?.let { o ->
-        val mb = o.optJSONObject("mb")
-        val extract = o.optString("extract").takeIf { it.isNotBlank() }
-        val split = extract?.split(Regex("(?<=\\.)\\s+"))
-        val life = mb?.optJSONObject("life-span")
-        val rels = mb?.optJSONArray("relations") ?: JSONArray()
-        val members = (0 until rels.length()).map { rels.getJSONObject(it) }
-            .filter { it.optString("type") == "member of band" && it.optString("direction") == "forward" }
-            .mapNotNull { it.optJSONObject("artist")?.optString("name") }.distinct()
-        val labels = (0 until rels.length()).map { rels.getJSONObject(it) }
-            .mapNotNull { it.optJSONObject("label")?.optString("name") }.distinct()
-        val aliases = mb?.optJSONArray("aliases")?.let { a -> (0 until a.length()).map { a.getJSONObject(it).optString("name") } }?.filter { it.isNotBlank() && it != mb.optString("name") }?.distinct()?.take(3) ?: emptyList()
-        val genres = mb?.optJSONArray("genres")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.sortedByDescending { it.optInt("count") }.map { it.optString("name") } } ?: emptyList()
-        ArtistInfo(
-            about = split?.take(3)?.joinToString(" "),
-            aboutMore = split?.drop(3)?.joinToString(" ")?.ifBlank { null },
-            imageUrl = o.optString("image").ifBlank { null },
-            wikiUrl = o.optString("url").ifBlank { null },
-            born = listOfNotNull(life?.optString("begin")?.ifBlank { null }, mb?.optJSONObject("begin-area")?.optString("name")).joinToString(", ").ifBlank { null },
-            area = mb?.optJSONObject("begin-area")?.optString("name") ?: mb?.optJSONObject("area")?.optString("name"),
-            aliases = aliases,
-            memberOf = members,
-            labels = labels.take(4),
-            genres = genres.take(6),
-            activeSince = life?.optString("begin")?.take(4),
-        )
+    }
+
+    suspend fun artist(name: String): ArtistInfo? {
+        val k = key(name)
+        artistCache[k]?.let { return it.value }
+        val info = cached("artist", name) {
+            val o = JSONObject()
+            val w = wikiArtist(name)
+            if (w != null) {
+                w.optString("extract").takeIf { it.isNotBlank() }?.let { o.put("extract", it) }
+                w.optJSONObject("originalimage")?.optString("source")?.takeIf { it.isNotBlank() }?.let { o.put("image", it) }
+                w.optJSONObject("thumbnail")?.optString("source")?.takeIf { it.isNotBlank() }?.let { o.put("thumb", it) }
+                w.optJSONObject("content_urls")?.optJSONObject("desktop")?.optString("page")?.takeIf { it.isNotBlank() }?.let { o.put("url", it) }
+            }
+            val search = mb("artist?query=" + enc("artist:\"$name\"") + "&limit=1&fmt=json")
+            val hit = search?.optJSONArray("artists")?.optJSONObject(0)?.takeIf { it.optInt("score") >= 90 }
+            if (hit != null) {
+                val full = mb("artist/${hit.getString("id")}?inc=aliases+artist-rels+label-rels+genres&fmt=json")
+                if (full != null) o.put("mb", full)
+            }
+            o.takeIf { it.length() > 0 }
+        }?.let { o ->
+            val mb = o.optJSONObject("mb")
+            val extract = o.optString("extract").takeIf { it.isNotBlank() }
+            val split = extract?.split(Regex("(?<=\\.)\\s+"))
+            val life = mb?.optJSONObject("life-span")
+            val rels = mb?.optJSONArray("relations") ?: JSONArray()
+            val members = (0 until rels.length()).map { rels.getJSONObject(it) }
+                .filter { it.optString("type") == "member of band" && it.optString("direction") == "forward" }
+                .mapNotNull { it.optJSONObject("artist")?.optString("name") }.distinct()
+            val labels = (0 until rels.length()).map { rels.getJSONObject(it) }
+                .mapNotNull { it.optJSONObject("label")?.optString("name") }.distinct()
+            val aliases = mb?.optJSONArray("aliases")?.let { a -> (0 until a.length()).map { a.getJSONObject(it).optString("name") } }?.filter { it.isNotBlank() && it != mb.optString("name") }?.distinct()?.take(3) ?: emptyList()
+            val genres = mb?.optJSONArray("genres")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.sortedByDescending { it.optInt("count") }.map { it.optString("name") } } ?: emptyList()
+            ArtistInfo(
+                about = split?.take(3)?.joinToString(" "),
+                aboutMore = split?.drop(3)?.joinToString(" ")?.ifBlank { null },
+                imageUrl = o.optString("image").ifBlank { null },
+                thumbnailUrl = o.optString("thumb").ifBlank { null },
+                wikiUrl = o.optString("url").ifBlank { null },
+                born = listOfNotNull(life?.optString("begin")?.ifBlank { null }, mb?.optJSONObject("begin-area")?.optString("name")).joinToString(", ").ifBlank { null },
+                area = mb?.optJSONObject("begin-area")?.optString("name") ?: mb?.optJSONObject("area")?.optString("name"),
+                aliases = aliases,
+                memberOf = members,
+                labels = labels.take(4),
+                genres = genres.take(6),
+                activeSince = life?.optString("begin")?.take(4),
+            )
+        }
+        // Only a found artist is kept for the session; nothing found (or offline) is asked again next time.
+        if (info != null) {
+            artistCache[k] = CachedEntry(info)
+            artistImageCache[k] = CachedEntry(info.thumbnailUrl ?: info.imageUrl)
+        }
+        return info
     }
 
     suspend fun release(artist: String, album: String): ReleaseInfo? = cached("release", "$artist\u0000$album") {
