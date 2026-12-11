@@ -4,6 +4,17 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 210 — Online mix that keeps going
+
+Everything from build 209, plus:
+
+- **Online mix waits for your downloads**: while a song or album you asked for is downloading,
+  the mix holds one song and checks again every few seconds, instead of stopping and retrying
+  over and over.
+- **A busy source no longer stalls a download**: when Tidal says its server is busy, Qobuz or
+  Amazon is tried first, and Tidal again after.
+- **"Retrying soon" says why**, e.g. "Retrying soon · network".
+
 ## Build 209 — Smoother source verification
 
 Everything from build 208, plus:
