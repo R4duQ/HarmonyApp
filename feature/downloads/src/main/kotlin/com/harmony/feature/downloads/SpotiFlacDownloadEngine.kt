@@ -1322,6 +1322,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
         val sessionRenewed = mutableSetOf<String>()
         // A source whose server said it is busy is asked again after a pause (see BUSY_RETRY_MS).
         val busyRetries = mutableMapOf<String, Int>()
+        // Sources already rotated once to the back of the queue when another source was available.
+        val busyRotated = mutableSetOf<String>()
         // Amazon's AC-4 (its Atmos) that came but could not be finished here: the stage, for the message.
         var ac4NotFinished: String? = null
 
@@ -1774,6 +1776,25 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 val slowAtmos = dolby?.atmosOnly == true &&
                     (errorType == "timeout" || errorType == "provider_timeout") &&
                     busyCount < 1
+                if (errorType != "verification_required" && dolby == null && looksBusy(response) &&
+                    remaining.any { it != currentProvider } && busyRotated.add(retryKey)
+                ) {
+                    // Another lossless source is ready to try right away: move the busy one to
+                    // the back instead of sleeping 5–15s on the spot.
+                    remaining.removeAt(0)
+                    remaining.add(currentProvider)
+                    DiagnosticsLog.line("DOWNLOAD", "source=$currentProvider busy; trying ${remaining.first()} first")
+                    cleanupStagingForRetry(jobDir)
+                    onProgress(
+                        SpotiFlacTransferProgress(
+                            SpotiFlacStage.PROVIDERS,
+                            provider = currentProvider,
+                            detail = "${providerDisplay(currentProvider)}'s server is busy. Trying ${providerDisplay(remaining.first())} first…",
+                        ),
+                    )
+                    continue
+                }
+
                 if (errorType != "verification_required" && (looksBusy(response) || slowAtmos) && busyCount < BUSY_RETRY_MS.size) {
                     busyRetries[retryKey] = busyCount + 1
                     val waitMs = BUSY_RETRY_MS[busyCount]

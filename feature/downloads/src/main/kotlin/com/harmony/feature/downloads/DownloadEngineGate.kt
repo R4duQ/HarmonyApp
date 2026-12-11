@@ -56,6 +56,9 @@ internal object DownloadEngineGate {
     /** How many callers wait for the engine right now. */
     val waitingCount: Int get() = synchronized(lock) { waiting.size }
 
+    /** True when a foreground download holds or is waiting for the engine. */
+    val isBusyForBackground: Boolean get() = synchronized(lock) { holders != 0 || waiting.isNotEmpty() }
+
     suspend fun <T> run(albumTransfer: Boolean = false, parallel: Int = 1, block: suspend () -> T): T {
         val me = Waiter(albumTransfer, parallel.coerceAtLeast(1))
         // In line before the background is asked to leave, so it cannot slip back in.

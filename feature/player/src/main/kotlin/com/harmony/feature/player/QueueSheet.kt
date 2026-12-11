@@ -1215,7 +1215,8 @@ private fun stageLabel(c: OnlineCandidate): String = when (c.stage) {
     CandidateStage.QUEUED -> "In the queue"
     CandidateStage.NOT_AVAILABLE -> "Not available lossless"
     CandidateStage.NOT_VERIFIED -> "Not verified" + (c.detail?.let { " · $it" } ?: "")
-    CandidateStage.RETRY_LATER -> if (c.retryAtMillis != null) "Retrying soon" else "Gave up"
+    CandidateStage.RETRY_LATER -> (if (c.retryAtMillis != null) "Retrying soon" else "Gave up") +
+        (c.detail?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")
     CandidateStage.REJECTED_AUDIO -> "Rejected" + (c.detail?.let { " · $it" } ?: "")
     CandidateStage.HELD -> "Waiting" + (c.detail?.let { " · $it" } ?: "")
     CandidateStage.DROPPED -> if (c.detail == "skipped") "Skipped" else "Skipped artist"

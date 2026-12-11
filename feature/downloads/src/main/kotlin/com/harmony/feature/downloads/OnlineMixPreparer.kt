@@ -8,6 +8,7 @@ import android.os.SystemClock
 import com.harmony.core.datastore.SettingsRepository
 import com.harmony.domain.online.CandidatePreparer
 import com.harmony.domain.online.CatalogTrack
+import com.harmony.domain.online.OnlineMixCoordinator
 import com.harmony.domain.online.PrepareOutcome
 import com.harmony.domain.online.PreparedAudio
 import com.harmony.domain.playback.OnlineSongs
@@ -78,6 +79,9 @@ class OnlineMixPreparer @Inject constructor(
         cached(target, track)?.let { return@withContext PrepareOutcome.Ready(it) }
 
         held()?.let { return@withContext it }
+        if (DownloadEngineGate.isBusyForBackground) {
+            return@withContext PrepareOutcome.Held(OnlineMixCoordinator.ENGINE_BUSY_DETAIL, BUSY_RETRY_MS)
+        }
 
         val lead = track.artists.firstOrNull().orEmpty()
         val listed = try {
@@ -104,7 +108,7 @@ class OnlineMixPreparer @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: DownloadEngineBusyException) {
-            return@withContext PrepareOutcome.TemporaryError("the download engine is in use", BUSY_RETRY_MS)
+            return@withContext PrepareOutcome.Held(OnlineMixCoordinator.ENGINE_BUSY_DETAIL, BUSY_RETRY_MS)
         } catch (e: SpotiFlacException) {
             return@withContext OnlineSourceMatch.outcomeOf(e)
         } catch (e: IOException) {
@@ -175,7 +179,7 @@ class OnlineMixPreparer @Inject constructor(
             .apply { addAll(inFlight) }
 
     private companion object {
-        const val BUSY_RETRY_MS = 60_000L
+        const val BUSY_RETRY_MS = 8_000L
         /** Room for a hi-res download, its finalization and the move (as the album worker checks). */
         const val MIN_FREE_BYTES = 512L * 1024 * 1024
     }

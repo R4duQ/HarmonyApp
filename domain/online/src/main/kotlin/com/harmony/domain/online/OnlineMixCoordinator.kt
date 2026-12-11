@@ -509,11 +509,20 @@ class OnlineMixCoordinator(
             // answer, so the mix waits and asks again with that song, instead of turning
             // the whole list away one by one (and never asking again).
             val verify = s.candidates.firstOrNull { it.stage == CandidateStage.NOT_VERIFIED && it.retryAtMillis != null }
-            val next = if (verify != null) {
-                verify.takeIf { it.retryAtMillis!! <= now }
-            } else s.candidates.firstOrNull { c ->
-                c.stage == CandidateStage.FOUND ||
-                    ((c.stage == CandidateStage.RETRY_LATER || c.stage == CandidateStage.HELD) && c.retryAtMillis != null && c.retryAtMillis <= now)
+            // The download engine is serving the user's own download: wait for it to finish
+            // instead of burning through every waiting recommendation and spamming searches.
+            val engineHeld = s.candidates.firstOrNull {
+                it.stage == CandidateStage.HELD &&
+                    it.retryAtMillis != null &&
+                    it.detail.equals(ENGINE_BUSY_DETAIL, ignoreCase = true)
+            }
+            val next = when {
+                verify != null -> verify.takeIf { it.retryAtMillis!! <= now }
+                engineHeld != null -> engineHeld.takeIf { it.retryAtMillis!! <= now }
+                else -> s.candidates.firstOrNull { c ->
+                    c.stage == CandidateStage.FOUND ||
+                        ((c.stage == CandidateStage.RETRY_LATER || c.stage == CandidateStage.HELD) && c.retryAtMillis != null && c.retryAtMillis <= now)
+                }
             }
             if (next == null) {
                 val soonest = s.candidates.mapNotNull { c ->
@@ -761,6 +770,7 @@ class OnlineMixCoordinator(
         const val RETRY_BASE_MS = 30_000L
         const val HELD_RETRY_MS = 60_000L
         internal const val PLAYBACK_BUSY_DETAIL = "waiting for playback"
+        const val ENGINE_BUSY_DETAIL = "waiting for your download"
         /** How long the mix waits before asking again after a source wanted sign-in or a check. */
         const val VERIFY_RETRY_MS = 3 * 60_000L
         const val IDENTIFY_TTL_MS = 7 * 24 * 3_600_000L
