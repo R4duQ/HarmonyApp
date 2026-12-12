@@ -311,9 +311,10 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 downloadExclusive(track, outputFormat, requestOwner, onProgress)
             }
         }
+        val askedAt = SystemClock.elapsedRealtime()
         return DownloadEngineGate.run(albumWork, parallel = if (albumWork) parallelDownloads else 1) {
             adoptProviderUpdate()
-            downloadExclusive(track, outputFormat, requestOwner, onProgress)
+            downloadExclusive(track, outputFormat, requestOwner, onProgress, queuedMs = SystemClock.elapsedRealtime() - askedAt)
         }
     }
 
@@ -331,9 +332,11 @@ class SpotiFlacDownloadEngine @Inject constructor(
         onProgress: (SpotiFlacTransferProgress) -> Unit,
     ): SpotiFlacDownloadedFile {
         val albumWork = requestOwner in ALBUM_OWNERS
+        val askedAt = SystemClock.elapsedRealtime()
         return DownloadEngineGate.run(albumWork, parallel = if (albumWork) parallelDownloads else 1) {
             adoptProviderUpdate()
-            downloadExclusive(track, SpotiFlacOutputFormat.FLAC_LOSSLESS, requestOwner, onProgress, DolbyRequest(canDecode))
+            downloadExclusive(track, SpotiFlacOutputFormat.FLAC_LOSSLESS, requestOwner, onProgress, DolbyRequest(canDecode),
+                queuedMs = SystemClock.elapsedRealtime() - askedAt)
         }
     }
 
@@ -350,9 +353,11 @@ class SpotiFlacDownloadEngine @Inject constructor(
         onProgress: (SpotiFlacTransferProgress) -> Unit,
     ): SpotiFlacDownloadedFile {
         val albumWork = requestOwner in ALBUM_OWNERS
+        val askedAt = SystemClock.elapsedRealtime()
         return DownloadEngineGate.run(albumWork, parallel = if (albumWork) parallelDownloads else 1) {
             adoptProviderUpdate()
-            downloadExclusive(track, SpotiFlacOutputFormat.FLAC_LOSSLESS, requestOwner, onProgress, DolbyRequest(canDecode, atmosOnly = true))
+            downloadExclusive(track, SpotiFlacOutputFormat.FLAC_LOSSLESS, requestOwner, onProgress, DolbyRequest(canDecode, atmosOnly = true),
+                queuedMs = SystemClock.elapsedRealtime() - askedAt)
         }
     }
 
@@ -418,6 +423,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
         track: IdentifiedTrack, outputFormat: SpotiFlacOutputFormat, requestOwner: SpotiFlacRequestOwner,
         onProgress: (SpotiFlacTransferProgress) -> Unit,
         dolby: DolbyRequest? = null,
+        queuedMs: Long = 0L,
     ): SpotiFlacDownloadedFile = coroutineScope {
         require(track.title.isNotBlank() || track.sourceTitle.isNotBlank()) {
             "SpotiFLAC needs a track title before it can resolve a lossless source."
@@ -425,6 +431,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
 
         val timeline = DownloadTimeline(SystemClock::elapsedRealtime)
         timeline.coldStart = !initialized
+        timeline.add(DownloadTimeline.Phase.WAIT, queuedMs)
         val requestsBefore = hostRequests.get()
         ensureNetworkAvailable()
         onProgress(SpotiFlacTransferProgress(SpotiFlacStage.PREPARING))
@@ -574,7 +581,10 @@ class SpotiFlacDownloadEngine @Inject constructor(
 
             val provider = response.optString("service").takeIf(String::isNotBlank)
                 ?: response.optString("provider").takeIf(String::isNotBlank)
-            val qualityLimitedFile = if (outputFormat.isLosslessOutput) {
+            // The provider plan applies the ceiling to the file it validates and marks it
+            // (HARMONY_VALIDATED_FILE_PATH); only an unmarked file still needs it here.
+            val alreadyLimited = response.optString(HARMONY_VALIDATED_FILE_PATH).isNotBlank()
+            val qualityLimitedFile = if (outputFormat.isLosslessOutput && !alreadyLimited) {
                 enforceFlacQualityLimit(file, jobDir, outputFormat, provider, onProgress)
             } else {
                 file
@@ -1388,7 +1398,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
         var ac4NotFinished: String? = null
 
         try {
-            awaitGatewayCooldownIfNeeded(onProgress)
+            current.timeline.measure(DownloadTimeline.Phase.WAIT) { awaitGatewayCooldownIfNeeded(onProgress) }
             // IMPORTANT: never disable/unload extensions while a download plan is
             // running. In an earlier build Harmony used setExtensionEnabledByID(false/true)
             // between attempts. SpotiFLAC's provider registry is runtime-backed;
@@ -1836,7 +1846,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     if (gatewayRateLimitRetries < MAX_GATEWAY_RATE_LIMIT_AUTO_RETRIES) {
                         val waitSeconds = registerGatewayCooldown(response, gatewayRateLimitRetries)
                         gatewayRateLimitRetries++
-                        cleanupStagingForRetry(jobDir)
+                        cleanupStagingForRetry(jobDir, sameSource = true)
                         onProgress(
                             SpotiFlacTransferProgress(
                                 SpotiFlacStage.PROVIDERS,
@@ -1844,7 +1854,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                                 detail = "SpotiFLAC gateway rate limit reached. Waiting ${waitSeconds}s before one paced retry…",
                             ),
                         )
-                        awaitGatewayCooldownIfNeeded(onProgress)
+                        current.timeline.measure(DownloadTimeline.Phase.WAIT) { awaitGatewayCooldownIfNeeded(onProgress) }
                         continue
                     }
                 }
@@ -1862,7 +1872,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     busyRetries[retryKey] = busyCount + 1
                     val waitMs = BUSY_RETRY_MS[busyCount]
                     DiagnosticsLog.line("DOWNLOAD", "source=$currentProvider ${if (slowAtmos) "slow" else "busy"}; asking again in ${waitMs / 1000}s")
-                    cleanupStagingForRetry(jobDir)
+                    cleanupStagingForRetry(jobDir, sameSource = true)
                     onProgress(
                         SpotiFlacTransferProgress(
                             SpotiFlacStage.PROVIDERS,
@@ -1874,7 +1884,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                             },
                         ),
                     )
-                    delay(waitMs)
+                    current.timeline.measure(DownloadTimeline.Phase.WAIT) { delay(waitMs) }
                     continue
                 }
 
@@ -1903,7 +1913,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     // only stale: Mornye made a new one without a check. Ask the same source again
                     // instead of passing it over for this song.
                     if (pendingAuth != null && !pendingAuth.pending && sessionRenewed.add(currentProvider)) {
-                        cleanupStagingForRetry(jobDir)
+                        cleanupStagingForRetry(jobDir, sameSource = true)
                         onProgress(
                             SpotiFlacTransferProgress(
                                 SpotiFlacStage.PROVIDERS,
@@ -3575,7 +3585,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
             put("source_codec", probe.effectiveCodec)
             put("lossless_source", probe.isLosslessSource)
             put("source_size", source.length())
-            put("host_finalizer", "v1.1.0-isolated-ffmpeg-source-fallback")
+            put("host_finalizer", "v1.2.0-harmony-converter-first")
             put("device_manufacturer", Build.MANUFACTURER)
             put("device_model", Build.MODEL)
             put("android_sdk", Build.VERSION.SDK_INT)
@@ -3588,177 +3598,69 @@ class SpotiFlacDownloadEngine @Inject constructor(
             return@withContext LosslessFinalizationResult(null, diagnostic)
         }
 
-        // Direct FFmpeg needs shared libraries from both bundled archives,
-        // but not Python/yt-dlp initialization. Use a verified private layout.
-        val initFailure = runCatching {
-            prepareFfmpegRuntime()
-        }.exceptionOrNull()
-        if (initFailure != null) {
-            diagnostic.put("success", false)
-            diagnostic.put("reason", "FFmpeg initialization failed")
-            diagnostic.put("error", initFailure.message ?: initFailure.javaClass.simpleName)
-            return@withContext LosslessFinalizationResult(null, diagnostic)
-        }
-
         val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-        val executable = listOf(
-            File(nativeDir, "libffmpeg.so"),
-            File(nativeDir, "libffmpeg.bin.so"),
-        ).firstOrNull { it.isFile }
-        if (executable == null) {
-            diagnostic.put("success", false)
-            diagnostic.put("reason", "bundled FFmpeg executable not found")
-            diagnostic.put("native_library_dir", nativeDir.absolutePath)
-            return@withContext LosslessFinalizationResult(null, diagnostic)
-        }
-
-        diagnostic.put("ffmpeg_binary", executable.name)
-        diagnostic.put("ffmpeg_binary_size", executable.length())
-        diagnostic.put("ffmpeg_binary_can_execute_before", executable.canExecute())
-        if (!executable.canExecute()) {
-            runCatching { executable.setExecutable(true, false) }
-        }
-        diagnostic.put("ffmpeg_binary_can_execute", executable.canExecute())
         diagnostic.put("native_library_dir", nativeDir.absolutePath)
-
         val attempts = JSONArray()
         diagnostic.put("attempts", attempts)
-
-        // Prefer FFmpeg's own libraries. Keep the wrapper's historical linker
-        // environments as bounded fallbacks, not as phone-model assumptions.
-        val selfTests = JSONArray()
-        diagnostic.put("ffmpeg_self_tests", selfTests)
-        var selectedEnvironment = FfmpegEnvironmentProfile.ISOLATED
-        var selfTest: FfmpegProcessResult? = null
-        for (profile in FfmpegEnvironmentProfile.entries) {
-            val selfTestLog = File(jobDir, "harmony-ffmpeg-selftest-${profile.id}.log").also { it.delete() }
-            val candidate = runFfmpegProcess(
-                command = listOf(executable.absolutePath, "-hide_banner", "-version"),
-                log = selfTestLog,
-                nativeDir = nativeDir,
-                timeoutSeconds = 20L,
-                environmentProfile = profile,
-            )
-            selfTests.put(candidate.toJson("self-test").apply { put("environment_profile", profile.id) })
-            runCatching { selfTestLog.delete() }
-            if (candidate.success) {
-                selectedEnvironment = profile
-                selfTest = candidate
-                break
-            }
-        }
-        diagnostic.put("ffmpeg_environment_profile", selectedEnvironment.id)
-        if (selfTest?.success != true) {
-            diagnostic.put("success", false)
-            diagnostic.put("reason", "bundled FFmpeg failed its launch self-test on this device")
-            return@withContext LosslessFinalizationResult(null, diagnostic)
-        }
-
         fun freshOutput(): File = File(jobDir, "harmony-finalized-${UUID.randomUUID()}.flac").also { it.delete() }
 
-        // A FLAC elementary stream wrapped by MP4 does not need audio transcoding.
-        // First try a bit-exact remux so the FLAC frames are preserved exactly.
-        if (probe.effectiveCodec == "flac") {
-            val output = freshOutput()
-            val log = File(jobDir, "harmony-ffmpeg-remux.log").also { it.delete() }
-            val command = listOf(
-                executable.absolutePath,
-                "-v", "error", "-xerror", "-nostdin", "-hide_banner", "-y",
-                "-i", source.absolutePath,
-                "-map", "0:a:0", "-vn", "-sn", "-dn",
-                "-c:a", "copy",
-                "-f", "flac",
-                output.absolutePath,
-            )
-            val attempt = runFfmpegProcess(
-                command, log, nativeDir, LOSSLESS_FINALIZER_TIMEOUT_SECONDS, selectedEnvironment,
-            )
-            val attemptJson = attempt.toJson("flac-stream-copy-remux").apply {
-                put("environment_profile", selectedEnvironment.id)
-                put("command_policy", "bit-exact FLAC stream copy from MP4/M4A to native FLAC")
-                put("output_exists", output.isFile)
-                put("output_size", if (output.isFile) output.length() else 0L)
-                put("native_flac", output.isFile && hasNativeFlacSignature(output))
-            }
-            attempts.put(attemptJson)
-            runCatching { log.delete() }
-            if (attempt.success && output.isFile && output.length() >= 42L && hasNativeFlacSignature(output)) {
-                diagnostic.put("success", true)
-                diagnostic.put("method", "flac-stream-copy-remux")
-                diagnostic.put("output_size", output.length())
-                diagnostic.put("final_magic", "66 4C 61 43")
-                if (source.absolutePath != output.absolutePath) runCatching { source.delete() }
-                return@withContext LosslessFinalizationResult(output, diagnostic)
-            }
-            runCatching { output.delete() }
+        // A FLAC stream wrapped in MP4 needs no transcoding: a bit-exact remux keeps
+        // its frames exactly. ALAC (or a remux that failed) is decoded and encoded as
+        // native FLAC at level 8, still lossless: this runs only after the source
+        // codec was classified as FLAC or ALAC.
+        val methods = buildList {
+            if (probe.effectiveCodec == "flac") add("flac-stream-copy-remux" to listOf("-c:a", "copy"))
+            add("lossless-flac-encode" to listOf("-c:a", "flac", "-compression_level", "8"))
         }
-
-        // Match SpotiFLAC Mobile's documented local M4A->FLAC path as closely as
-        // practical: decode only the audio stream and encode native FLAC at level 8.
-        // This remains lossless because we enter this branch only after the source
-        // codec has been classified as FLAC or ALAC.
-        val output = freshOutput()
-        val log = File(jobDir, "harmony-ffmpeg-flac-encode.log").also { it.delete() }
-        val command = listOf(
-            executable.absolutePath,
-            "-v", "error", "-xerror", "-nostdin", "-hide_banner", "-y",
-            "-i", source.absolutePath,
-            "-map", "0:a:0", "-vn", "-sn", "-dn",
-            "-c:a", "flac", "-compression_level", "8",
-            "-f", "flac",
-            output.absolutePath,
+        var last: FfmpegProcessResult? = null
+        var launched = false
+        for (launch in converterLaunches()) {
+            launched = true
+            for ((method, codecArguments) in methods) {
+                val output = freshOutput()
+                val log = File(jobDir, "harmony-ffmpeg-$method-${launch.id}.log").also { it.delete() }
+                val attempt = runFfmpegProcess(
+                    listOf(
+                        launch.executable.absolutePath, "-v", "error", "-xerror", "-nostdin", "-hide_banner", "-y",
+                        "-i", source.absolutePath, "-map", "0:a:0", "-vn", "-sn", "-dn",
+                    ) + codecArguments + listOf("-f", "flac", output.absolutePath),
+                    log, nativeDir, LOSSLESS_FINALIZER_TIMEOUT_SECONDS, launch.profile,
+                )
+                runCatching { log.delete() }
+                last = attempt
+                val nativeFlac = output.isFile && output.length() >= 42L && hasNativeFlacSignature(output)
+                attempts.put(attempt.toJson(method).apply {
+                    put("converter", launch.id)
+                    put("output_exists", output.isFile)
+                    put("output_size", if (output.isFile) output.length() else 0L)
+                    put("native_flac", nativeFlac)
+                })
+                if (attempt.success && nativeFlac) {
+                    diagnostic.put("success", true)
+                    diagnostic.put("method", method)
+                    diagnostic.put("converter", launch.id)
+                    diagnostic.put("output_size", output.length())
+                    diagnostic.put("final_magic", "66 4C 61 43")
+                    if (source.absolutePath != output.absolutePath) runCatching { source.delete() }
+                    return@withContext LosslessFinalizationResult(output, diagnostic)
+                }
+                runCatching { output.delete() }
+                // A converter that cannot even start will not run the next method either.
+                if (attempt.startError != null) break
+            }
+        }
+        diagnostic.put("success", false)
+        diagnostic.put(
+            "reason",
+            when {
+                !launched -> "no audio converter is installed"
+                last?.timedOut == true -> "FFmpeg finalization timed out"
+                last?.startError != null -> "could not start the audio converter"
+                last?.exitCode != 0 -> "FFmpeg returned a non-zero exit code"
+                else -> "final output did not contain native fLaC bytes"
+            },
         )
-        var attempt = runFfmpegProcess(
-            command, log, nativeDir, LOSSLESS_FINALIZER_TIMEOUT_SECONDS, selectedEnvironment,
-        )
-        var usedEnvironment = selectedEnvironment
-        for (alternate in FfmpegEnvironmentProfile.entries.filter { it != selectedEnvironment }) {
-            if (attempt.success) break
-            val retryLog = File(jobDir, "harmony-ffmpeg-flac-encode-${alternate.id}.log").also { it.delete() }
-            val retry = runFfmpegProcess(
-                command, retryLog, nativeDir, LOSSLESS_FINALIZER_TIMEOUT_SECONDS, alternate,
-            )
-            attempts.put(retry.toJson("lossless-flac-encode-retry").apply {
-                put("environment_profile", alternate.id)
-                put("command_policy", "same lossless FLAC encode retried with alternate Android linker environment")
-            })
-            runCatching { retryLog.delete() }
-            if (retry.success) {
-                attempt = retry
-                usedEnvironment = alternate
-            }
-        }
-        val attemptJson = attempt.toJson("lossless-flac-encode").apply {
-            put("environment_profile", usedEnvironment.id)
-            put("command_policy", "lossless decode/re-encode to native FLAC; no lossy source codecs allowed")
-            put("output_exists", output.isFile)
-            put("output_size", if (output.isFile) output.length() else 0L)
-            put("native_flac", output.isFile && hasNativeFlacSignature(output))
-        }
-        attempts.put(attemptJson)
-        runCatching { log.delete() }
-
-        if (!attempt.success || !output.isFile || output.length() < 42L || !hasNativeFlacSignature(output)) {
-            runCatching { output.delete() }
-            diagnostic.put("success", false)
-            diagnostic.put(
-                "reason",
-                when {
-                    attempt.timedOut -> "FFmpeg finalization timed out"
-                    attempt.startError != null -> "could not start bundled FFmpeg"
-                    attempt.exitCode != 0 -> "FFmpeg returned a non-zero exit code"
-                    else -> "final output did not contain native fLaC bytes"
-                },
-            )
-            return@withContext LosslessFinalizationResult(null, diagnostic)
-        }
-
-        diagnostic.put("success", true)
-        diagnostic.put("method", "lossless-flac-encode")
-        diagnostic.put("output_size", output.length())
-        diagnostic.put("final_magic", "66 4C 61 43")
-        if (source.absolutePath != output.absolutePath) runCatching { source.delete() }
-        LosslessFinalizationResult(output, diagnostic)
+        LosslessFinalizationResult(null, diagnostic)
     }
 
     /** Enforce the output ceiling even when an extension ignores the requested quality. */
@@ -3778,38 +3680,24 @@ class SpotiFlacDownloadEngine @Inject constructor(
             provider = provider,
             detail = "Reducing ${sourceSpec.label} to ${target.bitDepth}-bit / ${target.sampleRateHz / 1000.0} kHz…",
         ))
-        try {
-            prepareFfmpegRuntime()
-        } catch (failure: Exception) {
-            throw SpotiFlacException(
-                "FFmpeg could not initialize to apply the selected quality limit.",
-                "flac_quality_limit_failed", cause = failure, provider = provider,
-                technicalDetails = failure.stackTraceToString(),
-            )
-        }
         val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-        val executable = listOf(File(nativeDir, "libffmpeg.so"), File(nativeDir, "libffmpeg.bin.so"))
-            .firstOrNull { it.isFile && it.length() > 0L }
-            ?: throw SpotiFlacException("FFmpeg is missing; the selected FLAC quality limit could not be applied.", "flac_quality_limit_failed")
-        if (!executable.canExecute()) executable.setExecutable(true, false)
-
         val output = File(jobDir, "harmony-quality-${UUID.randomUUID()}.flac")
         val diagnostics = JSONArray()
-        // Keep provider text tags and any attached cover before Harmony enriches them.
-        val command = listOf(
-            executable.absolutePath, "-v", "error", "-xerror", "-nostdin", "-hide_banner", "-y",
-            "-i", source.absolutePath,
-            "-map", "0:a:0", "-map", "0:v?", "-map_metadata", "0", "-c:v", "copy",
-        ) + target.encoderArguments() + listOf("-f", "flac", output.absolutePath)
-        for (environment in FfmpegEnvironmentProfile.entries) {
-            val log = File(jobDir, "harmony-quality-${environment.id}.log")
-            val attempt = runFfmpegProcess(command, log, nativeDir, LOSSLESS_FINALIZER_TIMEOUT_SECONDS, environment)
+        for (launch in converterLaunches()) {
+            // Keep provider text tags and any attached cover before Harmony enriches them.
+            val command = listOf(
+                launch.executable.absolutePath, "-v", "error", "-xerror", "-nostdin", "-hide_banner", "-y",
+                "-i", source.absolutePath,
+                "-map", "0:a:0", "-map", "0:v?", "-map_metadata", "0", "-c:v", "copy",
+            ) + target.encoderArguments() + listOf("-f", "flac", output.absolutePath)
+            val log = File(jobDir, "harmony-quality-${launch.id}.log")
+            val attempt = runFfmpegProcess(command, log, nativeDir, LOSSLESS_FINALIZER_TIMEOUT_SECONDS, launch.profile)
             val validation = if (attempt.success) runCatching {
                 verifyFlacSignature(output)
                 SpotiFlacQualityPolicy.validateConversion(sourceSpec, SpotiFlacQualityPolicy.read(output), target)
             } else null
             diagnostics.put(attempt.toJson("flac-quality-limit").apply {
-                put("environment", environment.id)
+                put("converter", launch.id)
                 put("validation_error", validation?.exceptionOrNull()?.message.orEmpty())
             })
             log.delete()
@@ -3818,6 +3706,12 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 return@withContext output
             }
             output.delete()
+        }
+        if (diagnostics.length() == 0) {
+            throw SpotiFlacException(
+                "No audio converter is installed; the selected FLAC quality limit could not be applied.",
+                "flac_quality_limit_failed", provider = provider,
+            )
         }
         throw SpotiFlacException(
             message = "The lossless source downloaded, but Harmony could not apply ${format.label}. The file was not imported.",
@@ -3856,23 +3750,49 @@ class SpotiFlacDownloadEngine @Inject constructor(
         )
     }
 
+    /** One way to run a conversion: the executable and, for yt-dlp's FFmpeg, its library profile. */
+    private class ConverterLaunch(val executable: File, val profile: FfmpegEnvironmentProfile?) {
+        val id: String get() = profile?.id?.let { "ffmpeg-$it" } ?: "harmony-flac"
+    }
+
+    /**
+     * Harmony's own converter (libharmony_flac.so: FLAC, ALAC, MP3, built for
+     * 16 KB pages, nothing to unpack) first; yt-dlp's FFmpeg, unpacked on first
+     * use, only when that one is missing or fails. Lazy: the FFmpeg runtime is
+     * prepared only if the caller asks past the first converter.
+     */
+    private fun converterLaunches(): Sequence<ConverterLaunch> = sequence {
+        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
+        SpotiFlacConverters.harmonyConverter(nativeDir)?.let { yield(ConverterLaunch(it, null)) }
+        val ffmpeg = runCatching {
+            prepareFfmpegRuntime()
+            SpotiFlacConverters.ytdlpFfmpeg(nativeDir)
+        }.getOrNull() ?: return@sequence
+        FfmpegEnvironmentProfile.entries.forEach { yield(ConverterLaunch(ffmpeg, it)) }
+    }
+
     private suspend fun runFfmpegProcess(
         command: List<String>,
         log: File,
         nativeDir: File,
         timeoutSeconds: Long,
-        environmentProfile: FfmpegEnvironmentProfile = FfmpegEnvironmentProfile.ISOLATED,
+        /** yt-dlp's FFmpeg needs its unpacked libraries; null is Harmony's own converter, which needs none. */
+        environmentProfile: FfmpegEnvironmentProfile? = FfmpegEnvironmentProfile.ISOLATED,
     ): FfmpegProcessResult {
         val process = runCatching {
             ProcessBuilder(command)
                 .redirectErrorStream(true)
                 .redirectOutput(log)
                 .apply {
-                    SpotiFlacFfmpegEnvironment.configure(
-                        environment(),
-                        checkNotNull(ffmpegPackagesDir) { "FFmpeg libraries were not prepared" },
-                        nativeDir, context.cacheDir, environmentProfile,
-                    )
+                    if (environmentProfile != null) {
+                        SpotiFlacFfmpegEnvironment.configure(
+                            environment(),
+                            checkNotNull(ffmpegPackagesDir) { "FFmpeg libraries were not prepared" },
+                            nativeDir, context.cacheDir, environmentProfile,
+                        )
+                    } else {
+                        environment()["TMPDIR"] = context.cacheDir.absolutePath
+                    }
                 }
                 .start()
         }.getOrElse { failure ->
@@ -4129,91 +4049,57 @@ class SpotiFlacDownloadEngine @Inject constructor(
     ): File = withContext(Dispatchers.IO) {
         verifyFlacSignature(source)
 
-        val initFailure = runCatching {
-            prepareFfmpegRuntime()
-        }.exceptionOrNull()
-        if (initFailure != null) {
-            throw SpotiFlacException(
-                message = "Harmony could not initialize the bundled FFmpeg encoder for MP3 320 kbps.",
-                errorType = "mp3_encoder_unavailable",
-                cause = initFailure,
-                technicalDetails = initFailure.stackTraceToString(),
-            )
-        }
-
         val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-        val executable = listOf(
-            File(nativeDir, "libffmpeg.so"),
-            File(nativeDir, "libffmpeg.bin.so"),
-        ).firstOrNull { it.isFile }
-            ?: throw SpotiFlacException(
-                message = "Harmony could not find the bundled FFmpeg encoder required for MP3 output.",
-                errorType = "mp3_encoder_unavailable",
-                technicalDetails = "native_library_dir=${nativeDir.absolutePath}",
-            )
-
         fun freshOutput(): File = File(jobDir, "harmony-spotiflac-${UUID.randomUUID()}.mp3").also { it.delete() }
         val diagnostics = JSONArray()
 
-        // First preserve text metadata and an attached cover stream when the
-        // source FLAC exposes one. The optional video map means tracks without
-        // embedded art use the same command successfully.
-        val withArtwork = freshOutput()
-        val artworkLog = File(jobDir, "harmony-ffmpeg-mp3-artwork.log").also { it.delete() }
-        val artworkAttempt = runFfmpegProcess(
-            command = listOf(
-                executable.absolutePath,
-                "-v", "error", "-xerror", "-nostdin", "-hide_banner", "-y",
-                "-i", source.absolutePath,
-                "-map", "0:a:0", "-map", "0:v?",
-                "-map_metadata", "0",
-                "-c:a", "libmp3lame", "-b:a", "320k",
-                "-c:v", "copy",
-                "-id3v2_version", "3", "-write_id3v1", "1",
-                "-f", "mp3",
-                withArtwork.absolutePath,
-            ),
-            log = artworkLog,
-            nativeDir = nativeDir,
-            timeoutSeconds = MP3_ENCODER_TIMEOUT_SECONDS,
+        // First keep text metadata and an attached cover stream when the source
+        // FLAC has one (the optional video map makes the same command work
+        // without art). Some FFmpeg/device builds reject an attached picture in
+        // the MP3 muxer, so audio + text metadata alone is the second try. Each
+        // runs with every converter (converterLaunches), as the FLAC quality
+        // limit does, so a phone where one cannot run still gets its MP3.
+        val variants = listOf(
+            "mp3-320-with-artwork" to listOf("-map", "0:a:0", "-map", "0:v?", "-map_metadata", "0",
+                "-c:a", "libmp3lame", "-b:a", "320k", "-c:v", "copy"),
+            "mp3-320-audio-only" to listOf("-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "0",
+                "-c:a", "libmp3lame", "-b:a", "320k"),
         )
-        diagnostics.put(artworkAttempt.toJson("mp3-320-with-artwork"))
-        runCatching { artworkLog.delete() }
-        if (artworkAttempt.success && verifyMp3Container(withArtwork) == null) {
-            runCatching { source.delete() }
-            return@withContext withArtwork
+        var validationError: String? = "FFmpeg did not complete successfully"
+        var launched = false
+        for (launch in converterLaunches()) {
+            launched = true
+            for ((stage, arguments) in variants) {
+                val output = freshOutput()
+                val log = File(jobDir, "harmony-ffmpeg-$stage-${launch.id}.log").also { it.delete() }
+                val attempt = runFfmpegProcess(
+                    command = listOf(launch.executable.absolutePath, "-v", "error", "-xerror", "-nostdin", "-hide_banner", "-y",
+                        "-i", source.absolutePath) + arguments +
+                        listOf("-id3v2_version", "3", "-write_id3v1", "1", "-f", "mp3", output.absolutePath),
+                    log = log,
+                    nativeDir = nativeDir,
+                    timeoutSeconds = MP3_ENCODER_TIMEOUT_SECONDS,
+                    environmentProfile = launch.profile,
+                )
+                diagnostics.put(attempt.toJson(stage).apply { put("converter", launch.id) })
+                runCatching { log.delete() }
+                val error = if (attempt.success) verifyMp3Container(output) else "FFmpeg did not complete successfully"
+                if (error == null) {
+                    runCatching { source.delete() }
+                    return@withContext output
+                }
+                validationError = error
+                runCatching { output.delete() }
+                if (attempt.startError != null) break
+            }
         }
-        runCatching { withArtwork.delete() }
-
-        // Some FFmpeg/device builds reject an attached picture in the MP3 muxer.
-        // Retry audio + text metadata only rather than failing the whole download.
-        val audioOnly = freshOutput()
-        val audioLog = File(jobDir, "harmony-ffmpeg-mp3-audio.log").also { it.delete() }
-        val audioAttempt = runFfmpegProcess(
-            command = listOf(
-                executable.absolutePath,
-                "-v", "error", "-xerror", "-nostdin", "-hide_banner", "-y",
-                "-i", source.absolutePath,
-                "-map", "0:a:0", "-vn", "-sn", "-dn",
-                "-map_metadata", "0",
-                "-c:a", "libmp3lame", "-b:a", "320k",
-                "-id3v2_version", "3", "-write_id3v1", "1",
-                "-f", "mp3",
-                audioOnly.absolutePath,
-            ),
-            log = audioLog,
-            nativeDir = nativeDir,
-            timeoutSeconds = MP3_ENCODER_TIMEOUT_SECONDS,
-        )
-        diagnostics.put(audioAttempt.toJson("mp3-320-audio-only"))
-        runCatching { audioLog.delete() }
-
-        val validationError = if (audioAttempt.success) verifyMp3Container(audioOnly) else "FFmpeg did not complete successfully"
-        if (audioAttempt.success && validationError == null) {
-            runCatching { source.delete() }
-            return@withContext audioOnly
+        if (!launched) {
+            throw SpotiFlacException(
+                message = "Harmony could not find an audio converter for MP3 output.",
+                errorType = "mp3_encoder_unavailable",
+                technicalDetails = "native_library_dir=${nativeDir.absolutePath}",
+            )
         }
-        runCatching { audioOnly.delete() }
 
         throw SpotiFlacException(
             message = "The lossless source downloaded correctly, but Harmony could not create a valid MP3 320 kbps file.",
@@ -4307,9 +4193,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
         return text.startsWith("{") || text.startsWith("[")
     }
 
-    private fun cleanupStagingForRetry(jobDir: File) {
-        jobDir.listFiles()?.forEach { child -> runCatching { child.deleteRecursively() } }
-    }
+    private fun cleanupStagingForRetry(jobDir: File, sameSource: Boolean = false) =
+        SpotiFlacStaging.clearForRetry(jobDir, sameSource)
 
     private fun buildAudioFailureDetails(
         providerId: String?,

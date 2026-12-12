@@ -46,7 +46,9 @@ data class DownloadOutcome(
  * download logic and pushes a reduced snapshot in. If that ViewModel is
  * cleared mid-transfer the job dies with it, which is why [clear] is
  * called from `onCleared` — a banner for a download that is no longer running
- * would be worse than no banner.
+ * would be worse than no banner. The download queue's worker publishes its own
+ * running song ([com.harmony.feature.downloads.queue.QueueBanner]), so a queued
+ * download keeps its banner after the screen is gone.
  */
 @Singleton
 class DownloadStatusCenter @Inject constructor() {

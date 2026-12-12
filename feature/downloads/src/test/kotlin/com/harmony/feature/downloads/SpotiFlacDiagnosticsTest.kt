@@ -96,10 +96,24 @@ class SpotiFlacDiagnosticsTest {
 
         val line = timeline.summary("harmony-123e4567-e89b-12d3-a456-426614174000", "imported")
         assertEquals(
-            "DOWNLOAD job=426614174000 outcome=imported cold=true init=1800ms resolve=700ms first_byte=2500ms " +
+            "DOWNLOAD job=426614174000 outcome=imported cold=true wait=0ms init=1800ms resolve=700ms first_byte=2500ms " +
                 "transfer=10000ms finalize=400ms import=250ms calls=1 retries=0 host_requests=3 received=30000000 resumed=0 resent=0",
             line,
         )
+    }
+
+    @Test fun waitingIsCountedApartFromFetching() {
+        var now = 0L
+        val timeline = DownloadTimeline { now }
+        timeline.add(DownloadTimeline.Phase.WAIT, 4_000) // in line behind another download
+        timeline.callStarted()
+        now += 1_000
+        timeline.callEnded()
+        timeline.measure(DownloadTimeline.Phase.WAIT) { now += 5_000 } // a busy source's pause
+        timeline.measure(DownloadTimeline.Phase.WAIT) { now += 15_000 }
+        assertEquals(24_000, timeline.millis(DownloadTimeline.Phase.WAIT))
+        assertEquals(1_000, timeline.millis(DownloadTimeline.Phase.FIRST_BYTE))
+        assertTrue("wait=24000ms" in timeline.summary("job", "failed"))
     }
 
     @Test fun retriesResumedAndRetransmittedBytesAreCounted() {

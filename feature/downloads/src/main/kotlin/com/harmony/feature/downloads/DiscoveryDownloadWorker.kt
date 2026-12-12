@@ -72,7 +72,7 @@ class DiscoveryDownloadWorker @AssistedInject constructor(
                 val detail = "${index + 1}/$total · ${song.title}"
                 DiscoveryTransferProgress.report(snapshot.id, song.key, song.title, null)
                 (applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-                    .notify(NOTIFICATION, notification(snapshot.name, detail).notification)
+                    .notify(DownloadNotificationIds.DISCOVERY, notification(snapshot.name, detail).notification)
                 publisher.publishActive(ActiveDownload(snapshot.name, source.name, detail))
                 try {
                     // One track is staged at a time; allow for hi-res input plus transcoding and publishing.
@@ -204,9 +204,9 @@ class DiscoveryDownloadWorker @AssistedInject constructor(
                 val outcome = dolby.fetch(track, savedUri, name, emptyList(), SpotiFlacRequestOwner.DISCOVERY_DOWNLOAD) { p ->
                     publisher.publishActive(ActiveDownload(song.title, "SpotiFLAC", p.detail ?: "Dolby Atmos version…", p.fraction))
                 }
-                android.util.Log.i("HarmonyDolby", "${song.title}: ${outcome.note}")
+                outcome.note?.let { android.util.Log.i("HarmonyDolby", "${song.title}: $it") }
             }
-        } finally { staged?.delete() }
+        } finally { staged?.let(SpotiFlacStaging::discardHandedOff) }
     }
 
     private fun notification(title: String, text: String): ForegroundInfo {
@@ -217,12 +217,11 @@ class DiscoveryDownloadWorker @AssistedInject constructor(
             .setContentTitle(title).setContentText(text).setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
             .setContentIntent(launch?.let { PendingIntent.getActivity(applicationContext, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) })
             .addAction(android.R.drawable.ic_media_pause, "Pause", WorkManager.getInstance(applicationContext).createCancelPendingIntent(id)).build()
-        return ForegroundInfo(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        return ForegroundInfo(DownloadNotificationIds.DISCOVERY, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
     companion object {
         const val WORK = "harmony-discover-playlist-download"
         private const val CHANNEL = "harmony_discover_downloads"
-        private const val NOTIFICATION = 7847
         fun request(batch: DiscoveryBatch, wifi: Boolean) = OneTimeWorkRequestBuilder<DiscoveryDownloadWorker>()
             .setInputData(Data.Builder().putString("batch", batch.id).putString("source", batch.source).putString("format", batch.format).build())
             .setConstraints(Constraints.Builder().setRequiresStorageNotLow(true).setRequiredNetworkType(

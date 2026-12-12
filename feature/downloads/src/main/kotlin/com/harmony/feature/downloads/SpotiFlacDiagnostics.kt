@@ -77,7 +77,8 @@ internal object SpotiFlacRedaction {
  * that resolution.
  */
 internal class DownloadTimeline(private val now: () -> Long) {
-    enum class Phase { INIT, RESOLVE, FIRST_BYTE, TRANSFER, FINALIZE, IMPORT }
+    /** [WAIT]: in line for the engine, a busy source's pause, the gateway's cooldown: time nothing is fetched. */
+    enum class Phase { WAIT, INIT, RESOLVE, FIRST_BYTE, TRANSFER, FINALIZE, IMPORT }
 
     private val durations = EnumMap<Phase, Long>(Phase::class.java)
 
@@ -177,9 +178,9 @@ internal class DownloadTimeline(private val now: () -> Long) {
     /** One line: no titles, no hosts, no URLs. */
     @Synchronized fun summary(jobId: String, outcome: String): String = String.format(
         Locale.US,
-        "DOWNLOAD job=%s outcome=%s cold=%s init=%dms resolve=%dms first_byte=%dms transfer=%dms finalize=%dms " +
+        "DOWNLOAD job=%s outcome=%s cold=%s wait=%dms init=%dms resolve=%dms first_byte=%dms transfer=%dms finalize=%dms " +
             "import=%dms calls=%d retries=%d host_requests=%d received=%d resumed=%d resent=%d",
-        jobId.takeLast(12), outcome, coldStart,
+        jobId.takeLast(12), outcome, coldStart, millis(Phase.WAIT),
         millis(Phase.INIT), millis(Phase.RESOLVE), millis(Phase.FIRST_BYTE), millis(Phase.TRANSFER),
         millis(Phase.FINALIZE), millis(Phase.IMPORT), calls, retries, requests, received, resumedFrom, resent,
     )

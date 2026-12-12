@@ -963,6 +963,7 @@ class DownloadsViewModel @Inject constructor(
     fun setSpotiFlacOutputFormat(format: SpotiFlacOutputFormat) {
         if (_state.value.isSpotiFlacDownloading) return
         userSetFormat = true
+        val leftAtmos = _state.value.dolbyAtmosMode
         _state.update {
             it.copy(
                 spotiFlacOutputFormat = format,
@@ -980,12 +981,22 @@ class DownloadsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             spotiFlacUiPrefs.edit().putString(KEY_SPOTIFLAC_OUTPUT_FORMAT, format.name).putBoolean(KEY_DOLBY_ATMOS_MODE, false).apply()
         }
+        refreshResultsForMode(leftAtmos)
+    }
+
+    /**
+     * Results on screen were matched for the other mode (the Tidal id of the stereo
+     * or the Atmos recording): ask again so a download uses the right one.
+     */
+    private fun refreshResultsForMode(modeChanged: Boolean) {
+        if (modeChanged && _state.value.spotiFlacSearchResults.isNotEmpty()) searchSpotiFlac()
     }
 
     /** Save as Dolby Atmos: its own request, made only when chosen here. */
     fun selectDolbyAtmosMode() {
         if (_state.value.isSpotiFlacDownloading || !_state.value.phonePlaysDolby) return
         userSetFormat = true
+        val enteredAtmos = !_state.value.dolbyAtmosMode
         _state.update {
             it.copy(
                 dolbyAtmosMode = true,
@@ -999,6 +1010,7 @@ class DownloadsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             spotiFlacUiPrefs.edit().putBoolean(KEY_DOLBY_ATMOS_MODE, true).apply()
         }
+        refreshResultsForMode(enteredAtmos)
     }
 
     fun setSoulseekSearchMode(mode: SoulseekSearchMode) {
@@ -1522,7 +1534,7 @@ class DownloadsViewModel @Inject constructor(
             }
             val fetchJob = viewModelScope.launch {
                 try {
-                    val rawResults = repository.searchSpotiFlacTracks(query)
+                    val rawResults = repository.searchSpotiFlacTracks(query, preferAtmosIds = _state.value.dolbyAtmosMode)
                     val enriched = withContext(Dispatchers.IO) {
                         rawResults.map { candidate ->
                             if (candidate.dolbyAtmos) {

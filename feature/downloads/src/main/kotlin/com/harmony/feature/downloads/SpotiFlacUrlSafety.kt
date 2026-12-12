@@ -1,7 +1,10 @@
 package com.harmony.feature.downloads
 
+import java.io.IOException
+import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URI
+import java.net.URL
 import java.util.Locale
 
 /**
@@ -62,4 +65,41 @@ internal object SpotiFlacUrlSafety {
                 address.isSiteLocalAddress || address.isMulticastAddress || isPrivateLiteral(address.hostAddress.orEmpty())
         }
     }.getOrDefault(false)
+
+    /**
+     * Opens [url] the way covers are fetched: every hop must be HTTPS to a
+     * public host, by name and by every address it resolves to, and redirects
+     * are followed here, each new hop checked again, never by the HTTP client.
+     * Returns the connection of the first answer that is not a redirect; the
+     * caller reads and disconnects it. Throws [IOException] when a hop is not
+     * allowed or there are more than [maxRedirects] redirects.
+     */
+    fun openPublicHttps(
+        url: String,
+        maxRedirects: Int = 5,
+        resolve: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() },
+        open: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+        configure: HttpURLConnection.() -> Unit = {},
+    ): HttpURLConnection {
+        var target = url.trim()
+        repeat(maxRedirects + 1) {
+            if (!isPublicHttpsUrl(target)) throw IOException("Only public https:// links can be downloaded.")
+            val parsed = URL(target)
+            if (!resolvesToPublic(parsed.host, resolve)) throw IOException("That link points to a private or local address.")
+            val connection = open(parsed)
+            connection.instanceFollowRedirects = false
+            connection.configure()
+            val status = try {
+                connection.responseCode
+            } catch (failure: IOException) {
+                connection.disconnect()
+                throw failure
+            }
+            if (status !in 300..399) return connection
+            val location = connection.getHeaderField("Location")?.takeIf(String::isNotBlank)
+            connection.disconnect()
+            target = URL(parsed, location ?: throw IOException("The server redirected without a destination.")).toString()
+        }
+        throw IOException("Too many redirects.")
+    }
 }

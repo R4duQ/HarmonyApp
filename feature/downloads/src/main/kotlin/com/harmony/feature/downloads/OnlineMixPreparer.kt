@@ -140,8 +140,7 @@ class OnlineMixPreparer @Inject constructor(
             engine.reportImported(downloaded, SystemClock.elapsedRealtime() - started)
             PrepareOutcome.Ready(PreparedAudio(target.path, info.codec, info.bitDepth, info.sampleRateHz, info.durationMs, target.length(), downloaded.provider))
         } finally {
-            if (staged.exists()) staged.delete()
-            staged.parentFile?.delete() // Only the empty, private import folder.
+            SpotiFlacStaging.discardHandedOff(staged)
         }
     }
 

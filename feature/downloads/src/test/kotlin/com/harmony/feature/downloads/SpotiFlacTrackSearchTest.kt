@@ -36,12 +36,17 @@ class SpotiFlacTrackSearchTest {
         """{"id":"$id","name":"$title","artists":"$artist","album_name":"Single","duration_ms":187000,"cover_url":"https://t/c.jpg",""" +
             (isrc?.let { "\"isrc\":\"$it\"," } ?: "") + (deezerId?.let { "\"deezer_id\":\"$it\"," } ?: "") + """"provider_id":"tidal-web"}"""
 
-    private fun searchWithProviders(query: String, providers: suspend (String, Int) -> String, answer: (host: String, q: String) -> SearchResponse) = runBlocking {
+    private fun searchWithProviders(
+        query: String,
+        providers: suspend (String, Int) -> String,
+        preferAtmosIds: Boolean = false,
+        answer: (host: String, q: String) -> SearchResponse,
+    ) = runBlocking {
         SpotiFlacTrackSearch({ url ->
             calls += url
             val q = URLDecoder.decode(url.substringAfter("q=", url.substringAfter("term=")).substringBefore("&"), "UTF-8")
             answer(if ("deezer" in url) "deezer" else "apple", q)
-        }, "RO", providers, providerTimeoutMs = 200).search(query)
+        }, "RO", providers, providerTimeoutMs = 200, preferAtmosIds = preferAtmosIds).search(query)
     }
 
     @Test fun tidalThroughSpotiFlacIsAskedFirstAndAnExactHitNeedsNothingElse() {
@@ -190,6 +195,21 @@ class SpotiFlacTrackSearchTest {
         // Deezer's numeric id wins the merge; Tidal's Atmos mark stays with the song.
         assertEquals("5", results.single().metadataId)
         assertTrue(results.single().dolbyAtmos)
+    }
+
+    @Test fun flacAndMp3KeepTheStereoRecordingsTidalIdAndAtmosModeKeepsTheAtmosOne() {
+        val stereo = tidalTrack("10", "Oscar", "Frati-miu vinde droguri")
+        val atmos = tidalTrack("20", "Oscar", "Frati-miu vinde droguri")
+            .replace("\"provider_id\"", "\"audio_modes\":\"DOLBY_ATMOS\",\"provider_id\"")
+        for (order in listOf(listOf(stereo, atmos), listOf(atmos, stereo))) {
+            fun search(preferAtmos: Boolean) = searchWithProviders(
+                "oscar frati-miu vinde droguri", { _, _ -> tidal(*order.toTypedArray()) }, preferAtmos,
+            ) { _, _ -> emptyDeezer }.single()
+            calls.clear()
+            assertEquals("a FLAC/MP3 search picked the Atmos recording", "10", search(preferAtmos = false).tidalId)
+            calls.clear()
+            assertEquals("20", search(preferAtmos = true).tidalId)
+        }
     }
 
     @Test fun providerResultsGoThroughTheSameArtistCheck() {

@@ -28,7 +28,8 @@ class DolbyCompanionDownloads @Inject constructor(
     private val availability: DolbyAvailabilityCache,
 ) {
     /** What came of asking: the version kept, or none, with a line that says why. */
-    class Outcome(val version: DolbyVersion?, val note: String)
+    /** [note] says why there is no Dolby version; null when Dolby was not asked for at all. */
+    class Outcome(val version: DolbyVersion?, val note: String?)
 
     /** Whether this phone has a decoder for any Dolby format Harmony downloads. */
     fun phoneCanPlay(): Boolean = DolbyCodec.entries.any(versions::canDecode)
@@ -49,13 +50,8 @@ class DolbyCompanionDownloads @Inject constructor(
         onProgress: (SpotiFlacTransferProgress) -> Unit,
     ): Outcome {
         if (asked && !phoneCanPlay()) return Outcome(null, "No Dolby Atmos: this phone has no Dolby decoder.")
-        if (!asked && !versions.downloadsWanted()) {
-            return Outcome(
-                null,
-                if (DolbyCodec.entries.none(versions::canDecode)) "No Dolby Atmos: this phone has no Dolby decoder."
-                else "No Dolby Atmos: it is off in Settings (Dolby Atmos for albums and Discover).",
-            )
-        }
+        // Not asked for and off in Settings: Dolby plays no part, so there is nothing to explain.
+        if (!asked && !versions.downloadsWanted()) return Outcome(null, null)
         val downloaded = try {
             engine.downloadDolby(track, owner, versions::canDecode, onProgress)
         } catch (cancelled: CancellationException) {
@@ -73,7 +69,7 @@ class DolbyCompanionDownloads @Inject constructor(
             return Outcome(null, noteFor(e as? SpotiFlacException, type))
         }
         val codec = downloaded.dolbyCodec ?: run {
-            downloaded.tempFile.delete()
+            SpotiFlacStaging.discardHandedOff(downloaded.tempFile)
             return Outcome(null, "No Dolby Atmos: the file was not Dolby audio (no_dolby_version).")
         }
         return try {
@@ -102,7 +98,7 @@ class DolbyCompanionDownloads @Inject constructor(
             Log.w(TAG, "The Dolby version could not be saved", e)
             Outcome(null, "No Dolby Atmos: it downloaded but could not be saved (${e.javaClass.simpleName}).")
         } finally {
-            downloaded.tempFile.delete()
+            SpotiFlacStaging.discardHandedOff(downloaded.tempFile)
         }
     }
 
@@ -144,7 +140,7 @@ class DolbyCompanionDownloads @Inject constructor(
             } else e
         }
         val codec = downloaded.dolbyCodec?.takeIf { it.isAtmos } ?: run {
-            downloaded.tempFile.delete()
+            SpotiFlacStaging.discardHandedOff(downloaded.tempFile)
             throw SpotiFlacException("The file was not Dolby Atmos, so Harmony did not keep it.", "no_atmos_version", provider = downloaded.provider)
         }
         try {
@@ -166,7 +162,7 @@ class DolbyCompanionDownloads @Inject constructor(
             engine.reportImported(downloaded, android.os.SystemClock.elapsedRealtime() - importStartedAt)
             return AtmosSong(saved, version, downloaded.provider)
         } finally {
-            downloaded.tempFile.delete()
+            SpotiFlacStaging.discardHandedOff(downloaded.tempFile)
         }
     }
 

@@ -18,6 +18,19 @@ import java.util.Locale
  * attempt and is removed.
  */
 internal object SpotiFlacStaging {
+    /** The private folder a finished download is moved to until it is imported ([StagingLeases.Lease.handOff]). */
+    const val READY_PREFIX = "ready-"
+
+    /**
+     * A file the engine handed out is done with: it goes, and so does its
+     * `ready-…` import folder once nothing else is left in it. A file that
+     * did not come from the engine only goes itself.
+     */
+    fun discardHandedOff(file: File) {
+        file.delete()
+        file.parentFile?.takeIf { it.name.startsWith(READY_PREFIX) }?.delete()
+    }
+
     /** A stable folder name for [identity]: the ids, names and format that make two requests the same download. */
     fun key(identity: List<String>): String {
         val text = identity.joinToString("\u0001") { it.trim().lowercase(Locale.ROOT) }
@@ -36,6 +49,16 @@ internal object SpotiFlacStaging {
         directory.listFiles()?.forEach { child ->
             if (!isResumeFile(child)) runCatching { child.deleteRecursively() }
         }
+    }
+
+    /**
+     * Before the next attempt inside one download. Asking the [sameSource] again
+     * keeps its `.partial` so the transfer continues where it stopped; another
+     * source starts from a clean folder.
+     */
+    fun clearForRetry(directory: File, sameSource: Boolean) {
+        if (sameSource) keepResumableIn(directory)
+        else directory.listFiles()?.forEach { child -> runCatching { child.deleteRecursively() } }
     }
 
     /** After a recoverable failure: the same, and the folder goes too when nothing is left to resume. */
@@ -128,7 +151,7 @@ internal class StagingLeases(private val root: File) {
         fun handOff(output: File): File {
             check(!writing)
             val source = SpotiFlacJobFiles.owned(output, folder) ?: throw IOException("Missing staged audio")
-            val ready = File(root, "ready-$jobId")
+            val ready = File(root, "${SpotiFlacStaging.READY_PREFIX}$jobId")
             if (ready.parentFile != root || !ready.mkdir()) throw IOException("Could not create the import folder")
             val target = File(ready, source.name)
             if (!source.renameTo(target)) {

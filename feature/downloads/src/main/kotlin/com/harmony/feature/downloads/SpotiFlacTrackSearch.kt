@@ -37,6 +37,8 @@ internal class SpotiFlacTrackSearch(
     /** SpotiFLAC's engine search (query, limit) → its JSON track array; null when unavailable. */
     private val providers: (suspend (String, Int) -> String)? = null,
     private val providerTimeoutMs: Long = 30_000,
+    /** Dolby Atmos mode only: when a song comes as stereo and as Atmos, keep the Atmos recording's Tidal id. */
+    private val preferAtmosIds: Boolean = false,
 ) {
     suspend fun search(query: String, target: CatalogTrack? = null): List<SpotiFlacSearchCandidate> {
         val expected = SearchScoring.parse(query)
@@ -124,12 +126,11 @@ internal class SpotiFlacTrackSearch(
         // (an ISRC, then a Deezer id), then the better score.
         fun rank(c: SpotiFlacSearchCandidate) = (if (c.isrc != null) 2 else 0) + (if (c.metadataId.all(Char::isDigit)) 1 else 0)
         val atmos = candidate.dolbyAtmos || existing?.dolbyAtmos == true
-        // Preserve Tidal's exact track id across source merges, preferring the Atmos-bearing track's id.
-        val mergedTidalId = when {
-            candidate.dolbyAtmos && candidate.tidalId != null -> candidate.tidalId
-            existing?.dolbyAtmos == true && existing.tidalId != null -> existing.tidalId
-            else -> candidate.tidalId ?: existing?.tidalId
-        }
+        // Preserve Tidal's exact track id across source merges: the Atmos recording's in
+        // Dolby Atmos mode, the stereo one otherwise, so Dolby never picks a FLAC or MP3 download.
+        val mergedTidalId = listOfNotNull(candidate, existing).filter { it.tidalId != null }
+            .sortedByDescending { it.dolbyAtmos == preferAtmosIds }
+            .firstOrNull()?.tidalId
         val best = if (existing == null || rank(candidate) > rank(existing) ||
             (rank(candidate) == rank(existing) && candidate.matchScore > existing.matchScore)
         ) candidate else existing

@@ -19,6 +19,7 @@ import com.harmony.feature.downloads.SpotiFlacDownloadEngine
 import com.harmony.feature.downloads.SpotiFlacDownloadedFile
 import com.harmony.feature.downloads.SpotiFlacOutputFormat
 import com.harmony.feature.downloads.SpotiFlacRequestOwner
+import com.harmony.feature.downloads.SpotiFlacStaging
 import com.harmony.feature.downloads.SpotiFlacTransferProgress
 import com.harmony.feature.downloads.StagedAudioInfo
 import com.harmony.feature.downloads.ValidatedFlac
@@ -252,7 +253,7 @@ class SongDownloader @Inject internal constructor(
             val info = if (peer.isMp3) engines.validateMp3(downloaded.tempFile) else engines.validateFlac(downloaded.tempFile)
             return downloaded to info
         } catch (failure: Throwable) {
-            runCatching { downloaded.tempFile.delete() }
+            runCatching { SpotiFlacStaging.discardHandedOff(downloaded.tempFile) }
             throw failure
         }
     }
@@ -275,7 +276,7 @@ class SongDownloader @Inject internal constructor(
                 engines.publishFlac(downloaded.tempFile, downloaded.suggestedFileName)
             }
         } finally {
-            runCatching { downloaded.tempFile.delete() }
+            runCatching { SpotiFlacStaging.discardHandedOff(downloaded.tempFile) }
         }
         val result = Saved(
             uri = saved.uri.toString(),

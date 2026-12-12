@@ -611,6 +611,7 @@ class SoulseekClient @Inject constructor(
             val startedAt = SystemClock.elapsedRealtime()
             while (true) {
                 delay(SEARCH_POLL_INTERVAL_MS)
+                if (session.uiThrottle.flush(SystemClock.elapsedRealtime())) _searchResults.value = selectRecommendations(session)
                 _searchDiagnostics.value = snapshotDiagnostics(session)
                 val elapsed = SystemClock.elapsedRealtime() - startedAt
                 if (elapsed >= profile.maxWindowMs) break
@@ -1794,7 +1795,7 @@ class SoulseekClient @Inject constructor(
             session.candidates["$username\u0000${file.filename}"] = candidate
         }
 
-        if (session.acceptIntoUi) {
+        if (session.acceptIntoUi && session.uiThrottle.offer(SystemClock.elapsedRealtime())) {
             _searchResults.value = selectRecommendations(session)
         }
     }
@@ -2472,22 +2473,28 @@ class SoulseekClient @Inject constructor(
         pendingAddresses[upload.peerUsername] = addressDeferred
         sendServerMessage(SERVER_GET_PEER_ADDRESS, SlskWriter().string(upload.peerUsername).bytes())
 
-        val winner = CompletableDeferred<ConnectedSocket>()
+        val winner = FirstConnection<ConnectedSocket> { it.socket.close() }
 
         val directJob = scope.launch {
             try {
                 val address = withTimeout(PEER_ADDRESS_TIMEOUT_MS) { addressDeferred.await() }
                 if (address.port <= 0) throw SoulseekException("Peer did not publish a usable direct port.")
                 val socket = connectSocket(address)
-                val input = BufferedInputStream(socket.getInputStream(), PEER_IO_BUFFER_BYTES)
-                val output = BufferedOutputStream(socket.getOutputStream(), PEER_IO_BUFFER_BYTES)
-                sendPeerInitFrame(
-                    output,
-                    PEER_INIT,
-                    SlskWriter().string(currentUsername).string("F").u32(0).bytes(),
-                )
-                val connected = ConnectedSocket(socket, input, output, upload.peerUsername, "F")
-                if (!winner.complete(connected)) runCatching { socket.close() }
+                val connected = try {
+                    val input = BufferedInputStream(socket.getInputStream(), PEER_IO_BUFFER_BYTES)
+                    val output = BufferedOutputStream(socket.getOutputStream(), PEER_IO_BUFFER_BYTES)
+                    sendPeerInitFrame(
+                        output,
+                        PEER_INIT,
+                        SlskWriter().string(currentUsername).string("F").u32(0).bytes(),
+                    )
+                    ConnectedSocket(socket, input, output, upload.peerUsername, "F")
+                } catch (failure: Throwable) {
+                    // Connected but the hello failed: this socket is nobody's.
+                    runCatching { socket.close() }
+                    throw failure
+                }
+                winner.offer(connected)
             } catch (_: Throwable) {
                 // The indirect path may still land; buildPeerConnection reports
                 // failures back to the caller because a download has someone
@@ -2502,27 +2509,21 @@ class SoulseekClient @Inject constructor(
                 val connected = withTimeout(
                     if (cellular) INDIRECT_CONNECTION_TIMEOUT_CELLULAR_MS else INDIRECT_CONNECTION_TIMEOUT_MS,
                 ) { indirectDeferred.await() }
-                if (!winner.complete(connected)) runCatching { connected.socket.close() }
+                winner.offer(connected)
             } catch (_: Throwable) {
                 // See directJob's comment.
             }
         }
 
-        val connected = try {
-            withTimeout(
-                if (cellular) PEER_CONNECTION_RACE_TIMEOUT_CELLULAR_MS else PEER_CONNECTION_RACE_TIMEOUT_MS,
-            ) { winner.await() }
-        } catch (_: Throwable) {
-            directJob.cancel()
-            indirectJob.cancel()
-            pendingAddresses.remove(upload.peerUsername, addressDeferred)
-            pendingIndirect.remove(indirectToken)?.deferred?.cancel()
-            return
-        }
+        val connected = winner.await(
+            if (cellular) PEER_CONNECTION_RACE_TIMEOUT_CELLULAR_MS else PEER_CONNECTION_RACE_TIMEOUT_MS,
+        )
         directJob.cancel()
         indirectJob.cancel()
         pendingAddresses.remove(upload.peerUsername, addressDeferred)
-        pendingIndirect.remove(indirectToken)?.deferred?.cancel()
+        // The peer's own connection may have arrived just as the direct one won.
+        FirstConnection.discard(pendingIndirect.remove(indirectToken)?.deferred ?: indirectDeferred, connected) { it.socket.close() }
+        if (connected == null) return
 
         streamSharedFile(connected.socket, connected.input, connected.output, upload)
     }
@@ -3694,7 +3695,9 @@ class SoulseekClient @Inject constructor(
         val acceptedFiles: AtomicInteger = AtomicInteger(0),
         val parseFailures: AtomicInteger = AtomicInteger(0),
         val rejectedByExtension: ConcurrentHashMap<String, AtomicInteger> = ConcurrentHashMap(),
-    )
+    ) {
+        val uiThrottle = SoulseekResultsThrottle(SEARCH_UI_INTERVAL_MS)
+    }
 
     private data class PendingDownload(
         val candidate: SoulseekSearchCandidate,
@@ -3948,6 +3951,8 @@ class SoulseekClient @Inject constructor(
 
         private const val MAX_RECOMMENDATIONS = 10
         private const val SEARCH_POLL_INTERVAL_MS = 350L
+        /** At most this often the result list is re-ranked and redrawn while peers answer. */
+        private const val SEARCH_UI_INTERVAL_MS = 250L
         private const val MIN_RESULTS_FOR_EARLY_STOP = 10
         private const val MIN_DISTINCT_USERS_FOR_EARLY_STOP = 7
         private const val MIN_STRONG_MATCHES_FOR_EARLY_STOP = 6

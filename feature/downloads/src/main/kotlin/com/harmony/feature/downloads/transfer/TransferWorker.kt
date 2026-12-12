@@ -30,6 +30,7 @@ import com.harmony.core.remote.transfer.TransferLedger
 import com.harmony.core.remote.transfer.TransferRunner
 import com.harmony.domain.playback.PairedComputers
 import com.harmony.domain.playback.PlaybackController
+import com.harmony.feature.downloads.DownloadNotificationIds
 import com.harmony.feature.downloads.MusicDownloadRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -137,7 +138,7 @@ class TransferWorker @AssistedInject constructor(
         val item = p.item ?: return
         val pct = if (item.sizeBytes > 0) (p.itemBytes * 100 / item.sizeBytes).toInt() else 0
         val text = "${p.index + 1} of $total · ${item.title.ifBlank { item.name }} · $pct%"
-        notifications.notify(NOTIFICATION_ID, foreground(pcName, text, (p.index * 100 + pct) / total.coerceAtLeast(1)).notification)
+        notifications.notify(DownloadNotificationIds.TRANSFER, foreground(pcName, text, (p.index * 100 + pct) / total.coerceAtLeast(1)).notification)
     }
 
     private fun finished(offerId: String, pcName: String, statuses: List<com.harmony.core.remote.transfer.ItemStatus>) {
@@ -191,7 +192,7 @@ class TransferWorker @AssistedInject constructor(
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", WorkManager.getInstance(applicationContext).createCancelPendingIntent(id))
             .build()
-        return ForegroundInfo(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        return ForegroundInfo(DownloadNotificationIds.TRANSFER, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
 
     private fun notifyResult(offerId: String, title: String, text: String) {
@@ -203,7 +204,7 @@ class TransferWorker @AssistedInject constructor(
             .setAutoCancel(true)
             .setContentIntent(launchIntent())
             .build()
-        runCatching { notifications.notify(RESULT_ID_BASE + (offerId.hashCode() and 0xFFFF), n) }
+        runCatching { notifications.notify(DownloadNotificationIds.transferResult(offerId), n) }
     }
 
     companion object {
@@ -211,8 +212,6 @@ class TransferWorker @AssistedInject constructor(
         const val KEY_OFFER = "offer"
         private const val TAG = "HarmonyTransfer"
         private const val CHANNEL = "harmony_transfers"
-        private const val NOTIFICATION_ID = 7_901
-        private const val RESULT_ID_BASE = 80_000
         private const val MAX_RUNS = 10
         private const val STAGING_MAX_AGE_MS = 7L * 24 * 3600 * 1000
 

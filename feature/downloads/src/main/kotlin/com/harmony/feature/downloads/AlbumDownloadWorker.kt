@@ -494,7 +494,7 @@ class AlbumDownloadWorker @AssistedInject constructor(
                 // Shown under the downloaded song (AlbumBatches), so "why no Atmos?" has an answer.
                 albums.updateTrack(album.id, track.id) { it.copy(error = outcome.note) }
             }
-        } finally { staged?.delete() }
+        } finally { staged?.let(SpotiFlacStaging::discardHandedOff) }
     }
 
     /** The engine's name as the app shows it ("Mornye"). */
@@ -509,7 +509,7 @@ class AlbumDownloadWorker @AssistedInject constructor(
     }
 
     private fun updateNotification(title: String, detail: String) {
-        notificationManager.notify(NOTIFICATION_ID, notification(title, detail).notification)
+        notificationManager.notify(DownloadNotificationIds.ALBUM, notification(title, detail).notification)
     }
 
     private fun notification(title: String, detail: String): ForegroundInfo {
@@ -522,7 +522,7 @@ class AlbumDownloadWorker @AssistedInject constructor(
             .setContentIntent(launch?.let { PendingIntent.getActivity(applicationContext, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) })
             .addAction(android.R.drawable.ic_media_pause, "Pause", WorkManager.getInstance(applicationContext).createCancelPendingIntent(id))
             .build()
-        return ForegroundInfo(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        return ForegroundInfo(DownloadNotificationIds.ALBUM, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
 
     companion object {
@@ -531,7 +531,6 @@ class AlbumDownloadWorker @AssistedInject constructor(
         const val KEY_TRACKS = "trackIds"
         const val WORK = "harmony-album-download"
         private const val CHANNEL = "harmony_album_downloads"
-        private const val NOTIFICATION_ID = 7_846
         private const val MAX_RETRIES = 2
         private const val ENGINE_WAIT_TRIES = 10
         private const val ENGINE_WAIT_MS = 1_500L

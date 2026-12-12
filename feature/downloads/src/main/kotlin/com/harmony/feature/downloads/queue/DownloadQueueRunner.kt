@@ -112,6 +112,8 @@ internal class DownloadQueueRunner @Inject constructor(
             val wake = checkUntil?.takeIf { queued.any { job -> QueueOrder.usesLosslessSources(job.kind) } }
             when (val next = QueueOrder.next(queued, now, checkUntil != null, offline)) {
                 is QueueOrder.Next.Run -> {
+                    // From the tap to the start of its turn (retries included): the first part of "slow to start".
+                    DiagnosticsLog.line("QUEUE", "start job=${next.job.id} waited_ms=${(now - next.job.createdAt).coerceAtLeast(0L)} attempt=${next.job.attempts + 1}")
                     onJob(next.job)
                     try {
                         runJob(next.job, offline)

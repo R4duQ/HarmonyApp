@@ -11,9 +11,11 @@ import android.content.Intent
 import android.net.Uri
 import android.media.MediaMetadataRetriever
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import com.harmony.core.common.crash.DiagnosticsLog
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -113,15 +115,27 @@ class MusicDownloadRepository @Inject constructor(
      * then Apple Music, all filtered by the same strict title/artist check.
      * See [SpotiFlacTrackSearch].
      */
-    suspend fun searchSpotiFlacTracks(rawQuery: String, target: CatalogTrack? = null): List<SpotiFlacSearchCandidate> =
+    suspend fun searchSpotiFlacTracks(
+        rawQuery: String,
+        target: CatalogTrack? = null,
+        preferAtmosIds: Boolean = false,
+    ): List<SpotiFlacSearchCandidate> =
         withContext(Dispatchers.IO) {
             val query = rawQuery.trim().replace(Regex("\\s+"), " ")
             validateSpotiFlacQuery(query)
+            val startedAt = SystemClock.elapsedRealtime()
             val resolvedQuery = if (looksLikeYouTubeUrl(query)) identify(query).displayName else query
-            SpotiFlacTrackSearch(
-                fetch = { url -> fetchMetadata(url) },
-                providers = { q, limit -> spotiFlac.get().searchProviderTracks(q, limit) },
-            ).search(resolvedQuery, target)
+            var found = -1
+            try {
+                SpotiFlacTrackSearch(
+                    fetch = { url -> fetchMetadata(url) },
+                    providers = { q, limit -> spotiFlac.get().searchProviderTracks(q, limit) },
+                    preferAtmosIds = preferAtmosIds,
+                ).search(resolvedQuery, target).also { found = it.size }
+            } finally {
+                // Before any download: how long finding the song took (no query text in the log).
+                DiagnosticsLog.line("SEARCH", "done ms=${SystemClock.elapsedRealtime() - startedAt} results=$found mix=${target != null}")
+            }
         }
 
     private fun fetchMetadata(url: String): SearchResponse {
@@ -149,8 +163,10 @@ class MusicDownloadRepository @Inject constructor(
         // Deezer only adds the ISRC, album and a larger cover. The search result is
         // enough to download, so a slow or unreachable Deezer must not hold the
         // selection on "Resolving the selected metadata result" indefinitely.
-        return awaitWithin(RESOLVE_TIMEOUT_MS, lookupScope) { lookupDeezerTrack(candidate) }
-            ?: selected
+        val startedAt = SystemClock.elapsedRealtime()
+        val resolved = awaitWithin(RESOLVE_TIMEOUT_MS, lookupScope) { lookupDeezerTrack(candidate) }
+        DiagnosticsLog.line("SEARCH", "identify ms=${SystemClock.elapsedRealtime() - startedAt} isrc=${resolved?.isrc != null}")
+        return resolved ?: selected
     }
 
     /** Deezer's full record for the candidate, or null if Deezer has none. Blocking. */
@@ -617,7 +633,7 @@ class MusicDownloadRepository @Inject constructor(
                 ConvertedFlac(destination, requestedName, size)
             } finally {
                 StagedFlacTags.forget(tempFile)
-                runCatching { tempFile.delete() }
+                runCatching { SpotiFlacStaging.discardHandedOff(tempFile) }
             }
         }
 
@@ -649,7 +665,7 @@ class MusicDownloadRepository @Inject constructor(
                     ?: tempFile.length()
                 ConvertedFlac(destination, requestedName, size)
             } finally {
-                runCatching { tempFile.delete() }
+                runCatching { SpotiFlacStaging.discardHandedOff(tempFile) }
             }
         }
 
@@ -670,7 +686,7 @@ class MusicDownloadRepository @Inject constructor(
                     ?: tempFile.length()
                 ConvertedFlac(destination, requestedName, size)
             } finally {
-                runCatching { tempFile.delete() }
+                runCatching { SpotiFlacStaging.discardHandedOff(tempFile) }
             }
         }
 
@@ -688,7 +704,7 @@ class MusicDownloadRepository @Inject constructor(
                     ?: tempFile.length()
                 ConvertedFlac(destination, requestedName, size)
             } finally {
-                runCatching { tempFile.delete() }
+                runCatching { SpotiFlacStaging.discardHandedOff(tempFile) }
             }
         }
 
@@ -1364,8 +1380,8 @@ class MusicDownloadRepository @Inject constructor(
         }
         val tempDir = File(context.cacheDir, "harmony-direct/${UUID.randomUUID()}").apply { mkdirs() }
         val tempFile = File(tempDir, fileName)
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = true
+        // A pasted link: each hop must be public HTTPS (no phone-local or private-network addresses).
+        val connection = SpotiFlacUrlSafety.openPublicHttps(url) {
             connectTimeout = 15_000
             readTimeout = 30_000
             requestMethod = "GET"
@@ -1440,12 +1456,12 @@ class MusicDownloadRepository @Inject constructor(
      */
     suspend fun validateFlacUrl(rawUrl: String): ValidatedFlac = withContext(Dispatchers.IO) {
         val uri = Uri.parse(rawUrl.trim())
-        require(uri.scheme == "https" || uri.scheme == "http") {
-            "The download link must start with https:// or http://."
+        // Android blocks plain http anyway; say so up front instead of failing on connect.
+        require(uri.scheme.equals("https", ignoreCase = true)) {
+            "The download link must start with https://."
         }
 
-        val connection = (URL(uri.toString()).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = true
+        val connection = SpotiFlacUrlSafety.openPublicHttps(uri.toString()) {
             connectTimeout = 12_000
             readTimeout = 12_000
             requestMethod = "GET"

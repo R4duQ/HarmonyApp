@@ -275,12 +275,14 @@ internal fun SpotiFlacSongs(state: DownloadsViewModel.State, actions: GetMusicAc
                             subtitle = listOf(candidate.artist, candidate.album).filter { it.isNotBlank() }.joinToString(" · "),
                             artworkUrl = candidate.thumbnailUrl,
                             durationMs = candidate.durationMs,
+                            // Dolby is shown only in Dolby Atmos mode; for FLAC and MP3 it plays no part.
                             badge = when {
+                                !state.dolbyAtmosMode -> null
                                 candidate.dolbyAtmos -> stringResource(R.string.get_atmos_badge)
                                 candidate.dolbyUnavailable -> stringResource(R.string.get_no_atmos_badge)
                                 else -> null
                             },
-                            badgeMuted = !candidate.dolbyAtmos && candidate.dolbyUnavailable,
+                            badgeMuted = state.dolbyAtmosMode && !candidate.dolbyAtmos && candidate.dolbyUnavailable,
                             selected = selected,
                             busy = selected && (state.isSpotiFlacDownloading || state.isIdentifying),
                             onSelect = { actions.onSelect(candidate) },
