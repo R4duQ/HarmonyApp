@@ -30,6 +30,28 @@ Harmony for Windows is a separate Gradle build in `desktop/`:
 Windows installation and update instructions: [INSTRUCTIUNI.txt](../INSTRUCTIUNI.txt).
 Keep the existing signing key when updating an installed app.
 
+## Run the Android unit tests with cached SDKs
+
+The Android workflows use [a shared setup step](../scripts/ci/robolectric/action.yml)
+to download and verify the Robolectric Android jars before Gradle starts.
+Robolectric runs the tests on API 34 and reads resources for API 35. To reproduce
+the setup locally in Bash with curl and sha512sum, run the following from the
+project root.
+
+```bash
+export HARMONY_ROBOLECTRIC_SDK_DIR="$PWD/build/robolectric-sdks"
+bash scripts/ci/robolectric/prepare.sh "$HARMONY_ROBOLECTRIC_SDK_DIR"
+(cd native && cargo build --locked --release -p harmonyshuffle -p harmonyeq)
+export HARMONY_SHUFFLE_HOST_LIB_DIR="$PWD/native/target/release"
+export HARMONY_EQ_HOST_LIB_DIR="$HARMONY_SHUFFLE_HOST_LIB_DIR"
+./gradlew :data:shuffle:testReleaseUnitTest :feature:home:testReleaseUnitTest --stacktrace
+```
+
+With the variable unset, Robolectric uses its default resolver. When changing
+Robolectric, the test API or compile SDK, check the required jar names and update
+[the SHA-512 manifest](../scripts/ci/robolectric/sdks.sha512) from Maven Central.
+Changing the manifest also changes the Actions cache key.
+
 ## Publish on GitHub
 
 Upload the contents of this project folder to your repository, including

@@ -1,0 +1,2 @@
+prepare.sh text eol=lf
+sdks.sha512 text eol=lf

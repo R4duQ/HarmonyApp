@@ -1,0 +1,14 @@
+name: Prepare Robolectric SDKs
+description: Cache and verify the Android SDK jars before running any test workers.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/harmony-robolectric
+        key: robolectric-${{ hashFiles('scripts/ci/robolectric/sdks.sha512') }}
+    - shell: bash
+      run: |
+        dir="$RUNNER_TEMP/harmony-robolectric"
+        bash "$GITHUB_ACTION_PATH/prepare.sh" "$dir"
+        echo "HARMONY_ROBOLECTRIC_SDK_DIR=$dir" >> "$GITHUB_ENV"

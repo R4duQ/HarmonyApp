@@ -62,6 +62,8 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - uses: ./scripts/ci/robolectric
+
       - name: Install Android SDK packages
         shell: bash
         run: |
@@ -81,9 +83,14 @@ jobs:
 
       # The app's own native libraries are Rust (native/); Gradle builds them
       # with the toolchain pinned there.
-      - name: Install the pinned Rust toolchain for native/
+      - name: Build host libraries for the shuffle and EQ tests
         working-directory: native
-        run: rustup show active-toolchain || rustup toolchain install
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --locked --release -p harmonyshuffle -p harmonyeq
+          test -s target/release/libharmonyshuffle.so
+          test -s target/release/libharmonyeq.so
 
       - name: Build pinned Mornye Rust backend
         env:
@@ -115,6 +122,8 @@ jobs:
 
       - name: Kotlin release preflight
         env:
+          HARMONY_SHUFFLE_HOST_LIB_DIR: ${{ github.workspace }}/native/target/release
+          HARMONY_EQ_HOST_LIB_DIR: ${{ github.workspace }}/native/target/release
           HARMONY_KEYSTORE_FILE: release.keystore
           HARMONY_KEYSTORE_PASSWORD: ${{ secrets.HARMONY_KEYSTORE_PASSWORD }}
           HARMONY_KEY_ALIAS: ${{ secrets.HARMONY_KEY_ALIAS }}
