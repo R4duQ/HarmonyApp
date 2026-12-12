@@ -4,6 +4,18 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 212 — Downloads that find another way
+
+Everything from build 211, plus:
+
+- **A busy source steps aside**: each source remembers how long it asked to wait, and the next one
+  is tried meanwhile.
+- **Online mix keeps going**: it waits only when every source needs a check or a pause, starts
+  again by itself after a check or when you allow mobile data, and keeps songs it has ready.
+- **Better matches for the mix**: the right recording is picked, and Deezer FLAC is no longer
+  skipped.
+- **The queue never runs dry** while the mix waits for a source.
+
 ## Build 211 — Active source keys
 
 Everything from build 210, plus:
