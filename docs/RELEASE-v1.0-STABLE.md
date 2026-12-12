@@ -4,6 +4,21 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 214 — Faster, quieter downloads
+
+Everything from build 213, plus:
+
+- **Dolby only when you choose it**: albums and Discover no longer note "No Dolby Atmos" under
+  every song, and the Atmos badges in search show only in Dolby Atmos mode.
+- **Conversions without the big unpack**: FLAC quality limits, MP4-wrapped FLAC and MP3 320 use
+  Harmony's own small converter, built for phones with 16 KB memory pages.
+- **Resumes on the same source**: when a source asks Harmony to wait, the download continues from
+  where it stopped instead of starting again.
+- **The download banner stays** while queued songs keep downloading after you leave Downloads.
+- **Safer links and smoother Soulseek**: direct FLAC links open only public https addresses, and
+  the Soulseek result list no longer redraws for every answer.
+- **Separate notifications** for Discover and the download queue.
+
 ## Build 213 — Steadier releases
 
 Everything from build 212, plus:
