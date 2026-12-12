@@ -239,6 +239,59 @@ class OnlineMixCoordinatorTest {
         assertEquals(CandidateStage.NOT_AVAILABLE, c.state.value.candidates.first().stage)
     }
 
+    @Test fun aRadioFailureAfterIdentificationIsNotEndlessPreparation() = runTest {
+        val (c, catalog, preparer) = coordinator(FakeCatalog(
+            { CatalogResult.Ok(listOf(SEED_SONG)) }, { CatalogResult.Failed(CatalogFailure.Timeout) },
+        ))
+        c.start(key, MixSource.ONLINE, SEED) { emptySet() }
+        advanceUntilIdle()
+        assertEquals(3, catalog.radios)
+        assertTrue(preparer.calls.isEmpty())
+        assertEquals(OnlineProgress.Stopped(StopReason.NO_CONNECTION), c.state.value.progress())
+    }
+
+    @Test fun aRadioWithNoUsableRecommendationsEventuallyStopsWaiting() = runTest {
+        val (c, _, preparer) = coordinator(FakeCatalog(
+            { CatalogResult.Ok(listOf(SEED_SONG)) }, { CatalogResult.Ok(listOf(SEED_SONG)) },
+        ))
+        c.start(key, MixSource.ONLINE, SEED) { emptySet() }
+        advanceUntilIdle()
+        assertTrue(preparer.calls.isEmpty())
+        assertEquals(OnlineProgress.Stopped(StopReason.NONE_LEFT), c.state.value.progress())
+    }
+
+    @Test fun oneSourceNeedingVerificationDoesNotBlockOtherRecordings() = runTest {
+        val (c, _, preparer) = coordinator(preparer = FakePreparer {
+            if (it.videoId.startsWith("r1")) PrepareOutcome.NotVerified("check", blocksQueue = false)
+            else FakePreparer.ready(it)
+        })
+        c.start(key, MixSource.ONLINE, SEED) { emptySet() }
+        runCurrent()
+        assertEquals(listOf("r1000000000", "r2000000000"), preparer.calls)
+        assertEquals(CandidateStage.NOT_VERIFIED, c.state.value.candidates.first().stage)
+        assertEquals("r2000000000", c.take(key, 1).single().candidate.videoId)
+        preparer.outcome = { FakePreparer.ready(it) }
+        c.retryAfterSignIn()
+        runCurrent()
+        assertEquals("r1000000000", c.take(key, 1).single().candidate.videoId)
+    }
+
+    @Test fun everyBusySourceSharesOnePauseWithoutRetryingTheWholeList() = runTest {
+        var busy = true
+        val (c, _, preparer) = coordinator(preparer = FakePreparer {
+            if (busy) PrepareOutcome.TemporaryError("busy", 40_000, blocksQueue = true) else FakePreparer.ready(it)
+        })
+        c.start(key, MixSource.ONLINE, SEED) { emptySet() }
+        advanceTimeBy(39_999)
+        assertEquals(listOf("r1000000000"), preparer.calls)
+        assertEquals(OnlineProgress.Stopped(StopReason.HELD, "busy"), c.state.value.progress())
+        busy = false
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(listOf("r1000000000", "r1000000000"), preparer.calls)
+        assertEquals("r1000000000", c.take(key, 1).single().candidate.videoId)
+    }
+
     @Test
     fun aSignInWaitsInsteadOfTurningEverySongAway() = runTest {
         var signedIn = false

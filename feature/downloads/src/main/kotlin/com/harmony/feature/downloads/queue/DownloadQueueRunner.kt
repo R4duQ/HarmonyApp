@@ -1,14 +1,17 @@
 package com.harmony.feature.downloads.queue
 
+import com.harmony.core.common.crash.DiagnosticsLog
 import com.harmony.core.database.dao.DownloadJobDao
 import com.harmony.core.database.entity.DownloadGroupEntity
 import com.harmony.core.database.entity.DownloadJobEntity
 import com.harmony.core.model.Song
 import com.harmony.feature.downloads.DownloadSource
+import com.harmony.feature.downloads.SpotiFlacException
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -100,10 +103,14 @@ internal class DownloadQueueRunner @Inject constructor(
             val now = clock()
             // Ignore stale verification holds older than VERIFY_HOLD_WINDOW_MS so an abandoned
             // job from an earlier session never permanently freezes newly requested downloads.
-            val checkPending = dao.jobsIn(listOf(DownloadJobState.NEEDS_YOU.name)).any {
-                it.reason == DownloadWaits.VERIFY && (now - it.updatedAt) in 0L..VERIFY_HOLD_WINDOW_MS
-            }
-            when (val next = QueueOrder.next(queued, now, checkPending, offline)) {
+            val checkUntil = dao.jobsIn(listOf(DownloadJobState.NEEDS_YOU.name))
+                .filter { it.reason == DownloadWaits.VERIFY && (now - it.updatedAt) in 0L until VERIFY_HOLD_WINDOW_MS }
+                .filterNot { JobPayload.decode(it.payload).checkThisTrackOnly }
+                .maxOfOrNull { it.updatedAt + VERIFY_HOLD_WINDOW_MS }
+            // A check only holds back *other* songs for a bounded time. Arrange
+            // a wake even if the browser never sends a verification event.
+            val wake = checkUntil?.takeIf { queued.any { job -> QueueOrder.usesLosslessSources(job.kind) } }
+            when (val next = QueueOrder.next(queued, now, checkUntil != null, offline)) {
                 is QueueOrder.Next.Run -> {
                     onJob(next.job)
                     try {
@@ -116,6 +123,7 @@ internal class DownloadQueueRunner @Inject constructor(
                     }
                 }
                 is QueueOrder.Next.Wait -> {
+                    if (wake != null && wake <= next.atMs) return Idle.Until(wake)
                     val wait = next.atMs - clock()
                     if (wait > MAX_WAIT_HERE_MS) return Idle.Until(next.atMs)
                     onJob(null)
@@ -123,7 +131,7 @@ internal class DownloadQueueRunner @Inject constructor(
                     withTimeoutOrNull(wait.coerceAtLeast(1)) { bus.queueChanges.first { it != seen } }
                 }
                 QueueOrder.Next.Offline -> return Idle.Offline
-                QueueOrder.Next.Nothing -> return Idle.Empty
+                QueueOrder.Next.Nothing -> return if (wake != null) Idle.Until(wake) else Idle.Empty
             }
         }
     }
@@ -134,6 +142,8 @@ internal class DownloadQueueRunner @Inject constructor(
             }
         ) return
         val route = AtomicReference(DownloadPlanner.first(job.kind))
+        val started = clock()
+        DiagnosticsLog.line("DOWNLOAD", "job=${job.id} origin=${job.origin} kind=${job.kind} format=${job.format} started")
         val outcome = coroutineScope {
             val work = async { attempt(job) { route.set(it) } }
             running.register(job.id, work) { engine.stop(route.get()) }
@@ -147,6 +157,18 @@ internal class DownloadQueueRunner @Inject constructor(
             }
         }
         record(job, outcome, offline)
+        val status = when (outcome) {
+            is Outcome.Saved -> "saved bytes=${outcome.saved.sizeBytes}"
+            is Outcome.Owned -> "already_in_library"
+            is Outcome.Failed -> when (val reason = outcome.reason) {
+                is DownloadReason.Failed -> "failed problem=${reason.problem} type=${outcome.failure.javaClass.simpleName}"
+                is DownloadReason.Slowed -> "busy retryMs=${reason.resumeAtMs - clock()}"
+                is DownloadReason.NeedsCheck -> "verification_required page=${reason.verificationUrl != null}"
+                else -> "waiting reason=${reason.javaClass.simpleName}"
+            }
+            Outcome.Stopped -> "stopped"
+        }
+        DiagnosticsLog.line("DOWNLOAD", "job=${job.id} route=${route.get()} $status ms=${clock() - started}")
         job.groupId?.let { finishGroupIfDone(it) }
     }
 
@@ -161,6 +183,9 @@ internal class DownloadQueueRunner @Inject constructor(
             try {
                 val saved = engine.fetch(job, route) { step -> bus.publish(DownloadProgressBus.Event.Step(job.id, step)) }
                 return Outcome.Saved(saved, route)
+            } catch (timeout: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                return Outcome.Failed(timeout, DownloadReason.Failed(DownloadReason.Problem.TIMEOUT, "The transfer timed out."))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
@@ -235,6 +260,7 @@ internal class DownloadQueueRunner @Inject constructor(
                     reason = DownloadWaits.VERIFY,
                     provider = reason.provider,
                     message = reason.verificationUrl,
+                    payload = job.payload.copy(checkThisTrackOnly = (failure as? SpotiFlacException)?.otherSourceCheckedTrack == true).encode(),
                 )
             }
             is DownloadReason.Slowed -> updateIfState(job.id, DownloadJobState.RUNNING) {

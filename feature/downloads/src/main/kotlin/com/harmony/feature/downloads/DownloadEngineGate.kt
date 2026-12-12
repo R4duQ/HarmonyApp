@@ -3,12 +3,14 @@ package com.harmony.feature.downloads
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 
 /**
  * Who may use the native download clients right now, and who goes next.
@@ -39,6 +41,7 @@ internal object DownloadEngineGate {
     private var limit = 1
     private var backgroundHeld = false
     private var backgroundJob: Job? = null
+    private class ForegroundRequested : CancellationException("a download the user started takes the engine")
 
     /** Callers of [run] that have not gone in yet, in the order they asked. */
     private val waiting = ArrayList<Waiter>()
@@ -93,8 +96,12 @@ internal object DownloadEngineGate {
             job.await()
         } catch (e: CancellationException) {
             // Cancelled by a download the user started, not by our own caller: tell it apart.
-            if (job.isCancelled && currentCoroutineContext().isActive) throw DownloadEngineBusyException() else throw e
+            if (e is ForegroundRequested && currentCoroutineContext().isActive) throw DownloadEngineBusyException()
+            throw e
         } finally {
+            // await() can return as soon as the mix session is cancelled, before
+            // its native transfer has stopped and released the staging files.
+            if (!job.isCompleted) withContext(NonCancellable) { job.join() }
             synchronized(lock) {
                 backgroundHeld = false
                 backgroundJob = null
@@ -106,7 +113,7 @@ internal object DownloadEngineGate {
     /** Asks a background holder to let go; the caller then waits like anyone else. */
     private fun yieldBackground() {
         val job = synchronized(lock) { backgroundJob.takeIf { backgroundHeld } } ?: return
-        job.cancel(CancellationException("a download the user started takes the engine"))
+        job.cancel(ForegroundRequested())
     }
 
     private fun tryEnter(me: Waiter): Boolean = synchronized(lock) {

@@ -11,8 +11,8 @@ class OnlineSongsTest {
     @Test
     fun keysIdsAndFilesRoundTrip() {
         val file = OnlineSongs.fileFor(File("/data/user/0/app/cache"), "ZrOKjDZOtkA")
-        assertEquals("/data/user/0/app/cache/online-mix/ZrOKjDZOtkA.flac", file.path)
-        val uri = "file://" + file.path
+        assertEquals("/data/user/0/app/cache/online-mix/ZrOKjDZOtkA.flac", file.invariantSeparatorsPath)
+        val uri = "file://" + file.invariantSeparatorsPath
         assertEquals("ytm:ZrOKjDZOtkA", OnlineSongs.keyOf(uri))
         val song = OnlineSongs.song("ZrOKjDZOtkA", uri, "Wonderwall", "Oasis", "", 259_000, 44_100, 16)
         assertTrue(song.id < 0)

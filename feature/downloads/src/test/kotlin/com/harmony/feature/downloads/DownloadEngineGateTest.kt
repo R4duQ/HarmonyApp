@@ -78,6 +78,43 @@ class DownloadEngineGateTest {
         }
     }
 
+    @Test
+    fun anInternalTimeoutIsNotAUserTakingTheEngine() = runBlocking {
+        val error = runCatching {
+            DownloadEngineGate.runInBackground { withTimeout(20) { awaitCancellation() } }
+        }.exceptionOrNull()
+        assertTrue("$error", error is kotlinx.coroutines.TimeoutCancellationException)
+    }
+
+    @Test
+    fun changingMixSessionsKeepsTheGateUntilCleanupFinishes() = runBlocking {
+        withTimeout(10_000) {
+            val inside = CompletableDeferred<Unit>()
+            val cleaning = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val background = async {
+                DownloadEngineGate.runInBackground {
+                    inside.complete(Unit)
+                    try { awaitCancellation() } finally {
+                        withContext(NonCancellable) {
+                            cleaning.complete(Unit)
+                            release.await()
+                        }
+                    }
+                }
+            }
+            inside.await()
+            background.cancel()
+            cleaning.await()
+            kotlinx.coroutines.yield()
+            val heldUntilTidy = DownloadEngineGate.isBusyForBackground
+            release.complete(Unit)
+            background.join()
+            assertTrue("native cleanup must not overlap a new transfer", heldUntilTidy)
+            assertEquals(42, DownloadEngineGate.run { 42 })
+        }
+    }
+
     // ── Waiting in line instead of "busy" (problem 3) ──
 
     /** Holds the engine as [album] work until [release] completes. */

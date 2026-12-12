@@ -1,6 +1,7 @@
 package com.harmony.feature.downloads
 
 import com.harmony.core.common.crash.DiagnosticsLog
+import com.harmony.domain.online.CatalogTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
@@ -37,10 +38,13 @@ internal class SpotiFlacTrackSearch(
     private val providers: (suspend (String, Int) -> String)? = null,
     private val providerTimeoutMs: Long = 30_000,
 ) {
-    suspend fun search(query: String): List<SpotiFlacSearchCandidate> {
+    suspend fun search(query: String, target: CatalogTrack? = null): List<SpotiFlacSearchCandidate> {
         val expected = SearchScoring.parse(query)
         val found = LinkedHashMap<String, SpotiFlacSearchCandidate>()
         var problem: Exception? = null
+        // The mix knows which recording it wants. Match before the manual
+        // results limit and stop asking the moment that recording is found.
+        fun match() = target?.let { OnlineSourceMatch.pick(it, found.values.toList()) }
 
         if (providers != null) {
             for (phrasing in listOf(query, SearchScoring.spaced(query)).distinct()) {
@@ -56,25 +60,27 @@ internal class SpotiFlacTrackSearch(
                     problem = providerProblem(e)
                     break // the engine's own error (verification, offline) won't change with another phrasing
                 }
-                if (enough(found) || exact(found)) break
+                match()?.let { return listOf(it) }
+                if (target == null && (enough(found) || exact(found))) break
             }
         }
 
         // An exact match from the engine that will download it needs no second opinion.
-        if (!exact(found) && !enough(found)) for (phrasing in phrasings(query, expected)) {
+        if (target != null || (!exact(found) && !enough(found))) for (phrasing in phrasings(query, expected)) {
             val url = "https://api.deezer.com/search/track?q=${encode(phrasing)}&limit=$LIMIT"
             try {
                 deezer(fetch(url), expected).forEach { add(found, it) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                problem = e
+                if (problem !is SpotiFlacException) problem = e
                 if (e is RateLimited || e is Unavailable) break // more phrasings would only fail the same way
             }
-            if (enough(found)) break
+            match()?.let { return listOf(it) }
+            if (target == null && enough(found)) break
         }
 
-        if (found.isEmpty()) {
+        if (found.isEmpty() || target != null) {
             // Deezer lacks the track or can't be reached: try Apple's catalog in the phone's
             // country first (regional artists are often only listed there), then the US store.
             for (store in listOf(country, "US").filter { it.matches(Regex("[A-Za-z]{2}")) }.map { it.uppercase() }.distinct()) {
@@ -87,12 +93,14 @@ internal class SpotiFlacTrackSearch(
                 } catch (e: Exception) {
                     problem = problem ?: e
                 }
-                if (found.isNotEmpty()) break
+                match()?.let { return listOf(it) }
+                if (target == null && found.isNotEmpty()) break
             }
         }
 
         // Nothing found because every service failed: say so, rather than "no match".
-        if (found.isEmpty()) problem?.let { throw it }
+        if (found.isEmpty() || target != null) problem?.let { throw it }
+        if (target != null) return emptyList()
         return found.values
             .sortedWith(compareByDescending<SpotiFlacSearchCandidate> { it.matchScore }.thenByDescending { it.rank })
             .take(VISIBLE)
@@ -103,7 +111,14 @@ internal class SpotiFlacTrackSearch(
     private fun enough(found: Map<String, SpotiFlacSearchCandidate>) = found.values.count { it.matchScore >= STRONG } >= ENOUGH_STRONG
 
     private fun add(found: MutableMap<String, SpotiFlacSearchCandidate>, candidate: SpotiFlacSearchCandidate) {
-        val key = "${SearchScoring.normalize(candidate.artist)}|${SearchScoring.normalize(candidate.title)}"
+        val name = "${SearchScoring.normalize(candidate.artist)}|${SearchScoring.normalize(candidate.title)}"
+        // A live take and a studio cut can have identical display names. Never
+        // attach one recording's exact source ids to a different recording.
+        val key = found.entries.firstOrNull { (key, previous) ->
+            key.startsWith("$name|") &&
+                (previous.isrc == null || candidate.isrc == null || previous.isrc == candidate.isrc) &&
+                OnlineSourceMatch.lengthAgrees(previous.durationMs, candidate.durationMs)
+        }?.key ?: "$name|${found.size}"
         val existing = found[key]
         // The same song from two sources: keep the one the download engine can pin down best
         // (an ISRC, then a Deezer id), then the better score.
@@ -115,12 +130,17 @@ internal class SpotiFlacTrackSearch(
             existing?.dolbyAtmos == true && existing.tidalId != null -> existing.tidalId
             else -> candidate.tidalId ?: existing?.tidalId
         }
-        if (existing == null || rank(candidate) > rank(existing) ||
-            (rank(candidate) == rank(existing) && candidate.matchScore > existing.matchScore)) {
-            found[key] = candidate.copy(dolbyAtmos = atmos, tidalId = mergedTidalId)
-        } else if (atmos != existing.dolbyAtmos || mergedTidalId != existing.tidalId) {
-            found[key] = existing.copy(dolbyAtmos = atmos, tidalId = mergedTidalId)
-        }
+        val best = if (existing == null || rank(candidate) > rank(existing) ||
+            (rank(candidate) == rank(existing) && candidate.matchScore > existing.matchScore)
+        ) candidate else existing
+        found[key] = best.copy(
+            metadataId = listOfNotNull(best.metadataId, existing?.metadataId, candidate.metadataId)
+                .firstOrNull { it.matches(TRACK_ID) } ?: best.metadataId,
+            dolbyAtmos = atmos,
+            tidalId = mergedTidalId,
+            qobuzId = best.qobuzId ?: candidate.qobuzId ?: existing?.qobuzId,
+            spotifyId = best.spotifyId ?: candidate.spotifyId ?: existing?.spotifyId,
+        )
     }
 
     /** The engine's track array (see SpotiFLAC's / Mornye 5.5's ExtTrackMetadata). */
@@ -142,16 +162,19 @@ internal class SpotiFlacTrackSearch(
             val t = tracks.optJSONObject(index) ?: return@mapNotNull null
             val artist = t.optString("artists").ifBlank { t.optString("album_artist") }.trim()
             val title = t.optString("name").trim()
-            val id = t.optString("id").trim()
             val provider = t.optString("provider_id").trim()
-            if (artist.isBlank() || title.isBlank() || id.isBlank()) return@mapNotNull null
+            val id = t.optString("id").trim().takeUnless { it.isBlank() || it == "null" }
+                ?: t.optString("${provider.removeSuffix("-web")}_id").trim().takeIf { it.matches(TRACK_ID) }
+                ?: return@mapNotNull null
+            if (artist.isBlank() || title.isBlank()) return@mapNotNull null
             if (t.optString("item_type").let { it.isNotBlank() && it != "track" }) return@mapNotNull null
             val score = SearchScoring.score(expected, artist, title)
             if (score < expected.minimumScore) return@mapNotNull null
             val deezerId = t.optString("deezer_id").trim().takeIf { it.isNotBlank() && it.all(Char::isDigit) }
                 ?: id.takeIf { provider == "deezer" && it.all(Char::isDigit) }
-            val tidalId = t.optString("tidal_id").trim().takeIf { it.isNotBlank() }
-                ?: id.takeIf { provider.equals("tidal-web", ignoreCase = true) || provider.equals("tidal", ignoreCase = true) }
+            fun sourceId(key: String, source: String): String? =
+                t.optString(key).trim().takeIf { it.matches(TRACK_ID) }
+                    ?: id.takeIf { provider.removeSuffix("-web").equals(source, ignoreCase = true) && it.matches(TRACK_ID) }
             SpotiFlacSearchCandidate(
                 metadataId = deezerId ?: "$PROVIDER_PREFIX$provider:$id",
                 artist = artist,
@@ -164,7 +187,9 @@ internal class SpotiFlacTrackSearch(
                 source = providerName(provider),
                 isrc = t.optString("isrc").trim().uppercase(Locale.ROOT).takeIf { it.length >= 10 },
                 dolbyAtmos = trackHasDolbyAtmos(t),
-                tidalId = tidalId,
+                tidalId = sourceId("tidal_id", "tidal"),
+                qobuzId = sourceId("qobuz_id", "qobuz"),
+                spotifyId = t.optString("spotify_id").trim().takeIf { it.matches(SPOTIFY_ID) },
             )
         }
     }
@@ -187,10 +212,12 @@ internal class SpotiFlacTrackSearch(
     }
 
     private fun providerProblem(e: Exception): Exception {
+        if (e is SpotiFlacException) return e
         val message = e.message.orEmpty()
         return when {
             message.contains("verification_required", ignoreCase = true) ->
-                IllegalStateException("Tidal (SpotiFLAC) needs verification before it can search. Use Provider verification in Downloads.")
+                SpotiFlacException("A source needs verification before it can search. Use Provider verification in Downloads.",
+                    errorType = "verification_required", cause = e)
             else -> IllegalStateException("SpotiFLAC's provider search failed: ${message.take(160).ifBlank { e.javaClass.simpleName }}")
         }
     }
@@ -212,7 +239,8 @@ internal class SpotiFlacTrackSearch(
         return (0 until data.length()).mapNotNull { index ->
             val item = data.optJSONObject(index) ?: return@mapNotNull null
             val artist = item.optJSONObject("artist")?.optString("name").orEmpty().trim()
-            val title = item.optString("title_short").ifBlank { item.optString("title") }.trim()
+            // title_short hides "(Live)" and other recording-specific versions.
+            val title = item.optString("title").trim().ifBlank { item.optString("title_short").trim() }
             val id = item.optLong("id").takeIf { it > 0 } ?: return@mapNotNull null
             if (artist.isBlank() || title.isBlank()) return@mapNotNull null
             val score = SearchScoring.score(expected, artist, title)
@@ -276,6 +304,8 @@ internal class SpotiFlacTrackSearch(
             else -> id.ifBlank { "SpotiFLAC" }
         }
         private const val LIMIT = 25
+        private val TRACK_ID = Regex("[0-9]{1,24}")
+        private val SPOTIFY_ID = Regex("[A-Za-z0-9]{22}")
         private val ATMOS_MODES = setOf("DOLBY_ATMOS", "ATMOS")
         private const val VISIBLE = 8
         private const val STRONG = 85

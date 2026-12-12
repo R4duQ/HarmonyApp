@@ -295,6 +295,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
     fun downloadSources(): List<String> = availableProviders
     @Volatile private var providerQualityOptions: Map<String, List<SpotiFlacQualityOption>> = emptyMap()
     @Volatile private var gatewayCooldownUntilElapsedMs: Long = 0L
+    private val sourceBackoff = SpotiFlacSourceBackoff(SystemClock::elapsedRealtime)
 
     suspend fun download(
         track: IdentifiedTrack,
@@ -437,7 +438,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 track.isrc.orEmpty(), track.spotifyId.orEmpty(), track.metadataId.orEmpty(), track.artist,
                 track.title.ifBlank { track.sourceTitle }, track.album, track.durationMs.toString(),
                 if (dolby != null) "DOLBY" else outputFormat.name,
-            ),
+            ) + listOfNotNull(track.tidalId?.let { "tidal=$it" }, track.qobuzId?.let { "qobuz=$it" }),
         )
         // A folder nobody else holds: the track's own when free (so a partial
         // transfer is continued), otherwise one only this job has (StagingLeases).
@@ -497,7 +498,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
             val baseRequest = buildDownloadRequest(track, providerIds, jobDir, itemId)
             val response = planPermits.withPermit {
                 executeProviderPlan(baseRequest, outputFormat, current, onProgress, dolby = dolby) {
-                    songLinkIdentity(track)?.let(songLinkMemory::get)
+                    songLinkIdentity(track)?.let(songLinkMemory::get)?.withSelectedIds(ownIds)
                 }
             }
             val finalizingSince = SystemClock.elapsedRealtime()
@@ -536,12 +537,13 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 // A song of its own: it carries the song's tags and cover, as a FLAC would.
                 val keptFile = if (dolby.atmosOnly) tagAtmosFile(dolbyFile, track, response, jobDir, info.codec, provider, onProgress) else dolbyFile
                 timeline.add(DownloadTimeline.Phase.FINALIZE, SystemClock.elapsedRealtime() - finalizingSince)
-                disposition = StagingLeases.Disposition.KEEP_OUTPUT
+                val readyFile = current.lease.handOff(keptFile)
+                if (dolby.atmosOnly) clearPendingVerificationTrackFor(requestOwner)
                 outcome = "downloaded"
                 if (handedOut.size > TIMELINES_KEPT) handedOut.clear()
-                handedOut[keptFile.path] = itemId to timeline
+                handedOut[readyFile.path] = itemId to timeline
                 return@coroutineScope SpotiFlacDownloadedFile(
-                    tempFile = keptFile,
+                    tempFile = readyFile,
                     suggestedFileName = sanitizeFileName(
                         listOf(artist, title).filter(String::isNotBlank).joinToString(" - ").ifBlank { dolbyFile.nameWithoutExtension },
                     ) + ".m4a",
@@ -630,15 +632,15 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     .ifBlank { outputFile.nameWithoutExtension },
             ) + ".${outputFormat.extension}"
 
-            clearPendingVerificationTrack()
+            clearPendingVerificationTrackFor(requestOwner)
             val actualFlac = if (outputFormat.isLosslessOutput) SpotiFlacQualityPolicy.read(outputFile) else null
             timeline.add(DownloadTimeline.Phase.FINALIZE, SystemClock.elapsedRealtime() - finalizingSince)
-            disposition = StagingLeases.Disposition.KEEP_OUTPUT
+            val readyFile = current.lease.handOff(outputFile)
             outcome = "downloaded"
             if (handedOut.size > TIMELINES_KEPT) handedOut.clear()
-            handedOut[outputFile.path] = itemId to timeline
+            handedOut[readyFile.path] = itemId to timeline
             SpotiFlacDownloadedFile(
-                tempFile = outputFile,
+                tempFile = readyFile,
                 suggestedFileName = suggested,
                 provider = provider,
                 outputFormat = outputFormat,
@@ -674,14 +676,17 @@ class SpotiFlacDownloadEngine @Inject constructor(
             if (t is SpotiFlacException) {
                 if (dolby == null || dolby.atmosOnly) {
                     if (t.errorType.equals("verification_required", ignoreCase = true)) {
-                        rememberPendingVerificationTrack(track, requestOwner)
+                        // The mix owns its own retry. Its check can be completed in
+                        // Downloads without replacing the user's pending song.
+                        if (requestOwner == SpotiFlacRequestOwner.ONLINE_MIX) setAside(t)
+                        else rememberPendingVerificationTrack(track, requestOwner)
                     } else {
-                        clearPendingVerificationTrack()
+                        clearPendingVerificationTrackFor(requestOwner)
                     }
                 }
                 throw t
             }
-            if (dolby == null || dolby.atmosOnly) clearPendingVerificationTrack()
+            if (dolby == null || dolby.atmosOnly) clearPendingVerificationTrackFor(requestOwner)
             throw SpotiFlacException(
                 message = t.message ?: "SpotiFLAC could not complete the download.",
                 cause = t,
@@ -725,7 +730,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
      * already answered.
      */
     internal fun checkAvailability(track: IdentifiedTrack): List<SpotiFlacAvailability> {
-        val ids = songLinkIdentity(track)?.let(songLinkMemory::get) ?: basicProviderIdentifiers(track)
+        val own = basicProviderIdentifiers(track)
+        val ids = songLinkIdentity(track)?.let(songLinkMemory::get)?.withSelectedIds(own) ?: own
         return availableProviders.map { provider ->
             SpotiFlacAvailability(
                 provider = provider,
@@ -753,18 +759,21 @@ class SpotiFlacDownloadEngine @Inject constructor(
 
     /**
      * Reads/preflights the provider-auth state that SpotiFLAC keeps separately
-     * from the download response. The typed pending-auth object is read first;
-     * the JSON compatibility path used by readVerificationChallengeNative() is
-     * also SpotiFLAC's official signed-session bootstrap when no fresh pending
-     * challenge exists. This lets the UI gate metadata before a download begins.
+     * from the download response. Mornye also checks the session when no
+     * pending challenge exists.
      */
     suspend fun getVerificationChallenge(providerId: String): SpotiFlacVerificationChallenge {
         val normalized = providerId.trim()
         require(normalized.isNotBlank()) { "Provider id is required for SpotiFLAC verification." }
         awaitPendingVerificationCallbacks()
         ensureReady { }
-        return withProviderStateExclusive { readVerificationChallengeNative(normalized) }
-            .also { if (it.authenticated || !it.pending) clearSetAsideVerification(normalized) }
+        return withProviderStateExclusive {
+            val challenge = readVerificationChallengeNative(normalized)
+            // A manual refresh supersedes a snapshot that can still say "pending".
+            lastAutoVerifyElapsedMs = 0L
+            if (challenge.usable) clearSetAsideVerification(normalized)
+            challenge
+        }
     }
 
     /**
@@ -785,7 +794,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
             val providers = availableProviders
             val activeKeys = loadPersistedActiveKeyExpiries(nowWall)
             val cached = lastAutoVerifyResults
-            if (!forceRefresh && cached.isNotEmpty() &&
+            if (!forceRefresh && cached.isNotEmpty() && lastAutoVerifyElapsedMs > 0L &&
                 now - lastAutoVerifyElapsedMs in 0L..AUTO_VERIFY_TTL_MS &&
                 cached.map { it.providerId } == providers
             ) {
@@ -795,7 +804,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
             // snapshot only when it is non-empty, or synthesize from persisted 30-min active
             // keys if at least one provider is confirmed active; otherwise run the check.
             if (!forceRefresh && activeTransfers.isNotEmpty()) {
-                if (cached.isNotEmpty() && cached.map { it.providerId } == providers) {
+                if (lastAutoVerifyElapsedMs > 0L && cached.isNotEmpty() && cached.map { it.providerId } == providers) {
                     return@withLock cached
                 }
                 val hasActiveKey = providers.any { hasActiveKey(activeKeys, it, nowWall) }
@@ -835,7 +844,6 @@ class SpotiFlacDownloadEngine @Inject constructor(
                             readVerificationChallengeNative(providerId).also { challenge ->
                                 if (challenge.usable) {
                                     clearSetAsideVerification(providerId)
-                                    recordActiveKey(providerId)
                                 } else if (challenge.pending) {
                                     invalidateActiveKey(providerId)
                                 }
@@ -1360,11 +1368,10 @@ class SpotiFlacDownloadEngine @Inject constructor(
     ): JSONObject {
         val itemId = current.itemId
         val jobDir = current.jobDir
-        // Naming the provider in the request is what lets two downloads run side
-        // by side; with one at a time the runtime-wide route stays, as before.
-        val routePerRequest = backend.routesPerRequest && parallelDownloads > 1
+        // Mornye uses service for both session preflight and the route, even
+        // with a single transfer or parallel album downloads turned off.
+        val routePerRequest = backend.routesPerRequest
         val diagnostics = JSONArray()
-        val blockedForThisDownload = linkedSetOf<String>()
         var lastFailure: JSONObject? = null
         var lastConversionFailure: SpotiFlacException? = null
         // A provider that asks for verification is set aside while the others are
@@ -1375,8 +1382,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
         val sessionRenewed = mutableSetOf<String>()
         // A source whose server said it is busy is asked again after a pause (see BUSY_RETRY_MS).
         val busyRetries = mutableMapOf<String, Int>()
-        // Sources already rotated once to the back of the queue when another source was available.
-        val busyRotated = mutableSetOf<String>()
+        val delayed = linkedSetOf<String>()
+        var checkedTrack = false
         // Amazon's AC-4 (its Atmos) that came but could not be finished here: the stage, for the message.
         var ac4NotFinished: String? = null
 
@@ -1436,6 +1443,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     currentProvider, outputFormat, providerQualityOptions[currentProvider],
                 )
                 if (providerQuality == null) {
+                    DiagnosticsLog.line("DOWNLOAD", "source=$currentProvider skipped=no_compatible_quality format=$outputFormat")
                     lastFailure = JSONObject().apply {
                         put("success", false)
                         put("error_type", "unsupported_lossless_quality")
@@ -1482,14 +1490,25 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 }
 
                 // No more calls into one provider at once than its package allows.
+                var newlyDelayed = false
                 val response = providerSlot(currentProvider).withPermit {
+                    // Recheck inside the slot. Another transfer may have learned about
+                    // a rate limit while this song was waiting for the same provider.
+                    if (dolby == null && sourceBackoff.remainingMs(currentProvider) > 0) return@withPermit null
                     try {
                         current.timeline.callStarted(withContext(Dispatchers.IO) { SpotiFlacStaging.resumableBytes(jobDir) })
                         current.transferring = true
                         callDownloadWithWatchdog(request = request, current = current, label = label)
+                            .also { if (dolby == null) newlyDelayed = sourceBackoff.record(currentProvider, it) }
                     } finally {
                         current.transferring = false
                     }
+                }
+                if (response == null) {
+                    delayed += currentProvider
+                    remaining.removeAt(0)
+                    DiagnosticsLog.line("DOWNLOAD", "source=$currentProvider skipped=busy remainingMs=${sourceBackoff.remainingMs(currentProvider)}")
+                    continue
                 }
                 // One last look, so a fast transfer between two polls is still counted.
                 runCatching { readProgress(itemId, current) }
@@ -1639,7 +1658,6 @@ class SpotiFlacDownloadEngine @Inject constructor(
                         }
                         if (remaining.size > 1) {
                             remaining.removeAt(0)
-                            if (currentProvider !in remaining) blockedForThisDownload += currentProvider
                             cleanupStagingForRetry(jobDir)
                             attemptIndex++
                             continue
@@ -1708,7 +1726,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                             } else usableFile
                             response.put(HARMONY_VALIDATED_FILE_PATH, accepted.absolutePath)
                             diagnostics.put(attemptDiagnostic)
-                            noteDelivered(reportedProvider, deferredVerification)
+                            noteDelivered(reportedProvider)
                             return response
                         } catch (failure: SpotiFlacException) {
                             if (failure.errorType != "flac_quality_limit_failed") throw failure
@@ -1747,7 +1765,6 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     }
                     val providerFallbackIsUseful = SpotiFlacCompatibilityPolicy.canTryAnotherSource(failureType)
                     if (providerFallbackIsUseful && remaining.size > 1) {
-                        blockedForThisDownload += currentProvider
                         remaining.remove(currentProvider)
                         cleanupStagingForRetry(jobDir)
                         attemptIndex++
@@ -1786,11 +1803,23 @@ class SpotiFlacDownloadEngine @Inject constructor(
 
                 val errorType = response.optString("error_type").lowercase(Locale.ROOT)
 
+                if (newlyDelayed) {
+                    lastRateLimitElapsedMs = SystemClock.elapsedRealtime()
+                    delayed += currentProvider
+                    remaining.removeAt(0)
+                    attemptIndex++
+                    if (remaining.isNotEmpty()) cleanupStagingForRetry(jobDir)
+                    DiagnosticsLog.line("DOWNLOAD", "source=$currentProvider busy retryMs=${sourceBackoff.remainingMs(currentProvider)} next=${remaining.firstOrNull() ?: "queue"}")
+                    continue
+                }
+                if (SpotiFlacFailures.kind(errorType) == SpotiFlacFailureKind.NOT_FOUND ||
+                    response.optString("error").contains("HTTP 404", ignoreCase = true)
+                ) checkedTrack = true
+
                 if (errorType == "rate_limit" || errorType == "too_many_requests") {
                     lastRateLimitElapsedMs = SystemClock.elapsedRealtime()
                     val limitedProvider = inferProviderFromRateLimit(response) ?: currentProvider
                     if (remaining.any { it != currentProvider }) {
-                        blockedForThisDownload += currentProvider
                         remaining.removeAll { it == currentProvider }
                         cleanupStagingForRetry(jobDir)
                         attemptIndex++
@@ -1829,26 +1858,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 val slowAtmos = dolby?.atmosOnly == true &&
                     (errorType == "timeout" || errorType == "provider_timeout") &&
                     busyCount < 1
-                if (errorType != "verification_required" && dolby == null && looksBusy(response) &&
-                    remaining.any { it != currentProvider } && busyRotated.add(retryKey)
-                ) {
-                    // Another lossless source is ready to try right away: move the busy one to
-                    // the back instead of sleeping 5–15s on the spot.
-                    remaining.removeAt(0)
-                    remaining.add(currentProvider)
-                    DiagnosticsLog.line("DOWNLOAD", "source=$currentProvider busy; trying ${remaining.first()} first")
-                    cleanupStagingForRetry(jobDir)
-                    onProgress(
-                        SpotiFlacTransferProgress(
-                            SpotiFlacStage.PROVIDERS,
-                            provider = currentProvider,
-                            detail = "${providerDisplay(currentProvider)}'s server is busy. Trying ${providerDisplay(remaining.first())} first…",
-                        ),
-                    )
-                    continue
-                }
-
-                if (errorType != "verification_required" && (looksBusy(response) || slowAtmos) && busyCount < BUSY_RETRY_MS.size) {
+                if (dolby != null && errorType != "verification_required" && (looksBusy(response) || slowAtmos) && busyCount < BUSY_RETRY_MS.size) {
                     busyRetries[retryKey] = busyCount + 1
                     val waitMs = BUSY_RETRY_MS[busyCount]
                     DiagnosticsLog.line("DOWNLOAD", "source=$currentProvider ${if (slowAtmos) "slow" else "busy"}; asking again in ${waitMs / 1000}s")
@@ -1868,7 +1878,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     continue
                 }
 
-                if (errorType == "verification_required") {
+                if (errorType == "verification_required" || errorType == "provider_reauth_required") {
                     lastAutoVerifyElapsedMs = 0L
                     verificationTracker.invalidateCompleted(currentProvider)
                     invalidateActiveKey(currentProvider)
@@ -1877,8 +1887,13 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     // the exported pending-auth API before surfacing the challenge.
                     // Reading it also renews the source's session when no check is needed.
                     val providerId = currentProvider
-                    val pendingAuth = providerId?.let {
-                        runCatching { readVerificationChallengeNative(it) }.getOrNull()
+                    val pendingAuth = try {
+                        readVerificationChallengeNative(providerId)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        DiagnosticsLog.line("DOWNLOAD", "check failed source=$providerId type=${failure.javaClass.simpleName}")
+                        null
                     }
                     DiagnosticsLog.line(
                         "DOWNLOAD",
@@ -1899,7 +1914,12 @@ class SpotiFlacDownloadEngine @Inject constructor(
                         continue
                     }
                     val verificationUrl = pendingAuth?.verificationUrl ?: extractSafeVerificationUrl(response)
-                    val effectiveChallenge = pendingAuth?.copy(verificationUrl = verificationUrl)
+                    // A second verification_required is authoritative even when
+                    // the session preflight returned no browser URL.
+                    if (pendingAuth?.usable == true) invalidateActiveKey(providerId)
+                    val effectiveChallenge = pendingAuth?.copy(
+                        verificationUrl = verificationUrl, authenticated = false, pending = true,
+                    )
                         ?: providerId?.let {
                             SpotiFlacVerificationChallenge(
                                 providerId = it,
@@ -1943,7 +1963,6 @@ class SpotiFlacDownloadEngine @Inject constructor(
                         // an earlier one's that has none (Qobuz's, often).
                         deferredVerification = deferredVerification?.takeIf { it.verificationUrl != null || verificationUrl == null }
                             ?: verificationFailure
-                        blockedForThisDownload += currentProvider
                         remaining.removeAll { it == currentProvider }
                         cleanupStagingForRetry(jobDir)
                         attemptIndex++
@@ -1956,7 +1975,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
                         )
                         continue
                     }
-                    throw actionableVerification(deferredVerification) ?: verificationFailure
+                    deferredVerification = actionableVerification(deferredVerification) ?: verificationFailure
+                    break
                 }
 
                 // Some extension errors include the provider that rejected the
@@ -1964,7 +1984,6 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 // of this download only, without disabling/unloading it globally.
                 if (canRetryPerProvider(response) && remaining.size > 1) {
                     remaining.removeAt(0)
-                    if (currentProvider !in remaining) blockedForThisDownload += currentProvider
                     cleanupStagingForRetry(jobDir)
                     attemptIndex++
                     continue
@@ -1974,9 +1993,29 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 // concrete failure instead of replaying the same request, unless an
                 // earlier provider asked for a verification the user can complete.
                 // A check that has no page yet still shows on Downloads, with Ask again.
-                throw actionableVerification(deferredVerification)
-                    ?: friendlyBackendFailure(response, diagnostics).also { deferredVerification?.let(::setAside) }
+                if (!canRetryPerProvider(response)) throw friendlyBackendFailure(response, diagnostics)
+                break
             }
+            val busy = sourceBackoff.failure(delayed, checkedTrack, diagnostics.toString())
+            val challenge = deferredVerification
+            if (challenge != null) {
+                if (challenge.verificationUrl != null || busy == null) {
+                    throw SpotiFlacException(
+                        challenge.message.orEmpty(), challenge.errorType, technicalDetails = challenge.technicalDetails,
+                        provider = challenge.provider, verificationUrl = challenge.verificationUrl,
+                        verificationChallenge = challenge.verificationChallenge, otherSourceCheckedTrack = checkedTrack,
+                        retryAfterMs = busy?.retryAfterMs,
+                    )
+                }
+                setAside(challenge)
+            }
+            if (busy != null) throw busy
+            val failure = lastFailure ?: JSONObject().apply {
+                put("success", false)
+                put("error_type", "not_found")
+                put("error", "No SpotiFLAC provider returned a file.")
+            }
+            throw friendlyBackendFailure(failure, diagnostics)
         } catch (failure: SpotiFlacException) {
             val conversion = lastConversionFailure
             if (conversion != null && SpotiFlacCompatibilityPolicy.preserveConversionFailure(failure.errorType)) {
@@ -2000,14 +2039,6 @@ class SpotiFlacDownloadEngine @Inject constructor(
             }
         }
 
-        actionableVerification(deferredVerification)?.let { throw it }
-        deferredVerification?.let(::setAside)
-        val failure = lastFailure ?: JSONObject().apply {
-            put("success", false)
-            put("error_type", "not_found")
-            put("error", "No SpotiFLAC provider returned a file.")
-        }
-        throw friendlyBackendFailure(failure, diagnostics)
     }
 
     /** A set-aside verification worth showing: one with a browser page the user can open. */
@@ -2064,6 +2095,11 @@ class SpotiFlacDownloadEngine @Inject constructor(
         when (result) {
             is WatchedCall.Result.Returned -> parseBackendResponse(result.raw, label, elapsedMs(startedAt))
             is WatchedCall.Result.Stopped -> JSONObject().apply {
+                // A late native writer may still own this folder and item id.
+                // Never delete its files or reuse its cancellation state for a fallback.
+                if (current.lease.writing) throw SpotiFlacException(
+                    "$label is still stopping after a timeout.", "provider_timeout",
+                )
                 put("success", false)
                 put("error_type", "provider_timeout")
                 put("error", "$label ${result.reason} (${current.activity.receivedBytes / (1024 * 1024)} MB received).")
@@ -2116,7 +2152,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
     private fun providerOrderForDownload(): List<String> = availableProviders
 
     /** A source delivered: clear its pending state and refresh its 30-minute active key window. */
-    private fun noteDelivered(providerId: String?, setAside: SpotiFlacException?) {
+    private fun noteDelivered(providerId: String?) {
         clearSetAsideVerification(providerId)
         if (!providerId.isNullOrBlank()) recordActiveKey(providerId)
     }
@@ -2175,6 +2211,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
             put("spotify_id", track.spotifyId ?: JSONObject.NULL)
             put("metadata_id", track.metadataId ?: JSONObject.NULL)
             put("tidal_id", track.tidalId ?: JSONObject.NULL)
+            put("qobuz_id", track.qobuzId ?: JSONObject.NULL)
             put("request_owner", owner.name)
         }.toString()
         providerPrefs.edit()
@@ -2226,6 +2263,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 spotifyId = node.optString("spotify_id").takeIf { it.isNotBlank() && it != "null" },
                 metadataId = node.optString("metadata_id").takeIf { it.isNotBlank() && it != "null" },
                 tidalId = node.optString("tidal_id").takeIf { it.isNotBlank() && it != "null" },
+                qobuzId = node.optString("qobuz_id").takeIf { it.isNotBlank() && it != "null" },
             )
         }.getOrNull()
     }
@@ -2325,7 +2363,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
     ): JSONObject {
         val title = track.title.ifBlank { track.sourceTitle }
         val artist = track.artist
-        val sourceUrl = ids.spotifyUrl ?: ids.deezerUrl ?: ids.tidalUrl.orEmpty()
+        val sourceUrl = ids.spotifyUrl ?: ids.deezerUrl ?: ids.tidalUrl ?: ids.qobuzUrl.orEmpty()
         return JSONObject().apply {
             // Canonical unified-request fields used by SpotiFLAC's router.
             // These match the v4.9.5 DownloadRequestPayload host contract.
@@ -2686,9 +2724,10 @@ class SpotiFlacDownloadEngine @Inject constructor(
 
     /** The ids the track already carries, without asking song.link. */
     private fun basicProviderIdentifiers(track: IdentifiedTrack): ProviderIdentifiers {
-        val deezerId = track.metadataId?.trim()?.takeIf { it.all(Char::isDigit) }
+        val deezerId = track.metadataId?.trim()?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
         val spotifyId = track.spotifyId?.trim()?.takeIf { it.matches(SPOTIFY_TRACK_ID) }
         val tidalId = track.tidalId?.trim()?.takeIf { it.isNotBlank() }
+        val qobuzId = track.qobuzId?.trim()?.takeIf { it.isNotBlank() }
         return ProviderIdentifiers(
             deezerId = deezerId,
             deezerUrl = deezerId?.let { "https://www.deezer.com/track/$it" },
@@ -2696,6 +2735,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
             spotifyUrl = spotifyId?.let { "https://open.spotify.com/track/$it" },
             tidalId = tidalId,
             tidalUrl = tidalId?.let { "https://tidal.com/browse/track/$it" },
+            qobuzId = qobuzId,
+            qobuzUrl = qobuzId?.let { "https://open.qobuz.com/track/$it" },
         )
     }
 
@@ -2715,11 +2756,11 @@ class SpotiFlacDownloadEngine @Inject constructor(
         val own = basicProviderIdentifiers(track)
         val identityUrl = own.spotifyUrl ?: own.deezerUrl ?: own.tidalUrl
             ?: return own
-        return songLinkMemory.getOrAsk(identityUrl) { askSongLink(identityUrl, own) } ?: own
+        return songLinkMemory.getOrAsk(identityUrl) { askSongLink(identityUrl) }?.withSelectedIds(own) ?: own
     }
 
     /** One request to song.link; null when it did not answer with links (nothing is remembered then). */
-    private fun askSongLink(identityUrl: String, own: ProviderIdentifiers): ProviderIdentifiers? = runCatching {
+    private fun askSongLink(identityUrl: String): ProviderIdentifiers? = runCatching {
         val endpoint = "https://api.song.link/v1-alpha.1/links?url=" +
             URLEncoder.encode(identityUrl, StandardCharsets.UTF_8.toString())
         hostRequests.incrementAndGet()
@@ -2746,16 +2787,15 @@ class SpotiFlacDownloadEngine @Inject constructor(
             val qobuz = links?.optJSONObject("qobuz")
             val tidal = links?.optJSONObject("tidal")
             ProviderIdentifiers(
-                deezerId = platformTrackId(links?.optJSONObject("deezer")) ?: own.deezerId,
+                deezerId = platformTrackId(links?.optJSONObject("deezer")),
                 deezerUrl = links?.optJSONObject("deezer")?.optString("url")
-                    ?.takeIf(String::isNotBlank) ?: own.deezerUrl,
-                spotifyId = platformTrackId(spotify) ?: own.spotifyId,
-                spotifyUrl = spotify?.optString("url")?.takeIf(String::isNotBlank) ?: own.spotifyUrl,
+                    ?.takeIf(String::isNotBlank),
+                spotifyId = platformTrackId(spotify),
+                spotifyUrl = spotify?.optString("url")?.takeIf(String::isNotBlank),
                 qobuzId = platformTrackId(qobuz),
                 qobuzUrl = qobuz?.optString("url")?.takeIf(String::isNotBlank),
-                // Keep the track's own exact Tidal id when known (e.g. an Atmos edition from Tidal search).
-                tidalId = own.tidalId ?: platformTrackId(tidal),
-                tidalUrl = own.tidalUrl ?: tidal?.optString("url")?.takeIf(String::isNotBlank),
+                tidalId = platformTrackId(tidal),
+                tidalUrl = tidal?.optString("url")?.takeIf(String::isNotBlank),
             )
         } finally {
             connection.disconnect()
@@ -2764,7 +2804,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
 
     /** Puts [ids] into a request built before they were known. */
     private fun applyIdentifiers(request: JSONObject, ids: ProviderIdentifiers) {
-        val sourceUrl = ids.spotifyUrl ?: ids.deezerUrl ?: ids.tidalUrl.orEmpty()
+        val sourceUrl = ids.spotifyUrl ?: ids.deezerUrl ?: ids.tidalUrl ?: ids.qobuzUrl.orEmpty()
         request.put("spotify_id", ids.spotifyId.orEmpty())
         request.put("deezer_id", ids.deezerId.orEmpty())
         request.put("qobuz_id", ids.qobuzId.orEmpty())
@@ -2796,58 +2836,20 @@ class SpotiFlacDownloadEngine @Inject constructor(
     }
 
     private suspend fun readVerificationChallengeNative(providerId: String): SpotiFlacVerificationChallenge {
-        val authenticated = runCatching {
-            nativeControl { backend.isAuthenticated(providerId) }
-        }.onFailure { if (it is CancellationException) throw it }.getOrDefault(false)
-
-        // Query pendingAuthJson once first: Mornye's pendingAuth() calls
-        // pendingAuthJson() under the hood, so calling both back-to-back ran
-        // getExtensionPendingAuthJson twice per provider and could churn
-        // one-time callback state. Fall back to typed pendingAuth / allPendingAuthJson
-        // only when direct JSON is empty.
-        val directRaw = runCatching {
-            nativeWork { backend.pendingAuthJson(providerId) }
-        }.onFailure { failure ->
-            if (failure is CancellationException) throw failure
-            DiagnosticsLog.line("DOWNLOAD", "check page not read provider=$providerId " +
-                "${failure.javaClass.simpleName}: ${SpotiFlacRedaction.redact(failure.message.orEmpty()).take(160)}")
-        }.getOrNull().orEmpty().trim()
-        val directPayload = parseJsonValue(directRaw)
-
-        val typedPending = if (hasMeaningfulJson(directPayload)) {
-            null
-        } else {
-            runCatching {
-                nativeWork { backend.pendingAuth(providerId) }
-            }.onFailure { failure ->
-                if (failure is CancellationException) throw failure
-                DiagnosticsLog.line("DOWNLOAD", "check page not read provider=$providerId " +
-                    "${failure.javaClass.simpleName}: ${SpotiFlacRedaction.redact(failure.message.orEmpty()).take(160)}")
-            }.getOrNull()
+        // A single call preflights the session and returns the pending request,
+        // or an empty string on success. A thrown error is an unknown state.
+        val payload = try {
+            SpotiFlacVerificationTracker.pendingRequest(providerId, nativeWork { backend.pendingAuthJson(providerId) })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            // A previously successful preflight must not mask a failed refresh.
+            invalidateActiveKey(providerId)
+            lastAutoVerifyElapsedMs = 0L
+            throw failure
         }
-        val typedExtensionId = typedPending?.extensionId?.trim().orEmpty()
-        val typedAuthUrlRaw = typedPending?.authUrl?.trim().orEmpty()
-        val typedCallbackUrl = typedPending?.callbackUrl?.trim().orEmpty()
-            .takeIf(String::isNotBlank)
-        val typedAuthUrl = typedAuthUrlRaw.takeIf(::isSafeExternalHttpsUrl)
-        val typedPendingMeaningful = typedExtensionId.isNotBlank() || typedAuthUrlRaw.isNotBlank() || typedCallbackUrl != null
-
-        val allRaw = if (hasMeaningfulJson(directPayload) || typedPendingMeaningful) {
-            ""
-        } else {
-            runCatching { nativeControl { backend.allPendingAuthJson() } }
-                .onFailure { if (it is CancellationException) throw it }
-                .getOrNull().orEmpty().trim()
-        }
-        val allPayload = parseJsonValue(allRaw)
-        val payload = when {
-            hasMeaningfulJson(directPayload) -> directPayload
-            hasMeaningfulJson(allPayload) -> findProviderAuthNode(allPayload, providerId) ?: allPayload
-            else -> null
-        }
-
-        val verificationUrl = typedAuthUrl ?: extractSafeVerificationUrl(payload)
-        val callbackUrl = typedCallbackUrl ?: firstTextByKeys(
+        val verificationUrl = extractSafeVerificationUrl(payload)
+        val callbackUrl = firstTextByKeys(
             payload,
             setOf("callback_url", "callbackurl", "redirect_uri", "redirect_url"),
         )?.take(2048)
@@ -2858,14 +2860,14 @@ class SpotiFlacDownloadEngine @Inject constructor(
         val challengeState = extractCallbackState(callbackUrl, verificationUrl)
         val stateDigest = challengeState?.let(::callbackStateDigest)
         val urlDigest = verificationUrl?.let(::callbackStateDigest)
-        val rawPending = !authenticated && (typedPendingMeaningful || hasMeaningfulJson(payload))
+        val rawPending = payload != null
         val staleCompleted = rawPending && verificationTracker.isStaleCompletedChallenge(
             providerId = providerId,
             stateDigest = stateDigest,
             verificationUrlDigest = urlDigest,
             nowElapsedMs = SystemClock.elapsedRealtime(),
         )
-        val effectiveAuthenticated = authenticated || staleCompleted
+        val effectiveAuthenticated = staleCompleted
         val pending = rawPending && !staleCompleted
 
         if (staleCompleted) {
@@ -2896,8 +2898,6 @@ class SpotiFlacDownloadEngine @Inject constructor(
             put("authenticated", effectiveAuthenticated)
             put("pending", pending)
             if (staleCompleted) put("stale_completed_ignored", true)
-            put("typed_pending_auth_present", typedPendingMeaningful)
-            put("typed_extension_matches", typedExtensionId.isBlank() || typedExtensionId.equals(providerId, ignoreCase = true))
             put("has_auth_url", if (pending) verificationUrl != null else false)
             put("has_callback_url", if (pending) callbackUrl != null else false)
             if (pending) {
@@ -2908,8 +2908,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     }
                 }
             }
-            put("direct_pending_auth_present", hasMeaningfulJson(directPayload))
-            put("all_pending_auth_fallback_used", !hasMeaningfulJson(directPayload) && hasMeaningfulJson(allPayload))
+            put("direct_pending_auth_present", rawPending)
         }.toString(2)
 
         return SpotiFlacVerificationChallenge(
@@ -3092,60 +3091,6 @@ class SpotiFlacDownloadEngine @Inject constructor(
         val nested = firstCallbackParameter(uri, "cb") ?: return null
         val nestedUri = runCatching { Uri.parse(nested) }.getOrNull() ?: return null
         return firstCallbackParameter(nestedUri, *keys)
-    }
-
-    private fun parseJsonValue(raw: String): Any? {
-        if (raw.isBlank() || raw.equals("null", ignoreCase = true)) return null
-        return runCatching {
-            when {
-                raw.startsWith("{") -> JSONObject(raw)
-                raw.startsWith("[") -> JSONArray(raw)
-                else -> null
-            }
-        }.getOrNull()
-    }
-
-    private fun hasMeaningfulJson(value: Any?): Boolean = when (value) {
-        is JSONObject -> value.length() > 0
-        is JSONArray -> value.length() > 0
-        else -> false
-    }
-
-    private fun findProviderAuthNode(node: Any?, providerId: String, depth: Int = 0): Any? {
-        if (node == null || depth > 8) return null
-        val target = providerId.lowercase(Locale.ROOT)
-        return when (node) {
-            is JSONObject -> {
-                val identity = sequenceOf("extension_id", "extensionId", "provider", "provider_id", "service", "id")
-                    .map { node.optString(it).trim().lowercase(Locale.ROOT) }
-                    .firstOrNull { it.isNotBlank() && (it == target || it.startsWith(target) || target.startsWith(it)) }
-                if (identity != null) {
-                    node
-                } else {
-                    val keys = node.keys()
-                    var found: Any? = null
-                    while (keys.hasNext() && found == null) {
-                        val key = keys.next()
-                        val value = node.opt(key)
-                        if (key.lowercase(Locale.ROOT) == target) {
-                            found = value
-                        } else if (value is JSONObject || value is JSONArray) {
-                            found = findProviderAuthNode(value, providerId, depth + 1)
-                        }
-                    }
-                    found
-                }
-            }
-            is JSONArray -> {
-                var found: Any? = null
-                for (index in 0 until node.length()) {
-                    found = findProviderAuthNode(node.opt(index), providerId, depth + 1)
-                    if (found != null) break
-                }
-                found
-            }
-            else -> null
-        }
     }
 
     private fun firstTextByKeys(node: Any?, wanted: Set<String>, depth: Int = 0): String? {
@@ -4434,7 +4379,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
         .take(180)
         .ifBlank { "Harmony SpotiFLAC" }
 
-    private data class ProviderIdentifiers(
+    internal data class ProviderIdentifiers(
         val deezerId: String?,
         val deezerUrl: String?,
         val spotifyId: String? = null,
@@ -4444,6 +4389,14 @@ class SpotiFlacDownloadEngine @Inject constructor(
         val tidalId: String? = null,
         val tidalUrl: String? = null,
     ) {
+        /** A shared song.link answer can fill holes, but must never override the selected edition. */
+        fun withSelectedIds(own: ProviderIdentifiers) = ProviderIdentifiers(
+            deezerId = own.deezerId ?: deezerId, deezerUrl = own.deezerUrl ?: deezerUrl,
+            spotifyId = own.spotifyId ?: spotifyId, spotifyUrl = own.spotifyUrl ?: spotifyUrl,
+            tidalId = own.tidalId ?: tidalId, tidalUrl = own.tidalUrl ?: tidalUrl,
+            qobuzId = own.qobuzId ?: qobuzId, qobuzUrl = own.qobuzUrl ?: qobuzUrl,
+        )
+
         val resolutionSummary: String
             get() {
                 val resolved = buildList {

@@ -1,6 +1,7 @@
 package com.harmony.feature.downloads
 
 import com.harmony.domain.library.dolby.DolbyFolders
+import com.harmony.domain.online.CatalogTrack
 import kotlinx.coroutines.ensureActive
 
 import android.app.DownloadManager
@@ -112,7 +113,7 @@ class MusicDownloadRepository @Inject constructor(
      * then Apple Music, all filtered by the same strict title/artist check.
      * See [SpotiFlacTrackSearch].
      */
-    suspend fun searchSpotiFlacTracks(rawQuery: String): List<SpotiFlacSearchCandidate> =
+    suspend fun searchSpotiFlacTracks(rawQuery: String, target: CatalogTrack? = null): List<SpotiFlacSearchCandidate> =
         withContext(Dispatchers.IO) {
             val query = rawQuery.trim().replace(Regex("\\s+"), " ")
             validateSpotiFlacQuery(query)
@@ -120,7 +121,7 @@ class MusicDownloadRepository @Inject constructor(
             SpotiFlacTrackSearch(
                 fetch = { url -> fetchMetadata(url) },
                 providers = { q, limit -> spotiFlac.get().searchProviderTracks(q, limit) },
-            ).search(resolvedQuery)
+            ).search(resolvedQuery, target)
         }
 
     private fun fetchMetadata(url: String): SearchResponse {
@@ -143,17 +144,13 @@ class MusicDownloadRepository @Inject constructor(
 
     suspend fun resolveSpotiFlacTrack(candidate: SpotiFlacSearchCandidate): IdentifiedTrack {
         require(candidate.metadataId.isNotBlank()) { "The selected metadata result has no track ID." }
-        // Found on Apple Music: there is no Deezer id to look up. The download engine
-        // works from artist, title and duration; never hand it Apple's id as a Deezer one.
-        if (candidate.metadataId.startsWith(SpotiFlacTrackSearch.APPLE_PREFIX) ||
-            candidate.metadataId.startsWith(SpotiFlacTrackSearch.PROVIDER_PREFIX)) {
-            return candidate.toIdentifiedTrack().copy(metadataId = null)
-        }
+        val selected = candidate.toIdentifiedTrack()
+        if (selected.metadataId == null || selected.isrc != null) return selected
         // Deezer only adds the ISRC, album and a larger cover. The search result is
         // enough to download, so a slow or unreachable Deezer must not hold the
         // selection on "Resolving the selected metadata result" indefinitely.
         return awaitWithin(RESOLVE_TIMEOUT_MS, lookupScope) { lookupDeezerTrack(candidate) }
-            ?: candidate.toIdentifiedTrack()
+            ?: selected
     }
 
     /** Deezer's full record for the candidate, or null if Deezer has none. Blocking. */
@@ -175,8 +172,7 @@ class MusicDownloadRepository @Inject constructor(
             val artist = item.optJSONObject("artist")?.optString("name")
                 ?.takeIf { it.isNotBlank() }
                 ?: candidate.artist
-            val title = item.optString("title_short")
-                .ifBlank { item.optString("title") }
+            val title = item.optString("title")
                 .ifBlank { candidate.title }
             val albumObject = item.optJSONObject("album")
             val album = albumObject?.optString("title")
@@ -192,7 +188,7 @@ class MusicDownloadRepository @Inject constructor(
                 ?: candidate.durationMs
             val isrc = item.optString("isrc").trim().takeIf { it.isNotBlank() } ?: candidate.isrc
 
-            return IdentifiedTrack(
+            return candidate.toIdentifiedTrack().copy(
                 artist = artist,
                 title = title,
                 sourceTitle = "$artist - $title",
@@ -200,25 +196,11 @@ class MusicDownloadRepository @Inject constructor(
                 album = album,
                 durationMs = durationMs,
                 isrc = isrc,
-                metadataId = candidate.metadataId,
-                tidalId = candidate.tidalId,
             )
         } finally {
             connection.disconnect()
         }
     }
-
-    private fun SpotiFlacSearchCandidate.toIdentifiedTrack(): IdentifiedTrack = IdentifiedTrack(
-        artist = artist,
-        title = title,
-        sourceTitle = displayName,
-        thumbnailUrl = thumbnailUrl,
-        album = album,
-        durationMs = durationMs,
-        isrc = isrc,
-        metadataId = metadataId,
-        tidalId = tidalId,
-    )
 
     /** Same similarity as the search, so a file is judged by the rule that found it. */
     private fun fuzzyTextScore(expected: String, actual: String): Int = SearchScoring.fuzzy(expected, actual)

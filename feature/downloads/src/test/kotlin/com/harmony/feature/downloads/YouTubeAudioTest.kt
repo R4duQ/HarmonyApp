@@ -42,17 +42,19 @@ class YouTubeAudioTest {
 
     @Test
     fun ffmpegTakesAudioOnlyWritesFlacAndSkipsBlankTags() {
+        val source = File("/work/source.webm")
+        val destination = File("/work/out.flac")
         val args = YouTubeAudio.ffmpegArguments(
-            File("/work/source.webm"),
-            File("/work/out.flac"),
+            source,
+            destination,
             YouTubeAudioTags(title = "Night Ferry", artist = "Mira Sol"),
         )
-        assertEquals(listOf("-i", "/work/source.webm"), args.subList(args.indexOf("-i"), args.indexOf("-i") + 2))
+        assertEquals(listOf("-i", source.absolutePath), args.subList(args.indexOf("-i"), args.indexOf("-i") + 2))
         assertEquals("0:a:0", args[args.indexOf("-map") + 1])
         assertTrue("-vn" in args)
         assertEquals("flac", args[args.indexOf("-c:a") + 1])
         assertEquals(listOf("title=Night Ferry", "artist=Mira Sol"), args.withIndex().filter { (i, _) -> i > 0 && args[i - 1] == "-metadata" }.map { it.value })
-        assertEquals(listOf("-f", "flac", "/work/out.flac"), args.takeLast(3))
+        assertEquals(listOf("-f", "flac", destination.absolutePath), args.takeLast(3))
     }
 
     @Test

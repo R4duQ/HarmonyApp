@@ -91,6 +91,8 @@ data class OnlineCandidate(
     /** When a [CandidateStage.RETRY_LATER] or [CandidateStage.HELD] candidate may be tried again. */
     val retryAtMillis: Long? = null,
     val attempts: Int = 0,
+    /** A wait shared by all recordings (e.g. every available source is busy). */
+    val blocksQueue: Boolean = stage == CandidateStage.NOT_VERIFIED,
 ) {
     val videoId: String get() = track.videoId
 
@@ -121,10 +123,10 @@ sealed interface PrepareOutcome {
     data class NotAvailable(val reason: String) : PrepareOutcome
 
     /** No provider could look: sign-in, verification, nothing installed. */
-    data class NotVerified(val reason: String) : PrepareOutcome
+    data class NotVerified(val reason: String, val blocksQueue: Boolean = true, val retryAfterMs: Long? = null) : PrepareOutcome
 
     /** Try again after [retryAfterMs] (null: the default backoff). */
-    data class TemporaryError(val reason: String, val retryAfterMs: Long? = null) : PrepareOutcome
+    data class TemporaryError(val reason: String, val retryAfterMs: Long? = null, val blocksQueue: Boolean = false) : PrepareOutcome
 
     /** A file came but it is not lossless audio of this recording; it was deleted. */
     data class RejectedAudio(val reason: String) : PrepareOutcome
@@ -163,4 +165,6 @@ data class OnlineMixState(
     val candidates: List<OnlineCandidate> = emptyList(),
     /** Radio tracks turned away by the planner in the last batch. */
     val turnedAway: Int = 0,
+    /** An identified seed with no picks is still loading until all radio batches have been checked. */
+    val radioExhausted: Boolean = false,
 )

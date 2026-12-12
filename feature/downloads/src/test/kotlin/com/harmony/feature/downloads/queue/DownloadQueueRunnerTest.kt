@@ -110,7 +110,7 @@ class DownloadQueueRunnerTest {
         val a = add("A", at = 1)
         val b = add("B", at = 2)
         val c = add("C", kind = DownloadJobKind.SOULSEEK, at = 3)
-        assertEquals(DownloadQueueRunner.Idle.Empty, runner().run())
+        assertEquals(DownloadQueueRunner.Idle.Until(DownloadQueueRunner.VERIFY_HOLD_WINDOW_MS), runner().run())
         dao.job(a)!!.let {
             assertEquals("NEEDS_YOU", it.state)
             assertEquals(DownloadWaits.VERIFY, it.reason)
@@ -124,6 +124,38 @@ class DownloadQueueRunnerTest {
         dao.requeue("NEEDS_YOU", DownloadWaits.VERIFY, "QUEUED", 5)
         runner().run()
         assertEquals("DONE", dao.state(a))
+        assertEquals("DONE", dao.state(b))
+    }
+
+    @Test fun aTrackSpecificCheckDoesNotHoldBackOtherLosslessSongs() = runTest {
+        engine.answers["A"] = ArrayDeque(listOf(SpotiFlacException("check", "verification_required",
+            provider = "amazon", otherSourceCheckedTrack = true)))
+        val a = add("A", at = 1)
+        val b = add("B", at = 2)
+        assertEquals(DownloadQueueRunner.Idle.Empty, runner().run())
+        assertEquals("NEEDS_YOU", dao.state(a))
+        assertEquals("DONE", dao.state(b))
+    }
+
+    @Test fun anEngineTimeoutIsReportedAsATimeoutNotACancellation() = runTest {
+        val timedOut = runCatching { kotlinx.coroutines.withTimeout(5) { kotlinx.coroutines.awaitCancellation() } }.exceptionOrNull()!!
+        engine.answers["A"] = ArrayDeque(listOf(timedOut))
+        val a = add("A")
+        runner().run()
+        assertEquals("FAILED", dao.state(a))
+        assertEquals("TIMEOUT", dao.job(a)?.reason)
+    }
+
+    @Test fun anAbandonedCheckSchedulesAnotherRunForTheWaitingSongs() = runTest {
+        engine.answers["A"] = ArrayDeque(listOf(spoti("verification_required")))
+        val a = add("A", at = 1)
+        val b = add("B", at = 2)
+        val runner = runner()
+        val wake = DownloadQueueRunner.VERIFY_HOLD_WINDOW_MS
+        assertEquals(DownloadQueueRunner.Idle.Until(wake), runner.run())
+        testScheduler.advanceTimeBy(wake)
+        assertEquals(DownloadQueueRunner.Idle.Empty, runner.run())
+        assertEquals("NEEDS_YOU", dao.state(a))
         assertEquals("DONE", dao.state(b))
     }
 

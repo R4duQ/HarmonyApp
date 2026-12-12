@@ -57,6 +57,16 @@ class DownloadJobRepositoryTest {
         }
     }
 
+    @Test fun aFreshSelectionCanRestoreMissingIdsWithoutMergingAnotherRecording() = runTest {
+        val original = request()
+        val id = queue.enqueue(original)
+        dao.update(dao.job(id)!!.copy(state = "FAILED"))
+        val selected = original.track.copy(qobuzId = "42", tidalId = "92")
+        assertEquals(id, queue.enqueue(original.copy(track = selected)))
+        assertEquals(selected, queue.job(id)?.track)
+        assertNotEquals(id, queue.enqueue(original.copy(track = selected.copy(qobuzId = "43"))))
+    }
+
     @Test fun aSongAlreadyAddedIsANewDownloadWhenAskedAgain() = runTest {
         val id = queue.enqueue(request())
         dao.update(dao.job(id)!!.copy(state = "DONE"))

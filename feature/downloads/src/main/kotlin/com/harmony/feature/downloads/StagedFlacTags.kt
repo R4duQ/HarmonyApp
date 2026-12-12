@@ -31,6 +31,11 @@ internal object StagedFlacTags {
     @Synchronized
     fun peek(file: File): Pending? = pending[key(file)]
 
+    @Synchronized
+    fun move(source: File, target: File) {
+        pending.remove(key(source))?.let { pending[key(target)] = it }
+    }
+
     /** Once [file] is saved, or will never be. */
     @Synchronized
     fun forget(file: File) {

@@ -195,7 +195,7 @@ object DownloadReasons {
             provider = failure.provider ?: failure.verificationChallenge?.providerId,
             verificationUrl = failure.verificationChallenge?.verificationUrl ?: failure.verificationUrl,
         )
-        SpotiFlacFailureKind.RATE_LIMITED -> DownloadReason.Slowed(failure.provider, nowMs + slowDownMs)
+        SpotiFlacFailureKind.RATE_LIMITED -> DownloadReason.Slowed(failure.provider, nowMs + (failure.retryAfterMs ?: slowDownMs))
         SpotiFlacFailureKind.NO_NETWORK -> DownloadReason.Offline
         SpotiFlacFailureKind.TIMEOUT -> failed(DownloadReason.Problem.TIMEOUT, failure)
         SpotiFlacFailureKind.INTEGRITY -> failed(DownloadReason.Problem.INTEGRITY, failure)

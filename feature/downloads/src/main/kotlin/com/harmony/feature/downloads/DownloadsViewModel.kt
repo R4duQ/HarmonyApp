@@ -369,10 +369,14 @@ class DownloadsViewModel @Inject constructor(
                 _state.update { it.copy(activeProviderKeyExpiries = expiries) }
             }
         }
-        // Only show a set-aside verification prompt when no SpotiFLAC provider is ready.
+        // A mix can need one source even when another has a valid session.
+        // Never replace a check the listener is already completing.
         viewModelScope.launch {
             spotiFlacEngine.setAsideVerification.collect { challenge ->
-                if (challenge != null && !_state.value.spotiFlacPreflightReady) {
+                val current = _state.value
+                if (challenge != null && !current.failureNeedsCheck && manualVerifyQueue.isEmpty() &&
+                    (current.spotiFlacVerificationProvider == null || current.spotiFlacVerificationProvider == challenge.providerId)
+                ) {
                     applyVerificationChallenge(challenge)
                 }
             }
@@ -541,13 +545,19 @@ class DownloadsViewModel @Inject constructor(
                 val ready = results.filter { it.usable }
                 val pending = results.filter { it.pending && !it.authenticated }
                     .sortedByDescending { it.verificationUrl != null }
+                val currentPrompt = _state.value.spotiFlacVerificationProvider?.takeIf { _state.value.failureNeedsCheck }
+                    ?: spotiFlacEngine.setAsideVerification.value?.providerId
+                val needed = pending.firstOrNull { it.providerId == currentPrompt }
 
                 if (results.isEmpty()) {
                     // Never treat an empty check result as confirmed ready or resume VERIFY jobs.
                     _state.update { it.copy(isCheckingSpotiFlacVerification = false) }
-                } else if (ready.isNotEmpty() || pending.isEmpty()) {
+                } else if (currentPrompt != null && results.any { it.providerId == currentPrompt && it.checkFailed }) {
+                    // A failed refresh cannot dismiss an outstanding browser challenge.
+                    _state.update { it.copy(isCheckingSpotiFlacVerification = false, message = null) }
+                } else if (ready.isNotEmpty() && needed == null) {
                     manualVerifyQueue = emptyList()
-                    if (ready.isNotEmpty() && (waitingForCheck().isNotEmpty() || pending.isEmpty())) {
+                    if (waitingForCheck().isNotEmpty() || pending.isEmpty()) {
                         viewModelScope.launch { withContext(NonCancellable) { queue.resume(DownloadWaits.VERIFY) } }
                     }
                     _state.update { state ->
@@ -565,15 +575,17 @@ class DownloadsViewModel @Inject constructor(
                         )
                     }
                 } else {
-                    val first = pending.first()
+                    val first = needed ?: pending.first()
                     applyVerificationChallenge(first)
                     _state.update { state ->
                         state.copy(
-                            spotiFlacPreflightReady = false,
+                            spotiFlacPreflightReady = ready.isNotEmpty(),
                             isCheckingSpotiFlacVerification = false,
                             verifyAllPendingCount = pending.size,
                             error = null,
-                            message = if (first.verificationUrl != null) {
+                            message = if (ready.isNotEmpty()) {
+                                "${providerDisplayName(first.providerId)} needs a check. Other sources are available."
+                            } else if (first.verificationUrl != null) {
                                 "All lossless sources currently require verification (${providerDisplayName(first.providerId)})."
                             } else {
                                 "All lossless sources are waiting for verification."
@@ -804,40 +816,8 @@ class DownloadsViewModel @Inject constructor(
         }
     }
 
-    fun refreshProviderVerification() {
-        val provider = _state.value.spotiFlacVerificationProvider ?: return
-        if (_state.value.isCheckingSpotiFlacVerification) return
-        viewModelScope.launch {
-            _state.update { it.copy(isCheckingSpotiFlacVerification = true, message = "Refreshing provider verification state…") }
-            try {
-                val challenge = spotiFlacEngine.getVerificationChallenge(provider)
-                applyVerificationChallenge(challenge)
-                _state.update { current ->
-                    val preflightProvider = provider.equals(SPOTIFLAC_PREFLIGHT_PROVIDER, ignoreCase = true)
-                    val ready = challenge.authenticated || !challenge.pending
-                    current.copy(
-                        isCheckingSpotiFlacVerification = false,
-                        spotiFlacPreflightReady = if (preflightProvider) ready else current.spotiFlacPreflightReady,
-                        message = when {
-                            challenge.authenticated && preflightProvider -> "${providerDisplayName(provider)} verification is complete. Downloads are ready."
-                            challenge.authenticated -> "${providerDisplayName(provider)} verification is complete. Tap Check & continue."
-                            challenge.verificationUrl != null -> "Verification challenge refreshed. Open the provider page and complete it."
-                            challenge.pending -> "The provider still has a pending verification request."
-                            preflightProvider -> "No interactive verification is required right now. Downloads are ready."
-                            else -> "No pending verification request is currently exposed. You can continue the current SpotiFLAC flow."
-                        },
-                    )
-                }
-            } catch (cancelled: CancellationException) {
-                _state.update { it.copy(isCheckingSpotiFlacVerification = false) }
-                throw cancelled
-            } catch (e: Exception) {
-                _state.update { it.copy(isCheckingSpotiFlacVerification = false, message = null) }
-                fail(e, failedSource = DownloadSource.SPOTIFLAC)
-            }
-        }
-    }
-
+    // "Ask again" can itself renew a session, without a new browser callback.
+    // It must resume waiting songs just like the check after a browser return.
     fun checkProviderVerificationAndRetry() {
         val provider = _state.value.spotiFlacVerificationProvider ?: return
         if (_state.value.isCheckingSpotiFlacVerification) return
@@ -2260,6 +2240,12 @@ class DownloadsViewModel @Inject constructor(
                 showWaitingForYou(job, f)
             } else {
                 showStarting(f)
+                val wait = when (job.reason) {
+                    DownloadWaits.SLOWED -> QueueWait.Slowed(job.provider, job.notBefore).takeIf { it.untilMs > System.currentTimeMillis() }
+                    DownloadWaits.OFFLINE -> QueueWait.Offline
+                    else -> null
+                }
+                if (wait != null) _state.update { it.copy(queueWait = wait) }
                 queue.live.value[job.id]?.let { onStep(job.id, f, it) }
             }
         }

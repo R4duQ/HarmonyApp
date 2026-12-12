@@ -1,8 +1,10 @@
 package com.harmony.feature.downloads.queue
 
+import com.harmony.core.common.crash.DiagnosticsLog
 import com.harmony.core.database.dao.DownloadJobDao
 import com.harmony.core.database.entity.DownloadGroupEntity
 import com.harmony.feature.downloads.SoulseekSearchCandidate
+import com.harmony.feature.downloads.OnlineSourceMatch
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
@@ -72,17 +74,17 @@ class DownloadJobRepository @Inject internal constructor(
                 existing == null -> dao.insert(request.entity(DownloadJobState.QUEUED, now))
                 existing.state == DownloadJobState.QUEUED || existing.state == DownloadJobState.RUNNING -> existing.id
                 else -> {
-                    val row = dao.job(existing.id)!!
+                    // A fresh search may have found exact ids missing from the first attempt.
                     dao.update(
-                        row.copy(
-                            state = DownloadJobState.QUEUED.name, reason = null, message = null, notBefore = 0, attempts = 0,
-                            evenIfOwned = request.evenIfOwned, payload = request.payload.encode(), updatedAt = now,
+                        request.entity(DownloadJobState.QUEUED, now).copy(
+                            id = existing.id, createdAt = existing.createdAt,
                         ),
                     )
                     existing.id
                 }
             }
         }
+        DiagnosticsLog.line("DOWNLOAD", "job=$id queued origin=${request.origin} kind=${request.kind}")
         bus.handOff(id, soulseekResults)
         wake()
         return id
@@ -194,8 +196,16 @@ class DownloadJobRepository @Inject internal constructor(
                 job.track.title.equals(request.track.title, ignoreCase = true) &&
                 job.track.artist.equals(request.track.artist, ignoreCase = true) &&
                 job.track.sourceTitle.equals(request.track.sourceTitle, ignoreCase = true) &&
+                compatible(job.track.isrc, request.track.isrc) &&
+                compatible(job.track.tidalId, request.track.tidalId) &&
+                compatible(job.track.qobuzId, request.track.qobuzId) &&
+                compatible(job.track.metadataId, request.track.metadataId) &&
+                OnlineSourceMatch.lengthAgrees(job.track.durationMs, request.track.durationMs) &&
                 job.payload.url == request.payload.url &&
                 job.payload.peerUsername == request.payload.peerUsername &&
                 job.payload.peerPath == request.payload.peerPath
+
+        private fun compatible(first: String?, second: String?) =
+            first.isNullOrBlank() || second.isNullOrBlank() || first.equals(second, ignoreCase = true)
     }
 }

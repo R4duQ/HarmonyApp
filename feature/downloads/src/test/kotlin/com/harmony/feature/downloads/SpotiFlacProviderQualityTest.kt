@@ -49,6 +49,14 @@ class SpotiFlacProviderQualityTest {
         }
     }
 
+    @Test fun deezerFlacWithoutKindIsAnExplicitLosslessOption() {
+        val options = listOf(SpotiFlacQualityOption("flac"))
+        for (format in SpotiFlacOutputFormat.entries) {
+            assertEquals("flac", SpotiFlacProviderQuality.select("deezer", format, options))
+        }
+        assertNull(SpotiFlacProviderQuality.select("deezer", hiRes, listOf(SpotiFlacQualityOption("flac", "lossy"))))
+    }
+
     @Test fun legacyManifestsUseProviderSpecificLosslessDefaults() {
         assertEquals("HI_RES_LOSSLESS", SpotiFlacProviderQuality.select("tidal-web", hiRes, null))
         assertEquals("HI_RES", SpotiFlacProviderQuality.select("qobuz-web", hiRes, emptyList()))

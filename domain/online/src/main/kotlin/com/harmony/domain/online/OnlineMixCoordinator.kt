@@ -8,6 +8,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -234,7 +236,6 @@ class OnlineMixCoordinator(
 
     override fun retryNow() {
         val now = clock()
-        pausedUntil = null
         _state.update { s ->
             s.copy(candidates = s.candidates.map { c ->
                 when (c.stage) {
@@ -505,10 +506,9 @@ class OnlineMixCoordinator(
             val now = clock()
             val readyAhead = s.candidates.count { it.stage == CandidateStage.READY }
             if (readyAhead >= lookahead) { sessionWake.receive(); continue }
-            // A source asked for sign-in or a check: every other song would get the same
-            // answer, so the mix waits and asks again with that song, instead of turning
-            // the whole list away one by one (and never asking again).
-            val verify = s.candidates.firstOrNull { it.stage == CandidateStage.NOT_VERIFIED && it.retryAtMillis != null }
+            // Wait once if all sources require verification or a pause. When another
+            // source answered for this recording it can still supply a different song.
+            val sharedWait = s.candidates.firstOrNull { it.blocksQueue && it.retryAtMillis != null }
             // The download engine is serving the user's own download: wait for it to finish
             // instead of burning through every waiting recommendation and spamming searches.
             val engineHeld = s.candidates.firstOrNull {
@@ -516,16 +516,20 @@ class OnlineMixCoordinator(
                     it.retryAtMillis != null &&
                     it.detail.equals(ENGINE_BUSY_DETAIL, ignoreCase = true)
             }
-            val next = when {
-                verify != null -> verify.takeIf { it.retryAtMillis!! <= now }
-                engineHeld != null -> engineHeld.takeIf { it.retryAtMillis!! <= now }
-                else -> s.candidates.firstOrNull { c ->
+            val blocking = sharedWait ?: engineHeld
+            val next = if (blocking != null) {
+                blocking.takeIf { it.retryAtMillis!! <= now }
+            } else {
+                s.candidates.firstOrNull { c ->
                     c.stage == CandidateStage.FOUND ||
-                        ((c.stage == CandidateStage.RETRY_LATER || c.stage == CandidateStage.HELD) && c.retryAtMillis != null && c.retryAtMillis <= now)
+                        ((c.stage == CandidateStage.RETRY_LATER || c.stage == CandidateStage.HELD ||
+                            c.stage == CandidateStage.NOT_VERIFIED) && c.retryAtMillis != null && c.retryAtMillis <= now)
                 }
             }
             if (next == null) {
-                val soonest = s.candidates.mapNotNull { c ->
+                // While the whole feed waits, an older per-song retry cannot run. Using
+                // its expired deadline here would wake this loop every millisecond.
+                val soonest = blocking?.retryAtMillis ?: s.candidates.mapNotNull { c ->
                     c.retryAtMillis.takeIf {
                         c.stage == CandidateStage.RETRY_LATER || c.stage == CandidateStage.HELD || c.stage == CandidateStage.NOT_VERIFIED
                     }
@@ -536,6 +540,10 @@ class OnlineMixCoordinator(
                     radioLimit *= 2
                     if (!plan(gen, session, seed, seedId, radioLimit, avoid)) return
                     continue
+                }
+                if (nothingLeft) {
+                    apply(gen) { it.copy(radioExhausted = true) }
+                    if (s.candidates.isEmpty()) return
                 }
                 if (soonest != null) withTimeoutOrNull((soonest - now).coerceAtLeast(1)) { sessionWake.receive() } else sessionWake.receive()
                 continue
@@ -556,8 +564,12 @@ class OnlineMixCoordinator(
             is CatalogResult.Ok -> radio.value
             is CatalogResult.Failed -> {
                 log("ONLINE_MIX seed=${session.seedSongId} radio=failed ${radio.failure.javaClass.simpleName}")
-                // Nothing new to plan from; what is already there stays.
-                return _state.value.candidates.isNotEmpty()
+                if (_state.value.candidates.isEmpty()) {
+                    apply(gen) { it.copy(seed = SeedStatus.Failed(radio.failure)) }
+                    return false
+                }
+                // An expansion failure must not discard the earlier batch.
+                return true
             }
         }
         if (limit == RADIO_LIMIT) remember(session, seed, tracks)
@@ -621,7 +633,10 @@ class OnlineMixCoordinator(
             }
             return
         }
-        apply(gen) { s -> s.copy(candidates = s.candidates.map { if (it.videoId == id) it.copy(stage = CandidateStage.PREPARING, detail = null, progress = null) else it }) }
+        apply(gen) { s -> s.copy(candidates = s.candidates.map {
+            if (it.videoId == id) it.copy(stage = CandidateStage.PREPARING, detail = null, progress = null,
+                retryAtMillis = null, blocksQueue = false) else it
+        }) }
         val started = clock()
         val outcome = try {
             prepareWhileIdle(candidate.track, artist) { p ->
@@ -632,7 +647,10 @@ class OnlineMixCoordinator(
                 }
             }
         } catch (e: CancellationException) {
-            throw e
+            // A timeout inside a provider may cancel its own operation. Only a
+            // cancelled session should leave this loop without publishing a result.
+            currentCoroutineContext().ensureActive()
+            PrepareOutcome.TemporaryError("preparation interrupted")
         } catch (t: Throwable) {
             onError("preparing video $id failed", t)
             PrepareOutcome.TemporaryError(t.javaClass.simpleName)
@@ -656,9 +674,10 @@ class OnlineMixCoordinator(
                     detail = outcome.audio.let { a -> listOfNotNull(a.codec, a.bitDepth?.let { "$it-bit" }, a.sampleRateHz?.let { "${it / 1000.0} kHz" }).joinToString(" · ") })
                 is PrepareOutcome.NotAvailable -> c.copy(stage = CandidateStage.NOT_AVAILABLE, availability = Availability.ABSENT, detail = outcome.reason)
                 is PrepareOutcome.NotVerified -> c.copy(stage = CandidateStage.NOT_VERIFIED, detail = outcome.reason,
-                    retryAtMillis = now + VERIFY_RETRY_MS)
+                    blocksQueue = outcome.blocksQueue, retryAtMillis = now + (outcome.retryAfterMs ?: VERIFY_RETRY_MS))
                 is PrepareOutcome.RejectedAudio -> c.copy(stage = CandidateStage.REJECTED_AUDIO, detail = outcome.reason)
                 is PrepareOutcome.TemporaryError -> c.copy(stage = CandidateStage.RETRY_LATER, detail = outcome.reason,
+                    blocksQueue = outcome.blocksQueue,
                     retryAtMillis = if (attempts >= MAX_ATTEMPTS) null else now + (outcome.retryAfterMs ?: (RETRY_BASE_MS shl (attempts - 1))))
                 is PrepareOutcome.Held -> c.copy(stage = CandidateStage.HELD, detail = outcome.reason,
                     retryAtMillis = now + (outcome.retryAfterMs ?: HELD_RETRY_MS))

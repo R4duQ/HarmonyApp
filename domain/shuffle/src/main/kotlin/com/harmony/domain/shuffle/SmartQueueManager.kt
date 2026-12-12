@@ -22,6 +22,8 @@ import com.harmony.domain.online.OnlineMixState
 import com.harmony.domain.online.ReadyPick
 import com.harmony.domain.online.SeedTrack
 import com.harmony.domain.online.canDeliver
+import com.harmony.domain.online.OnlineProgress
+import com.harmony.domain.online.StopReason
 import com.harmony.domain.playback.KeepStatus
 import com.harmony.domain.playback.OnlineSongKeeper
 import com.harmony.domain.playback.OnlineSongs
@@ -379,6 +381,23 @@ class SmartQueueManager @Inject constructor(
             // An online pick became ready: it joins the end of the queue (see onOnlineReady).
             online.readyChanged.collect { onOnlineReady(it) }
         }
+        scope.launch {
+            // A failed radio or a shared provider wait emits no ready pick.
+            // The current song may end before the next playback signal.
+            online.state.map { feed ->
+                val stopped = feed.progress() as? OnlineProgress.Stopped
+                feed.session?.takeIf {
+                    feed.source == MixSource.ONLINE && stopped != null &&
+                        (stopped.reason != StopReason.NONE_LEFT || feed.radioExhausted)
+                }
+            }.distinctUntilChanged().collect { key ->
+                if (key == null || isMutatingQueue) return@collect
+                val mix = _mix.value ?: return@collect
+                if (sessionKey(mix) != key || mix.source != MixSource.ONLINE) return@collect
+                val state = playback.playerState.value
+                maybeTopUp(ShuffleMode.SMART, state.queueIndex, state.queue.size, waitingSession = key)
+            }
+        }
     }
 
     /** Everything a change of the player's state can call for, in order. */
@@ -474,11 +493,11 @@ class SmartQueueManager @Inject constructor(
         val current = _mix.value ?: return
         if (current.source == MixSource.OFFLINE) return
         val progress = online.state.value.progress()
-        val restartNeeded = progress is com.harmony.domain.online.OnlineProgress.Stopped && (
-            progress.reason == com.harmony.domain.online.StopReason.NOT_FOUND ||
-                progress.reason == com.harmony.domain.online.StopReason.NO_CONNECTION ||
-                progress.reason == com.harmony.domain.online.StopReason.CATALOG_ERROR ||
-                progress.reason == com.harmony.domain.online.StopReason.NONE_LEFT
+        val restartNeeded = progress is OnlineProgress.Stopped && (
+            progress.reason == StopReason.NOT_FOUND ||
+                progress.reason == StopReason.NO_CONNECTION ||
+                progress.reason == StopReason.CATALOG_ERROR ||
+                progress.reason == StopReason.NONE_LEFT
             )
         if (restartNeeded) {
             startMix(current.source)
@@ -1264,7 +1283,7 @@ class SmartQueueManager @Inject constructor(
     // -- Filling the queue ----------------------------------------------------------------
 
     /** Appends picks at the very end when fewer than [REFILL_BELOW] are left ahead. Never reorders. */
-    private suspend fun maybeTopUp(mode: ShuffleMode, queueIndex: Int, queueSize: Int) {
+    private suspend fun maybeTopUp(mode: ShuffleMode, queueIndex: Int, queueSize: Int, waitingSession: MixSessionKey? = null) {
         val refillBelow = when {
             mode == ShuffleMode.JOURNEY -> JOURNEY_LOOKAHEAD
             onlineMixRunning() -> ONLINE_REFILL_BELOW
@@ -1273,6 +1292,7 @@ class SmartQueueManager @Inject constructor(
         if (queueSize - queueIndex - 1 >= refillBelow) return
         mutex.withLock {
             // Re-check under the lock; state (the mode included) may have moved while waiting.
+            if (waitingSession != null && (_mix.value?.let(::sessionKey) != waitingSession || onlineCanDeliver())) return
             val state = playback.playerState.value
             if (state.shuffleMode != mode) return
             val current = state.currentSong ?: return

@@ -106,7 +106,6 @@ internal class GetMusicActions(
     val onFormat: (SpotiFlacOutputFormat) -> Unit = {},
     val onDolbyAtmos: () -> Unit = {},
     val onOpenVerification: (String) -> Unit = {},
-    val onRefreshVerification: () -> Unit = {},
     val onCheckAndRetry: () -> Unit = {},
     val onRetry: () -> Unit = {},
     val onOtherSource: () -> Unit = {},
@@ -374,7 +373,7 @@ private fun ProviderReadiness(state: DownloadsViewModel.State, actions: GetMusic
             title = stringResource(R.string.get_check_needed, provider),
             body = stringResource(R.string.get_check_no_page),
             action = stringResource(R.string.get_check_ask_page),
-            onAction = actions.onRefreshVerification,
+            onAction = actions.onCheckAndRetry,
         )
         else -> Unit
     }

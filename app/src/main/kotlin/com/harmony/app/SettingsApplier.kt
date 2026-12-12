@@ -9,6 +9,9 @@ import com.harmony.domain.shuffle.model.SmartShuffleStyle
 import com.harmony.sync.analysis.AnalysisScheduler
 import kotlinx.coroutines.CoroutineScope
 import com.harmony.domain.online.OnlineMixFeed
+import com.harmony.domain.online.OnlineProgress
+import com.harmony.domain.online.StopReason
+import com.harmony.domain.online.progress
 import com.harmony.domain.playback.ConnectController
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -67,6 +70,11 @@ class SettingsApplier @Inject constructor(
                 }
                 if (prev == null || prev.onlineMixEnabled != s.onlineMixEnabled || prev.onlineMixAutoKeep != s.onlineMixAutoKeep) {
                     queueManager.autoKeep = s.onlineMixEnabled && s.onlineMixAutoKeep
+                }
+                if (prev?.onlineMixOnMobileData == false && s.onlineMixOnMobileData && s.onlineMixEnabled &&
+                    (onlineMix.state.value.progress() as? OnlineProgress.Stopped)?.reason == StopReason.WAITING_FOR_WIFI
+                ) {
+                    onlineMix.retryNow()
                 }
                 if (
                     prev == null ||

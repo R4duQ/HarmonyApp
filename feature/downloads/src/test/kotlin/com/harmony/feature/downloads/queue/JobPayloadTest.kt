@@ -48,6 +48,15 @@ class JobPayloadTest {
         assertEquals(42L, job.createdAt)
     }
 
+    @Test fun theExactSourceOfASelectedSongSurvivesTheWorkerHandoff() {
+        val chosen = IdentifiedTrack("Artist", "Song", "Artist - Song", tidalId = "314", qobuzId = "152")
+        val request = GetMusicRequests.lossless(chosen, SpotiFlacOutputFormat.FLAC_LOSSLESS)
+        val saved = request.entity(DownloadJobState.QUEUED, nowMs = 42)
+        val restored = DownloadJob.of(saved)
+        assertEquals(chosen, restored.track)
+        assertEquals(true, restored.payload.inspect)
+    }
+
     @Test fun unknownNamesFromANewerVersionFallBackSafely() {
         assertEquals(DownloadJobState.FAILED, DownloadJobState.of("SOMETHING_NEW"))
         assertEquals(DownloadJobKind.AUTO, DownloadJobKind.of("SOMETHING_NEW"))

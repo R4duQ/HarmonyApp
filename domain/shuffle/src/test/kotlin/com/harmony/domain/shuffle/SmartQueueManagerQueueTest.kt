@@ -1167,6 +1167,26 @@ class SmartQueueManagerQueueTest {
     }
 
     @Test
+    fun aLateCatalogFailureFillsTheOnlineQueueWithoutAnotherPlayerEvent() = runTest(UnconfinedTestDispatcher()) {
+        val feed = FakeFeed()
+        val (p, c, _) = build(this, FakeBrain(pickPool, mixPool = mixPool), feed)
+        p.setQueue(listOf(song(1)), 0, true)
+        c.startMix(MixSource.ONLINE)
+        advanceUntilIdle()
+        assertEquals(listOf(1L), ids(p))
+        val key = feed.current!!
+        val stopped = OnlineMixState(session = key, source = MixSource.ONLINE,
+            seed = SeedStatus.Failed(com.harmony.domain.online.CatalogFailure.Timeout))
+        feed.state.value = stopped.copy(session = key.copy(generation = key.generation - 1))
+        advanceUntilIdle()
+        assertEquals("a previous session must not affect this one", listOf(1L), ids(p))
+        feed.state.value = stopped
+        advanceUntilIdle()
+        assertEquals(1 + SmartQueueManager.ONLINE_QUEUE_TARGET, ids(p).size)
+        assertTrue(ids(p).drop(1).all { it in mixPool })
+    }
+
+    @Test
     fun whenNothingOnlineCanComeTheLibraryFillsIn() = runTest(UnconfinedTestDispatcher()) {
         val feed = FakeFeed()
         val (p, c, _) = build(this, FakeBrain(pickPool, mixPool = mixPool), feed)

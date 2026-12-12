@@ -55,6 +55,31 @@ class SpotiFlacTrackSearchTest {
         assertTrue("no Deezer or Apple call after an exact Tidal match", calls.isEmpty())
     }
 
+    @Test fun providerIdsStayWithTheSelectedRecordingAndReachTheDownload() {
+        val source = tidalTrack("77", "Oscar", "Frati-miu vinde droguri")
+        val qobuz = source.replace("tidal-web", "qobuz-web")
+            .replace("\"77\"", "\"search-row\",\"qobuz_id\":\"84\",\"spotify_id\":\"0123456789ABCDEFGHIJKL\"")
+        val anotherTake = source.replace("77", "31").replace("ROA231900123", "ROA231900124")
+        val longTake = source.replace("77", "32").replace("187000", "387000")
+        val results = searchWithProviders("oscar frati-miu vinde droguri",
+            { _, _ -> tidal(qobuz, source, anotherTake, longTake) }) { _, _ -> emptyDeezer }
+        assertEquals(3, results.size)
+        val song = results.single { it.tidalId == "77" }.toIdentifiedTrack()
+        assertEquals("84", song.qobuzId)
+        assertEquals("77", song.tidalId)
+        assertEquals("0123456789ABCDEFGHIJKL", song.spotifyId)
+        assertEquals(null, song.metadataId)
+        assertTrue(results.filterNot { it.tidalId == "77" }.all { it.qobuzId == null })
+    }
+
+    @Test fun anExternalMappingCanOnlyFillMissingIds() {
+        val mapped = SpotiFlacDownloadEngine.ProviderIdentifiers(
+            "123", "deezer/123", qobuzId = "456", qobuzUrl = "qobuz/456", tidalId = "789", tidalUrl = "tidal/789",
+        )
+        val selected = SpotiFlacDownloadEngine.ProviderIdentifiers(null, null, qobuzId = "11", qobuzUrl = "qobuz/11")
+        assertEquals(mapped.copy(qobuzId = "11", qobuzUrl = "qobuz/11"), mapped.withSelectedIds(selected))
+    }
+
     @Test fun aTidalTrackThatKnowsItsDeezerIdUsesIt() {
         val results = searchWithProviders("oscar frati-miu vinde droguri",
             { _, _ -> tidal(tidalTrack("77", "Oscar", "Frati-miu vinde droguri", deezerId = "3141592")) }) { _, _ -> emptyDeezer }
@@ -76,9 +101,54 @@ class SpotiFlacTrackSearchTest {
                 if (host == "deezer") emptyDeezer else SearchResponse(200, """{"results":[]}""")
             }
             fail("expected the verification message")
-        } catch (e: IllegalStateException) {
+        } catch (e: SpotiFlacException) {
+            assertEquals("verification_required", e.errorType)
             assertTrue(e.message!!.contains("verification"))
         }
+    }
+
+    @Test fun theMixStopsAfterOneMatchingProviderEvenWithoutAnIsrc() = runBlocking {
+        val target = com.harmony.domain.online.CatalogTrack("video000001", song.third, listOf(song.second),
+            null, null, 187000, com.harmony.domain.online.CatalogKind.SONG, null, true)
+        var asked = 0
+        val search = SpotiFlacTrackSearch(fetch = { error("no extra search") }, providers = { _, _ ->
+            asked++
+            tidal(tidalTrack("314", song.second, song.third, isrc = null).replace("tidal-web", "qobuz-web"))
+        })
+        val found = search.search("oscar frati-miu vinde droguri", target)
+        assertEquals(1, asked)
+        assertEquals("314", found.single().toIdentifiedTrack().qobuzId)
+    }
+
+    @Test fun theMixKeepsLookingWhenAnExactTitleHasTheWrongDuration() = runBlocking {
+        val target = com.harmony.domain.online.CatalogTrack("video000001", song.third, listOf(song.second),
+            null, null, 187000, com.harmony.domain.online.CatalogKind.SONG, null, true)
+        val search = SpotiFlacTrackSearch(fetch = { deezer(song) }, providers = { _, _ ->
+            tidal(tidalTrack("314", song.second, song.third).replace("187000", "234000"))
+        })
+        val found = search.search("oscar frati-miu vinde droguri", target).single().toIdentifiedTrack()
+        assertEquals("3141592", found.metadataId)
+        assertEquals(null, found.tidalId)
+    }
+
+    @Test fun aShortTitleCannotMakeTheMixChooseALiveTakeForAStudioRecording() = runBlocking {
+        val target = com.harmony.domain.online.CatalogTrack("video000001", "Harbour", listOf("Mira Sol"),
+            null, null, 187000, com.harmony.domain.online.CatalogKind.SONG, null, true)
+        val live = deezer(Triple(7L, "Mira Sol", "Harbour (Live)"))
+        val search = SpotiFlacTrackSearch(fetch = { url ->
+            if ("deezer" in url) live.copy(body = live.body.replace(""""title_short":"Harbour (Live)"""", """"title_short":"Harbour""""))
+            else apple(9, "Mira Sol", "Harbour")
+        })
+        val found = search.search("Mira Sol Harbour", target).single()
+        assertEquals("Harbour", found.title)
+        assertEquals(null, found.toIdentifiedTrack().metadataId)
+    }
+
+    @Test fun aProviderSpecificIdCanIdentifyTheResultOnItsOwn() {
+        val qobuz = """[{"qobuz_id":"42","provider_id":"qobuz-web","name":"Harbour","artists":"Mira Sol","isrc":"FRABC2500001"}]"""
+        val hit = searchWithProviders("Mira Sol Harbour", { _, _ -> qobuz }) { _, _ -> emptyDeezer }.single()
+        assertEquals("42", hit.toIdentifiedTrack().qobuzId)
+        assertEquals(null, hit.toIdentifiedTrack().metadataId)
     }
 
     @Test fun aSlowEngineFallsBackInsteadOfSpinning() {
@@ -94,6 +164,8 @@ class SpotiFlacTrackSearchTest {
         }
         assertEquals(1, results.size)
         assertEquals("ROA231900123", results.single().isrc)
+        assertEquals("5", results.single().metadataId)
+        assertEquals("77", results.single().tidalId)
     }
 
     @Test fun aSongTheSourceHasInDolbyAtmosIsMarked() {

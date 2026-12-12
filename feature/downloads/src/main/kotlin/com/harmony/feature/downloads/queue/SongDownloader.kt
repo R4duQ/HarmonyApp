@@ -120,6 +120,7 @@ class SongDownloader @Inject internal constructor(
         try {
             val downloaded = engines.spotiFlac(track, format, owner) { onStep(Step.Engine(it)) }
             stagingDir = downloaded.tempFile.parentFile
+            val importStarted = System.nanoTime()
             onStep(Step.Validating(downloaded.provider, downloaded.outputFormat))
             val lossless = downloaded.outputFormat.isLosslessOutput
             val validation = if (lossless) engines.validateFlac(downloaded.tempFile) else engines.validateMp3(downloaded.tempFile)
@@ -130,6 +131,7 @@ class SongDownloader @Inject internal constructor(
             } else {
                 engines.publishMp3(downloaded.tempFile, downloaded.suggestedFileName)
             }
+            engines.imported(downloaded, (System.nanoTime() - importStarted) / 1_000_000L)
             val result = Saved(
                 uri = saved.uri.toString(),
                 displayName = saved.displayName,
@@ -396,6 +398,8 @@ internal interface SongEngines {
         onProgress: (SpotiFlacTransferProgress) -> Unit,
     ): SpotiFlacDownloadedFile
 
+    fun imported(file: SpotiFlacDownloadedFile, elapsedMs: Long) = Unit
+
     /** Saved already, as DolbyCompanionDownloads.downloadAtmos does. */
     suspend fun atmos(
         track: IdentifiedTrack,
@@ -431,6 +435,8 @@ internal class RealSongEngines @Inject constructor(
         owner: SpotiFlacRequestOwner,
         onProgress: (SpotiFlacTransferProgress) -> Unit,
     ) = engine.download(track, format, owner, onProgress)
+
+    override fun imported(file: SpotiFlacDownloadedFile, elapsedMs: Long) = engine.reportImported(file, elapsedMs)
 
     override suspend fun atmos(
         track: IdentifiedTrack,

@@ -99,7 +99,9 @@ data class DownloadJob(
     val title: String get() = track.title.ifBlank { track.sourceTitle }
 
     companion object {
-        fun of(e: DownloadJobEntity) = DownloadJob(
+        fun of(e: DownloadJobEntity) = fromRow(e, JobPayload.decode(e.payload))
+
+        private fun fromRow(e: DownloadJobEntity, payload: JobPayload) = DownloadJob(
             id = e.id,
             origin = DownloadOrigin.of(e.origin),
             kind = DownloadJobKind.of(e.kind),
@@ -114,9 +116,11 @@ data class DownloadJob(
                 isrc = e.isrc,
                 spotifyId = e.spotifyId,
                 metadataId = e.metadataId,
+                tidalId = payload.tidalId,
+                qobuzId = payload.qobuzId,
             ),
             format = e.format?.let(SpotiFlacOutputFormat::fromName),
-            payload = JobPayload.decode(e.payload),
+            payload = payload,
             groupId = e.groupId,
             position = e.position,
             itemKey = e.itemKey,
@@ -161,7 +165,7 @@ data class DownloadRequest(
         spotifyId = track.spotifyId,
         metadataId = track.metadataId,
         format = format?.name,
-        payload = payload.encode(),
+        payload = payload.copy(tidalId = track.tidalId, qobuzId = track.qobuzId).encode(),
         evenIfOwned = evenIfOwned,
         createdAt = nowMs,
         updatedAt = nowMs,

@@ -229,6 +229,7 @@ internal class SpotifyPlaylistGroups @Inject constructor(
 internal class RealQueueStarter @Inject constructor(
     @ApplicationContext context: Context,
     private val dao: DownloadJobDao,
+    private val bus: DownloadProgressBus,
     soulseek: SoulseekClient,
     spotiFlac: SpotiFlacDownloadEngine,
 ) : QueueStarter {
@@ -240,7 +241,7 @@ internal class RealQueueStarter @Inject constructor(
             soulseek.connectionState.map { it.status == SoulseekConnectionStatus.CONNECTED }.distinctUntilChanged().collect { connected ->
                 if (!connected) return@collect
                 val moved = dao.requeue(DownloadJobState.NEEDS_YOU.name, DownloadWaits.SOULSEEK_OFFLINE, DownloadJobState.QUEUED.name, System.currentTimeMillis())
-                if (moved > 0) start()
+                if (moved > 0) wakeQueue()
             }
         }
         // Any accepted provider verification (from Downloads, Albums, Discover, or deep link)
@@ -249,9 +250,14 @@ internal class RealQueueStarter @Inject constructor(
             spotiFlac.verificationEvents.collect { result ->
                 if (!result.accepted) return@collect
                 val moved = dao.requeue(DownloadJobState.NEEDS_YOU.name, DownloadWaits.VERIFY, DownloadJobState.QUEUED.name, System.currentTimeMillis())
-                if (moved > 0) start()
+                if (moved > 0) wakeQueue()
             }
         }
+    }
+
+    private suspend fun wakeQueue() {
+        bus.poke()
+        start()
     }
 
     override suspend fun start() = withContext(Dispatchers.IO) {

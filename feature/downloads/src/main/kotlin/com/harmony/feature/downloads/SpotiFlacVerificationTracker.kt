@@ -92,6 +92,17 @@ internal class SpotiFlacVerificationTracker(private val ttlMs: Long) {
     }
 
     companion object {
+        /** Mornye returns an empty result only after a successful preflight.
+         * Invalid data must never create a cached active session. */
+        fun pendingRequest(providerId: String, raw: String): JSONObject? {
+            if (raw.isBlank()) return null
+            val request = runCatching { JSONObject(raw) }.getOrNull()
+            if (request == null || !request.optString("extension_id").equals(providerId, ignoreCase = true)) {
+                throw SpotiFlacException("The source could not confirm its session.", "verification_check_failed", provider = providerId)
+            }
+            return request
+        }
+
         /** How long a verified or recently delivering provider key stays trusted before re-checking. */
         const val ACTIVE_KEY_TTL_MS = 30L * 60L * 1_000L
         private const val CLOCK_SKEW_GUARD_MS = 60_000L

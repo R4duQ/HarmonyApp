@@ -62,8 +62,10 @@ fun OnlineMixState.progress(): OnlineProgress = when (val s = seed) {
             preparing != null -> OnlineProgress.Preparing(preparing.track, preparing.progress)
             ready != null -> OnlineProgress.Ready(ready.track)
             // The mix waits for that sign-in before trying any other song.
-            candidates.any { it.stage == CandidateStage.NOT_VERIFIED } -> OnlineProgress.Stopped(StopReason.NEEDS_SIGN_IN)
-            candidates.isEmpty() || candidates.any {
+            candidates.any { it.stage == CandidateStage.NOT_VERIFIED && it.blocksQueue } -> OnlineProgress.Stopped(StopReason.NEEDS_SIGN_IN)
+            candidates.any { it.stage == CandidateStage.RETRY_LATER && it.blocksQueue && it.retryAtMillis != null } ->
+                OnlineProgress.Stopped(StopReason.HELD, candidates.first { it.blocksQueue && it.retryAtMillis != null }.detail)
+            (candidates.isEmpty() && !radioExhausted) || candidates.any {
                 it.stage == CandidateStage.FOUND ||
                     (it.stage == CandidateStage.RETRY_LATER && it.retryAtMillis != null) ||
                     (it.stage == CandidateStage.HELD && (
@@ -71,6 +73,7 @@ fun OnlineMixState.progress(): OnlineProgress = when (val s = seed) {
                             it.detail.equals(OnlineMixCoordinator.ENGINE_BUSY_DETAIL, ignoreCase = true)
                         ))
             } -> OnlineProgress.Working
+            candidates.any { it.stage == CandidateStage.NOT_VERIFIED } -> OnlineProgress.Stopped(StopReason.NEEDS_SIGN_IN)
             candidates.any { it.stage == CandidateStage.HELD } -> {
                 val detail = candidates.first { it.stage == CandidateStage.HELD }.detail
                 if (detail.orEmpty().contains("wi-fi", ignoreCase = true)) OnlineProgress.Stopped(StopReason.WAITING_FOR_WIFI)

@@ -94,6 +94,14 @@ class SpotiFlacTransferSupportTest {
         assertEquals(SpotiFlacFailureKind.TIMEOUT, kind("provider_timeout"))
         assertEquals(SpotiFlacFailureKind.NO_NETWORK, kind("network_unavailable"))
         assertEquals(SpotiFlacFailureKind.NO_NETWORK, kind("transient_network"))
+        assertEquals(SpotiFlacFailureKind.RATE_LIMITED, kind("network", "HTTP request timeout exceeded; Server busy, retry shortly"))
+        assertEquals(SpotiFlacFailureKind.RATE_LIMITED, kind("runtime_error", "HTTP 503: Upstream request failed"))
+        assertEquals(SpotiFlacFailureKind.RATE_LIMITED, kind("runtime_error", "Upstream status code: 429"))
+        assertEquals(SpotiFlacFailureKind.OTHER, kind("runtime_error", "HTTP 404: Upstream request failed for track 503"))
+        assertEquals(SpotiFlacFailureKind.NO_NETWORK, kind("network_unavailable", "last response: HTTP 503"))
+        assertEquals(SpotiFlacFailureKind.OTHER, kind("runtime_error", "HTTP 404: Upstream request failed for track 15032429"))
+        assertEquals(SpotiFlacFailureKind.NOT_FOUND, kind("song_not_found"))
+        assertEquals(SpotiFlacFailureKind.NOT_FOUND, kind("quality_unavailable"))
         assertEquals(SpotiFlacFailureKind.RATE_LIMITED, kind("rate_limit"))
         assertEquals(SpotiFlacFailureKind.RATE_LIMITED, kind("too_many_requests"))
         assertEquals(SpotiFlacFailureKind.VERIFICATION, kind("verification_required"))
@@ -205,6 +213,23 @@ class SpotiFlacTransferSupportTest {
         assertTrue(middle.exists())
         assertTrue(newest.exists())
         assertTrue(heldBig.exists())
+    }
+
+    @Test fun aSecondTransferCannotDeleteAPreparedSongWhileTheCallerIsSavingIt() {
+        val leases = StagingLeases(folder.newFolder("staging"))
+        val first = leases.open("track", "first")
+        val output = File(first.folder, "song.flac").apply { writeText("first audio") }
+        val tags = FlacMetadataWriter.Tags(title = "First")
+        StagedFlacTags.put(output, tags, null)
+        val handedOff = first.handOff(output)
+        first.close(StagingLeases.Disposition.DELETE)
+        val second = leases.open("track", "second")
+        File(second.folder, "song.flac").writeText("new audio")
+        second.close(StagingLeases.Disposition.DELETE)
+        assertEquals("first audio", handedOff.readText())
+        assertEquals(tags, StagedFlacTags.peek(handedOff)?.tags)
+        assertNull(StagedFlacTags.peek(output))
+        StagedFlacTags.forget(handedOff)
     }
 
     @Test fun aFolderBelongsToOneJobUntilItsNativeCallHasReturned() {

@@ -3,6 +3,7 @@ package com.harmony.feature.downloads
 import com.harmony.domain.online.CatalogKind
 import com.harmony.domain.online.CatalogTrack
 import com.harmony.domain.online.PrepareOutcome
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -11,6 +12,33 @@ import org.junit.Test
 import java.nio.file.Files
 
 class OnlineMixSourcesTest {
+    @Test
+    fun busySourcesArePausedIndependentlyAndTheEarliestOneCanResume() {
+        var clock = 0L
+        val backoff = SpotiFlacSourceBackoff { clock }
+        val busy = JSONObject("""{"error_type":"network","error":"HTTP request timeout exceeded; Server busy, retry shortly"}""")
+        val limited = JSONObject("""{"error_type":"rate_limit","retry_after_seconds":90}""")
+        val missing = JSONObject("""{"error_type":"runtime_error","error":"HTTP 404: Upstream request failed"}""")
+        assertTrue(backoff.record("tidal-web", busy))
+        clock += 5_000
+        assertTrue(backoff.record("deezer", limited))
+        assertFalse(backoff.record("qobuz-web", missing))
+        assertFalse(backoff.record("amazon", JSONObject("""{"error_type":"verification_required","error":"503"}""")))
+        assertEquals(0L, backoff.remainingMs("qobuz-web"))
+        assertEquals(0L, backoff.remainingMs("amazon"))
+        assertEquals(55_000L, backoff.remainingMs("tidal-web"))
+        val delayed = setOf("deezer", "tidal-web")
+        val wait = OnlineSourceMatch.outcomeOf(backoff.failure(delayed, checkedTrack = false)!!) as PrepareOutcome.TemporaryError
+        assertEquals(55_000L, wait.retryAfterMs)
+        assertTrue(wait.blocksQueue)
+        val scoped = OnlineSourceMatch.outcomeOf(backoff.failure(delayed, checkedTrack = true)!!) as PrepareOutcome.TemporaryError
+        assertFalse(scoped.blocksQueue)
+        clock += 55_000
+        assertEquals(0L, backoff.remainingMs("tidal-web"))
+        assertEquals(35_000L, backoff.remainingMs("deezer"))
+        assertNull(backoff.failure(emptySet(), false))
+    }
+
     private val track = CatalogTrack("vid00000001", "Scrisoare din trecut", listOf("Subcarpați"), "Aripi de lumină", null, 241_000, CatalogKind.SONG, null, true)
 
     private fun listed(title: String, artist: String, ms: Long, isrc: String? = null, score: Int = 90, id: String = title) =
@@ -81,6 +109,24 @@ class OnlineMixSourcesTest {
             assertEquals("fLaC", target.readText())
         } finally {
             staged.delete()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aFailedCacheMoveNeverDeletesAnExistingEntryOrLeavesAPartialFile() {
+        val dir = Files.createTempDirectory("online-mix").toFile()
+        try {
+            val cache = OnlineCache(dir)
+            val target = dir.resolve("abcdefghijk.flac").apply { writeText("old") }
+            val broken = object : java.io.File(dir, "stage") {
+                override fun renameTo(dest: java.io.File) = false
+                override fun length() = super.length() + 1
+            }.apply { writeText("short copy") }
+            assertTrue(runCatching { cache.place(broken, target) }.exceptionOrNull() is java.io.IOException)
+            assertEquals("old", target.readText())
+            assertTrue(dir.listFiles()!!.none { it.name.endsWith(".part") })
+        } finally {
             dir.deleteRecursively()
         }
     }

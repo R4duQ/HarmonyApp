@@ -7,8 +7,10 @@ import android.os.StatFs
 import android.os.SystemClock
 import com.harmony.core.datastore.SettingsRepository
 import com.harmony.domain.online.CandidatePreparer
+import com.harmony.domain.online.CandidateStage
 import com.harmony.domain.online.CatalogTrack
 import com.harmony.domain.online.OnlineMixCoordinator
+import com.harmony.domain.online.OnlineMixFeed
 import com.harmony.domain.online.PrepareOutcome
 import com.harmony.domain.online.PreparedAudio
 import com.harmony.domain.playback.OnlineSongs
@@ -59,6 +61,7 @@ class OnlineMixPreparer @Inject constructor(
     private val downloadsLazy: dagger.Lazy<MusicDownloadRepository>,
     private val settings: SettingsRepository,
     private val playback: PlaybackController,
+    private val feed: dagger.Lazy<OnlineMixFeed>,
 ) : CandidatePreparer {
     private val cache = OnlineCache(File(context.cacheDir, OnlineSongs.CACHE_DIR))
     private val inFlight = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
@@ -85,15 +88,16 @@ class OnlineMixPreparer @Inject constructor(
 
         val lead = track.artists.firstOrNull().orEmpty()
         val listed = try {
-            downloads.searchSpotiFlacTracks("$lead ${track.title}".trim())
+            downloads.searchSpotiFlacTracks("$lead ${track.title}".trim(), target = track)
         } catch (e: CancellationException) {
             throw e
         } catch (e: SpotiFlacException) {
+            engine.setAside(e)
             return@withContext OnlineSourceMatch.outcomeOf(e)
         } catch (e: Exception) {
             return@withContext PrepareOutcome.TemporaryError("search failed (${e.javaClass.simpleName})")
         }
-        val chosen = OnlineSourceMatch.pick(track, listed)
+        val chosen = listed.firstOrNull()
             ?: return@withContext PrepareOutcome.NotAvailable("no lossless source lists this recording")
         val identified = try {
             downloads.resolveSpotiFlacTrack(chosen)
@@ -127,14 +131,17 @@ class OnlineMixPreparer @Inject constructor(
             if (!OnlineSourceMatch.lengthAgrees(info.durationMs, expected)) {
                 return@withContext PrepareOutcome.RejectedAudio("length differs by ${abs(info.durationMs - (expected ?: 0)) / 1000} s")
             }
-            val stored = withContext(NonCancellable) {
-                cache.store(staged, target, inUse())
+            val stored = try {
+                withContext(NonCancellable) { cache.store(staged, target, inUse()) }
+            } catch (_: IOException) {
+                return@withContext PrepareOutcome.Held("could not write the online cache")
             }
             if (!stored) return@withContext PrepareOutcome.Held("online cache is full")
             engine.reportImported(downloaded, SystemClock.elapsedRealtime() - started)
             PrepareOutcome.Ready(PreparedAudio(target.path, info.codec, info.bitDepth, info.sampleRateHz, info.durationMs, target.length(), downloaded.provider))
         } finally {
             if (staged.exists()) staged.delete()
+            staged.parentFile?.delete() // Only the empty, private import folder.
         }
     }
 
@@ -161,7 +168,7 @@ class OnlineMixPreparer @Inject constructor(
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
         val caps = connectivity?.activeNetwork?.let(connectivity::getNetworkCapabilities)
         if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-            return PrepareOutcome.TemporaryError("no network")
+            return PrepareOutcome.Held("no network")
         }
         val metered = connectivity.isActiveNetworkMetered
         if (metered && !settings.settings.first().onlineMixOnMobileData) return PrepareOutcome.Held("waiting for Wi-Fi")
@@ -176,7 +183,13 @@ class OnlineMixPreparer @Inject constructor(
     /** The online songs in the queue or currently being prepared: their files are never evicted. */
     private fun inUse(): Set<String> =
         playback.playerState.value.queue.mapNotNullTo(HashSet()) { OnlineSongs.keyOf(it.uri)?.let(OnlineSongs::videoIdOf) }
-            .apply { addAll(inFlight) }
+            .apply {
+                addAll(inFlight)
+                // Ready tracks can wait outside the playback queue until the next top-up.
+                for (candidate in feed.get().state.value.candidates) {
+                    if (candidate.stage == CandidateStage.READY) add(candidate.videoId)
+                }
+            }
 
     private companion object {
         const val BUSY_RETRY_MS = 8_000L

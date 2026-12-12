@@ -7,6 +7,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SpotiFlacVerificationTrackerTest {
+    @Test
+    fun aFailedOrMismatchedPreflightCannotMarkTheSourceReady() {
+        fun read(raw: String) = SpotiFlacVerificationTracker.pendingRequest("amazon", raw)
+        assertNull(read(""))
+        assertEquals("amazon", read("""{"extension_id":"amazon","auth_url":"https://example.org"}""")?.getString("extension_id"))
+        for (invalid in listOf("invalid", "{}", """{"extension_id":"deezer"}""")) {
+            val error = runCatching { read(invalid) }.exceptionOrNull() as SpotiFlacException
+            assertEquals("verification_check_failed", error.errorType)
+            assertEquals("amazon", error.provider)
+        }
+    }
+
 
     @Test
     fun multiProviderPersistedStateDoesNotOverwriteSiblings() {

@@ -17,7 +17,8 @@ internal object SpotiFlacProviderQuality {
     ): String? {
         val options = advertised?.takeIf { it.isNotEmpty() } ?: legacyOptions(providerId)
         val lossless = options.filter { option ->
-            val knownLossless = option.id.uppercase() in setOf("LOSSLESS", "HI_RES", "HI_RES_LOSSLESS", "BEST")
+            // Deezer advertises a single "flac" option without a kind.
+            val knownLossless = option.id.uppercase() in setOf("FLAC", "LOSSLESS", "HI_RES", "HI_RES_LOSSLESS", "BEST")
             val safeKind = option.kind.isBlank() || option.kind.equals("lossless", ignoreCase = true)
             safeKind && (knownLossless || option.kind.equals("lossless", ignoreCase = true))
         }

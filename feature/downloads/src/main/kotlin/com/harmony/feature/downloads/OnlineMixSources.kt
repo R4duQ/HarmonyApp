@@ -4,6 +4,7 @@ import com.harmony.domain.library.discovery.TrackIdentity
 import com.harmony.domain.online.CatalogTrack
 import com.harmony.domain.online.PrepareOutcome
 import java.io.File
+import java.io.IOException
 import kotlin.math.abs
 
 /** Which provider result is the same recording as a catalog track, and what an engine failure means. */
@@ -31,9 +32,15 @@ internal object OnlineSourceMatch {
         actual == null || expected == null || actual <= 0 || expected <= 0 || abs(actual - expected) <= LENGTH_TOLERANCE_MS
 
     fun outcomeOf(e: SpotiFlacException): PrepareOutcome = when (SpotiFlacFailures.kind(e.errorType, e.message)) {
-        SpotiFlacFailureKind.VERIFICATION -> PrepareOutcome.NotVerified("${e.provider ?: "the provider"} needs sign-in or verification")
+        SpotiFlacFailureKind.VERIFICATION -> PrepareOutcome.NotVerified(
+            "${e.provider ?: "the provider"} needs sign-in or verification",
+            blocksQueue = !e.otherSourceCheckedTrack, retryAfterMs = e.retryAfterMs,
+        )
         SpotiFlacFailureKind.NOT_FOUND -> PrepareOutcome.NotAvailable("no lossless copy at the providers")
-        SpotiFlacFailureKind.RATE_LIMITED -> PrepareOutcome.TemporaryError("source busy / rate limited", 60_000)
+        SpotiFlacFailureKind.RATE_LIMITED -> PrepareOutcome.TemporaryError(
+            "sources temporarily busy, retrying automatically", e.retryAfterMs ?: 60_000,
+            blocksQueue = !e.otherSourceCheckedTrack,
+        )
         SpotiFlacFailureKind.TIMEOUT -> PrepareOutcome.TemporaryError("source timed out")
         SpotiFlacFailureKind.NO_NETWORK -> PrepareOutcome.TemporaryError("network")
         SpotiFlacFailureKind.INTEGRITY -> PrepareOutcome.RejectedAudio("the file failed its integrity check")
@@ -71,16 +78,23 @@ internal class OnlineCache(private val dir: File) {
         return true
     }
 
-    /** Moves [staged] to [target] (a copy when they are on different file systems). */
+    /** Publish only complete files. On another filesystem copy beside the
+     * target first so a failed copy cannot destroy an existing recording. */
     fun place(staged: File, target: File) {
-        target.parentFile?.mkdirs()
-        val part = File(target.parentFile, target.name + ".part")
-        if (!staged.renameTo(part)) {
-            staged.copyTo(part, overwrite = true)
-        }
-        if (!part.renameTo(target)) {
-            target.delete()
-            check(part.renameTo(target)) { "could not place the prepared file" }
+        val parent = target.parentFile ?: throw IOException("Missing online cache folder")
+        if (!staged.isFile || staged.length() == 0L) throw IOException("No complete file to cache")
+        if (!parent.mkdirs() && !parent.isDirectory) throw IOException("Could not open online cache")
+        if (staged.renameTo(target)) return
+        val part = File.createTempFile(target.name, ".part", parent)
+        try {
+            val expected = staged.length()
+            val copied = staged.inputStream().use { input -> part.outputStream().use { input.copyTo(it) } }
+            if (copied != expected || copied == 0L || !part.renameTo(target)) {
+                throw IOException("Could not publish the prepared file")
+            }
+            staged.delete()
+        } finally {
+            part.delete()
         }
     }
 

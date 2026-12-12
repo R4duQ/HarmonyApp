@@ -137,7 +137,6 @@ fun DownloadsScreen(
             if (openProviderVerificationBrowser(context, url)) viewModel.providerVerificationOpened()
             else viewModel.providerVerificationLaunchFailed()
         },
-        onRefreshVerification = viewModel::refreshProviderVerification,
         onCheckAndRetry = viewModel::checkProviderVerificationAndRetry,
         onRetry = viewModel::retryFailedEngineDownload,
         onOtherSource = viewModel::requestAlternativeDownloadSource,

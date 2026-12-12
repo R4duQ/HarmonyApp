@@ -3,7 +3,6 @@ package com.harmony.feature.downloads
 import com.mornye.backend.ExtensionEnvironment
 import com.mornye.backend.ExtensionManager
 import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 
 /**
@@ -121,24 +120,7 @@ private object MornyeSpotiFlacBackend : SpotiFlacBackend {
 
     override fun invokeAction(extensionId: String, action: String): String = owner().invokeAction(extensionId, action)
 
-    // Mornye has no separate "signed in" query; a pending challenge is the signal.
-    override fun isAuthenticated(extensionId: String): Boolean = false
-
-    override fun pendingAuth(extensionId: String): SpotiFlacPendingAuth? {
-        val raw = pendingAuthJson(extensionId).trim()
-        if (raw.isEmpty() || raw == "null") return null
-        val node = JSONObject(raw)
-        return SpotiFlacPendingAuth(
-            extensionId = node.optString("extension_id"),
-            authUrl = node.optString("auth_url"),
-            callbackUrl = node.optString("callback_url"),
-        ).takeIf { it.extensionId.isNotBlank() || it.authUrl.isNotBlank() || it.callbackUrl.isNotBlank() }
-    }
-
     override fun pendingAuthJson(extensionId: String): String = owner().getExtensionPendingAuthJson(extensionId)
-
-    // Mornye only answers per extension; the engine asks per extension first.
-    override fun allPendingAuthJson(): String = ""
 
     // Mornye drops a challenge when its callback is consumed or it expires.
     override fun clearPendingAuth(extensionId: String) = Unit

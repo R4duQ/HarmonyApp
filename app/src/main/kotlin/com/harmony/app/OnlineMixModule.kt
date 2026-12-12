@@ -117,6 +117,11 @@ object OnlineMixModule {
         ).also { coordinator ->
             // A check finished in Downloads: the mix that waited for it carries on now.
             scope.launch { engine.verificationEvents.collect { if (it.accepted) coordinator.retryAfterSignIn() } }
+            // A successful preflight or a delivery can also clear the pending
+            // challenge without a browser return. Ignore the initial snapshot.
+            scope.launch {
+                engine.setAsideVerification.drop(1).collect { if (it == null) coordinator.retryAfterSignIn() }
+            }
         }
     }
 }

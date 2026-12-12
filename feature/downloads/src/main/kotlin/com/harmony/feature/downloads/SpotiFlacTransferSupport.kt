@@ -110,6 +110,8 @@ internal enum class SpotiFlacFailureKind {
 }
 
 internal object SpotiFlacFailures {
+    private val busyStatus = Regex("""(?:^|\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?)\b[\s:=]*)\s*(?:429|503)\b""")
+
     fun kind(errorType: String?, message: String? = null): SpotiFlacFailureKind {
         val type = errorType.orEmpty().trim().lowercase(Locale.ROOT)
         val text = message.orEmpty().lowercase(Locale.ROOT)
@@ -118,15 +120,17 @@ internal object SpotiFlacFailures {
             type == "rate_limit" || type == "too_many_requests" -> SpotiFlacFailureKind.RATE_LIMITED
             type == "integrity_failed" -> SpotiFlacFailureKind.INTEGRITY
             type == "provider_timeout" || type == "timeout" -> SpotiFlacFailureKind.TIMEOUT
-            type == "network_unavailable" || type == "network" || type == "transient_network" -> SpotiFlacFailureKind.NO_NETWORK
-            type == "not_found" || type == "unsupported_lossless_quality" || type == "not_lossless_flac" -> SpotiFlacFailureKind.NOT_FOUND
+            type == "network_unavailable" -> SpotiFlacFailureKind.NO_NETWORK
+            type == "not_found" || type == "song_not_found" || type == "quality_unavailable" ||
+                type == "unsupported_lossless_quality" || type == "not_lossless_flac" -> SpotiFlacFailureKind.NOT_FOUND
             type == "storage_error" || type == "permission" || type == "missing_output" ||
                 type.endsWith("_finalization_failed") || type == "flac_quality_limit_failed" -> SpotiFlacFailureKind.LOCAL
-            // Untyped failures: go by what the message says, the way the runtime's own mapping does.
-            "429" in text || "rate limit" in text || "too many requests" in text ||
-                "503" in text || "server busy" in text || "temporarily unavailable" in text ||
+            // Mornye also wraps a remote "Server busy" and a timeout in "network".
+            busyStatus.containsMatchIn(text) || "rate limit" in text || "too many requests" in text ||
+                "server busy" in text || "temporarily unavailable" in text ||
                 "service unavailable" in text || "retry shortly" in text -> SpotiFlacFailureKind.RATE_LIMITED
             "timed out" in text || "timeout" in text -> SpotiFlacFailureKind.TIMEOUT
+            type == "network" || type == "transient_network" -> SpotiFlacFailureKind.NO_NETWORK
             "unable to resolve host" in text || "network" in text || "connection" in text -> SpotiFlacFailureKind.NO_NETWORK
             else -> SpotiFlacFailureKind.OTHER
         }

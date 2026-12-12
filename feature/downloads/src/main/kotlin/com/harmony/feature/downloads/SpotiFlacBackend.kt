@@ -90,21 +90,8 @@ internal interface SpotiFlacBackend {
 
     fun invokeAction(extensionId: String, action: String): String
 
-    fun isAuthenticated(extensionId: String): Boolean
-
-    /** A sign-in or verification the extension is waiting on, or null. */
-    fun pendingAuth(extensionId: String): SpotiFlacPendingAuth?
-
+    /** A pending challenge, empty after a successful check, or an exception on failure. */
     fun pendingAuthJson(extensionId: String): String
-
-    fun allPendingAuthJson(): String
 
     fun clearPendingAuth(extensionId: String)
 }
-
-/** A sign-in or verification page an extension is waiting on. */
-internal data class SpotiFlacPendingAuth(
-    val extensionId: String,
-    val authUrl: String,
-    val callbackUrl: String,
-)

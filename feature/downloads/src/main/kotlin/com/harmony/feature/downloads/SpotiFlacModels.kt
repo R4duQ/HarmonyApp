@@ -126,6 +126,10 @@ class SpotiFlacException(
     val provider: String? = null,
     val verificationUrl: String? = null,
     val verificationChallenge: SpotiFlacVerificationChallenge? = null,
+    /** Delay before the earliest busy source may be asked again. */
+    val retryAfterMs: Long? = null,
+    /** At least one other source answered for this particular recording. */
+    val otherSourceCheckedTrack: Boolean = false,
 ) : Exception(message, cause) {
     /**
      * What a person can read, copy and share from "Details": never a token, a

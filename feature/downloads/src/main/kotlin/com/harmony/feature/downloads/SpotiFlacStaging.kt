@@ -1,6 +1,7 @@
 package com.harmony.feature.downloads
 
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -121,21 +122,40 @@ internal class StagingLeases(private val root: File) {
         /** True while a native call may still write here. */
         val writing: Boolean get() = synchronized(this@StagingLeases) { nativeCalls > 0 }
 
+        /** Once the engine lets go, a second request for the same recording
+         * can immediately reuse its resume folder. Move only the verified
+         * output to a private import folder on the same filesystem first. */
+        fun handOff(output: File): File {
+            check(!writing)
+            val source = SpotiFlacJobFiles.owned(output, folder) ?: throw IOException("Missing staged audio")
+            val ready = File(root, "ready-$jobId")
+            if (ready.parentFile != root || !ready.mkdir()) throw IOException("Could not create the import folder")
+            val target = File(ready, source.name)
+            if (!source.renameTo(target)) {
+                ready.delete()
+                throw IOException("Could not move staged audio to the import folder")
+            }
+            StagedFlacTags.move(source, target)
+            return target
+        }
+
         private fun takeTidy(): Disposition? {
             val disposition = closedWith ?: return null
             if (nativeCalls > 0 || tidied) return null
             tidied = true
-            held.remove(folder.name)
             return disposition
         }
 
         private fun tidy(disposition: Disposition) {
-            runCatching {
+            try {
                 when (disposition) {
                     Disposition.KEEP_OUTPUT -> SpotiFlacStaging.dropResumable(folder)
                     Disposition.KEEP_RESUMABLE -> SpotiFlacStaging.keepResumable(folder)
                     Disposition.DELETE -> folder.deleteRecursively()
                 }
+            } finally {
+                // A new lease cannot clean or write here until cleanup has finished.
+                synchronized(this@StagingLeases) { held.remove(folder.name) }
             }
         }
     }

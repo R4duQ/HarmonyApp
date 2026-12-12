@@ -41,6 +41,8 @@ class DownloadReasonsTest {
         assertTrue(r.continuesOnItsOwn)
         // Untyped, by the message, as the runtime maps it.
         assertTrue(reason(spoti(null, "HTTP 429 Too Many Requests")) is DownloadReason.Slowed)
+        val later = SpotiFlacException("Server busy", "network", provider = "qobuz-web", retryAfterMs = 45_000)
+        assertEquals(DownloadReason.Slowed("qobuz-web", now + 45_000), reason(later))
     }
 
     @Test fun `no network waits for the network`() {

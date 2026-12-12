@@ -18,6 +18,8 @@ data class IdentifiedTrack(
     val albumTags: AlbumTags? = null,
     /** Exact Tidal track id when known (preserves Tidal's separate Dolby Atmos track id). */
     val tidalId: String? = null,
+    /** Qobuz's recording id, independent of the Deezer metadata id. */
+    val qobuzId: String? = null,
 ) {
     val displayName: String
         get() = listOf(artist, title)
@@ -66,9 +68,26 @@ data class SpotiFlacSearchCandidate(
     val tidalId: String? = null,
     /** True when a previous Atmos check confirmed no Atmos version exists for this recording. */
     val dolbyUnavailable: Boolean = false,
+    val qobuzId: String? = null,
+    val spotifyId: String? = null,
 ) {
     val displayName: String
         get() = listOf(artist, title).filter { it.isNotBlank() }.joinToString(" - ")
+
+    /** Only numeric Deezer ids belong in metadataId. Keep the provider's own ids separately. */
+    internal fun toIdentifiedTrack() = IdentifiedTrack(
+        artist = artist,
+        title = title,
+        sourceTitle = displayName,
+        thumbnailUrl = thumbnailUrl,
+        album = album,
+        durationMs = durationMs,
+        isrc = isrc,
+        metadataId = metadataId.takeIf { it.isNotEmpty() && it.all(Char::isDigit) },
+        tidalId = tidalId,
+        qobuzId = qobuzId,
+        spotifyId = spotifyId,
+    )
 }
 
 data class ConvertedFlac(

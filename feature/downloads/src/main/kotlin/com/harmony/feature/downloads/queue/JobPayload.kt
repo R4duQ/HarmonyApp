@@ -26,6 +26,11 @@ data class JobPayload(
     val inspect: Boolean = false,
     /** Wait for the library scan, so the song can be found right after (the Spotify import). */
     val scanNow: Boolean = false,
+    /** Optional source ids added without changing the table or invalidating older jobs. */
+    val tidalId: String? = null,
+    val qobuzId: String? = null,
+    /** A provider requested a check but another provider answered about this recording. */
+    val checkThisTrackOnly: Boolean = false,
 ) {
     fun encode(): String? {
         if (this == JobPayload()) return null
@@ -40,6 +45,9 @@ data class JobPayload(
             if (!checkIdentity) put("checkIdentity", false)
             if (inspect) put("inspect", true)
             if (scanNow) put("scanNow", true)
+            tidalId?.let { put("tidalId", it) }
+            qobuzId?.let { put("qobuzId", it) }
+            if (checkThisTrackOnly) put("checkThisTrackOnly", true)
         }.toString()
     }
 
@@ -60,6 +68,9 @@ data class JobPayload(
                 checkIdentity = o.optBoolean("checkIdentity", true),
                 inspect = o.optBoolean("inspect", false),
                 scanNow = o.optBoolean("scanNow", false),
+                tidalId = text("tidalId"),
+                qobuzId = text("qobuzId"),
+                checkThisTrackOnly = o.optBoolean("checkThisTrackOnly", false),
             )
         }
     }
