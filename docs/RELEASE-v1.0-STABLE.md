@@ -4,6 +4,14 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 213 — Steadier releases
+
+Everything from build 212, plus:
+
+- **Steadier builds**: the parts the tests need are downloaded and checked once, before the
+  tests start, so a brief network problem no longer stops a release. The app itself is the same
+  as build 212.
+
 ## Build 212 — Downloads that find another way
 
 Everything from build 211, plus:
