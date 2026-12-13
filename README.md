@@ -88,6 +88,8 @@ Most players treat your library as an afterthought to a streaming catalogue. Har
 
 ## A closer look
 
+### Harmony for Android
+
 <table>
   <tr>
     <td align="center" width="33%"><img src="docs/media/phone-now-playing.png" alt="Now Playing"><br><sub><b>Now Playing</b> — tap the quality to see the codec, rate and depth</sub></td>
