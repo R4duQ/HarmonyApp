@@ -1354,6 +1354,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
         var gatewayRateLimitRetries = 0
         // A source whose session Mornye renewed without a check is asked again, once.
         val sessionRenewed = mutableSetOf<String>()
+        // A source that ran out of time finding the stream gets one more turn, after the others.
+        val secondChance = mutableSetOf<String>()
         // A source whose server said it is busy is asked again after a pause (see BUSY_RETRY_MS).
         val busyRetries = mutableMapOf<String, Int>()
         val delayed = linkedSetOf<String>()
@@ -1370,7 +1372,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
             // zero registered download providers even though the packages are
             // present on disk. Instead we keep every extension loaded and only
             // change the provider-priority/fallback lists.
-            var remaining = providerOrderForDownload().toMutableList()
+            var remaining = SpotiFlacProviderOrder.checksLast(providerOrderForDownload(), sourcesAwaitingCheck()).toMutableList()
             // A Dolby request tries each source once per Dolby quality it has
             // (Amazon: Dolby Digital Plus, then AC-4), so a source can be listed
             // twice. Its quality follows from how many of its turns are left, so a
@@ -1956,6 +1958,13 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 // of this download only, without disabling/unloading it globally.
                 if (canRetryPerProvider(response) && remaining.size > 1) {
                     remaining.removeAt(0)
+                    // Tidal's stream comes through a shared server that is sometimes slow: a timeout
+                    // is worth one more turn after the others, rather than leaving the song waiting
+                    // on a check of a source that was never going to answer without one.
+                    if (dolby == null && SpotiFlacProviderOrder.isSlowStream(errorType) && secondChance.add(currentProvider)) {
+                        remaining.add(currentProvider)
+                        DiagnosticsLog.line("DOWNLOAD", "source=$currentProvider slow stream; one more turn after ${remaining.dropLast(1).joinToString()}")
+                    }
                     cleanupStagingForRetry(jobDir)
                     attemptIndex++
                     continue
@@ -2011,6 +2020,16 @@ class SpotiFlacDownloadEngine @Inject constructor(
             }
         }
 
+    }
+
+    /** Sources the last check found waiting for a browser check, unless they delivered since (an active key). */
+    private fun sourcesAwaitingCheck(): Set<String> {
+        val now = System.currentTimeMillis()
+        val keys = activeKeyExpiries.value
+        return lastAutoVerifyResults.filter { it.pending && !it.usable }
+            .map { it.providerId }
+            .filterNot { id -> keys.any { (key, until) -> key.equals(id, ignoreCase = true) && until > now } }
+            .toSet()
     }
 
     /** A set-aside verification worth showing: one with a browser page the user can open. */

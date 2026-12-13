@@ -59,6 +59,16 @@ class DownloadFlowIntegrationTest {
     private var searches = 0
     private var checks = 0
     private var deliver = true
+    /** What Tidal answers; by default the busy timeout every test before this one expected. */
+    private var tidalReply: (JSONObject) -> String = {
+        """{"success":false,"error_type":"network","error":"HTTP request timeout exceeded; Server busy, retry shortly"}"""
+    }
+
+    private fun delivered(request: JSONObject, service: String): String {
+        val file = File(request.getString("output_dir"), "song.flac")
+        file.writeBytes(TestFlac.encode(samples))
+        return JSONObject().put("success", true).put("service", service).put("file_path", file.path).toString()
+    }
     private var authReply: () -> String = {
         """{"extension_id":"amazon","auth_url":"https://example.org/verify","callback_url":"mornye://callback"}"""
     }
@@ -80,7 +90,7 @@ class DownloadFlowIntegrationTest {
             val request = JSONObject(requestJson)
             requests.add(request)
             return when (request.getString("service")) {
-                "tidal-web" -> """{"success":false,"error_type":"network","error":"HTTP request timeout exceeded; Server busy, retry shortly"}"""
+                "tidal-web" -> tidalReply(request)
                 "qobuz-web" -> """{"success":false,"error_type":"runtime_error","error":"HTTP 404: Upstream request failed"}"""
                 "deezer" -> {
                     if (!deliver) return """{"success":false,"error_type":"song_not_found"}"""
@@ -187,6 +197,36 @@ class DownloadFlowIntegrationTest {
         val bytes = media.file.readBytes()
         assertTrue(bytes.toString(Charsets.ISO_8859_1).contains("Harbour"))
         assertArrayEquals(samples, TestFlac.decode(bytes).samples)
+    }
+
+    @Test fun aTidalStreamTimeoutGetsOneMoreTurnBeforeTheSongWaitsForAChecks() = runBlocking {
+        // Yesterday's song 29: Tidal ran out of time finding the stream, Qobuz and Deezer had
+        // nothing, Amazon wanted a check, and the song waited for it though Tidal's next try worked.
+        ReflectionHelpers.setField(engine, "availableProviders", listOf("tidal-web", "qobuz-web", "deezer", "amazon"))
+        deliver = false
+        var tidalCalls = 0
+        tidalReply = { request ->
+            if (++tidalCalls == 1) """{"success":false,"error_type":"timeout","error":"stream resolution timeout: extension took too long to resolve an audio stream"}"""
+            else delivered(request, "tidal-web")
+        }
+        val song = IdentifiedTrack("Mira Sol", "Harbour", "Harbour", tidalId = "77", qobuzId = "42")
+        val downloaded = engine.download(song, SpotiFlacOutputFormat.FLAC_LOSSLESS) {}
+        assertEquals("tidal-web", downloaded.provider)
+        assertEquals(listOf("tidal-web", "qobuz-web", "deezer", "amazon", "tidal-web"), requests.map { it.getString("service") })
+        assertEquals(2, tidalCalls)
+    }
+
+    @Test fun aTidalTimeoutGetsOnlyOneMoreTurn() = runBlocking {
+        ReflectionHelpers.setField(engine, "availableProviders", listOf("tidal-web", "deezer"))
+        deliver = false
+        var tidalCalls = 0
+        tidalReply = {
+            tidalCalls++
+            """{"success":false,"error_type":"timeout","error":"stream resolution timeout"}"""
+        }
+        val song = IdentifiedTrack("Mira Sol", "Harbour", "Harbour", tidalId = "77")
+        assertTrue(runCatching { engine.download(song, SpotiFlacOutputFormat.FLAC_LOSSLESS) {} }.isFailure)
+        assertEquals("a slow source must not be asked again and again", 2, tidalCalls)
     }
 
     @Test fun anUnpublishedSongLeavesNoPartialLibraryEntry() = runBlocking {
