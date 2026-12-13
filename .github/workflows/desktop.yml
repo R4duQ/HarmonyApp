@@ -56,6 +56,17 @@ jobs:
           cp "$root/LICENSE.txt" desktop/resources/windows/FFMPEG-LICENSE.txt
           ls -la desktop/resources/windows
 
+      - name: Fetch adb (USB connection to the phone)
+        # Phones on the USB cable reach Connect through adb reverse/forward (UsbBridge).
+        # adb.exe and its two USB libraries, with Google's notice, as scrcpy ships them.
+        run: |
+          set -euo pipefail
+          curl -sSL --retry 3 -o platform-tools.zip "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
+          pwsh -NoProfile -Command "Expand-Archive -LiteralPath platform-tools.zip -DestinationPath pt-x -Force"
+          cp pt-x/platform-tools/adb.exe pt-x/platform-tools/AdbWinApi.dll pt-x/platform-tools/AdbWinUsbApi.dll desktop/resources/windows/
+          cp pt-x/platform-tools/NOTICE.txt desktop/resources/windows/ADB-NOTICE.txt
+          ls -la desktop/resources/windows
+
       - name: Native window frame (Rust)
         # native/harmonywindow: rounded corners, Windows' animations and Snap for
         # the custom title bar. Its tests make real windows, so they run here.

@@ -14,6 +14,16 @@ Telefonul cântă în căști (sau în difuzorul lui), iar un PC împerecheat cu
   - Muzica pornită pe PC preia ecranul înapoi; telefonul cântă mai departe în căști.
 - **Coada comună** merge pe aceeași legătură (aceleași rute ca în Connect): cu **Connect → Shared queue** pornit pe PC, coada telefonului apare în panoul Queue și poate fi editată de acolo (Play next, sus, jos, ștergere, redare).
 
+## Prin cablu USB (fără Wi-Fi)
+
+- **O singură dată, pe telefon:** Setări → Despre telefon → apasă de 7 ori pe *Număr versiune*; apoi Opțiuni pentru dezvoltatori → **Depanare USB**. La prima conectare a cablului, telefonul întreabă dacă are încredere în PC: **Permite** (bifează „Permite întotdeauna”).
+- **Pe PC**, Harmony vede telefonul singur (pagina **Connect** arată „USB · <telefon> connected by cable”) și face două drumuri prin cablu cu `adb`, inclus în aplicație:
+  - `adb reverse tcp:47800` — telefonul găsește PC-ul la `127.0.0.1:47800`, ca și cum ar fi el însuși;
+  - `adb forward tcp:47802` — PC-ul ajunge la serverul de fișiere al telefonului (coperte, bibliotecă, melodii), care stă acum pe portul fix 47802 (altul liber, dacă e ocupat).
+- **Pe telefon nu se schimbă nimic**: căutarea PC-ului întreabă întâi prin cablu (TCP, fiindcă adb nu duce UDP), apoi rețeaua. Același PC prin cablu și prin Wi-Fi apare o singură dată, prin cablu. Scoți cablul: legătura se reface singură prin Wi-Fi.
+- Împerecherea, coada comună și legătura merg exact ca prin Wi-Fi; firewall-ul Windows nu intervine (totul trece prin `127.0.0.1`).
+- Teste: `UsbBridgeTest` (6, desktop) și trei teste în `ConnectTest` (core/remote). Verificat pe un Xperia: telefonul → PC prin `adb reverse` și PC → telefon prin `adb forward`, ambele cu răspuns în sub o secundă.
+
 ## Biblioteca telefonului pe PC
 
 - Cât e legat, telefonul își oferă biblioteca de pe serverul lui mic de fișiere (același care servește copertele), cu un **număr de versiune** trimis odată cu ce cântă. PC-ul o descarcă doar când versiunea se schimbă (melodie adăugată, ștearsă sau re-etichetată). 10.000 de melodii înseamnă sub 1,5 MB.

@@ -148,6 +148,7 @@ fun ConnectPage(app: DesktopApp, onOpenPhoneLibrary: () -> Unit, onPair: () -> U
                 )
             }
             if (names.isEmpty()) Text("No phone paired yet.", fontSize = 15.sp, color = c.muted, modifier = Modifier.padding(top = 22.dp))
+            UsbStatus(app)
             Spacer(Modifier.weight(1f).heightIn(min = 40.dp))
             PillButton("Pair a phone", onPair, kind = PillKind.Tonal, tag = "connect_pair")
         }
@@ -284,4 +285,19 @@ private fun CacheCard(cache: com.harmony.core.remote.cache.MediaCache, limitGb: 
             )
         }
     }
+}
+
+/** Phones on the USB cable (adb): connected, or waiting for "Allow USB debugging" on the phone. */
+@Composable
+private fun UsbStatus(app: DesktopApp) {
+    val usb = app.usb ?: return
+    if (!usb.available) return
+    val c = LocalHarmonyColors.current
+    val phones by usb.phones.collectAsState()
+    val line = when {
+        phones.any { it.ready } -> "USB · " + phones.filter { it.ready }.joinToString { it.model } + " connected by cable"
+        phones.isNotEmpty() -> "USB · On the phone, tap Allow for USB debugging from this computer"
+        else -> "USB · Plug in a phone with USB debugging on to connect without Wi-Fi"
+    }
+    Text(line, fontSize = 14.sp, color = if (phones.any { it.ready }) c.accent else c.muted, modifier = Modifier.padding(top = 18.dp).testTag("connect_usb"))
 }

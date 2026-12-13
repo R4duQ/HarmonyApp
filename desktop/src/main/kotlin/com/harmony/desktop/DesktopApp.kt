@@ -48,6 +48,8 @@ class DesktopApp(
     val transfers: com.harmony.core.remote.transfer.TransferOutbox? = null,
     /** A phone that plays itself, linked here: what it plays and its buttons. */
     val remote: com.harmony.desktop.connect.PhoneRemote = com.harmony.desktop.connect.PhoneRemote(),
+    /** Phones on the USB cable, bridged to Connect with adb; null in tests. */
+    val usb: com.harmony.desktop.connect.UsbBridge? = null,
     /** What was listened to, on this computer and on the phone. */
     val history: ListenHistory = ListenHistory(),
     /** Tags, bookmarks and the Rich screens' choices. */
@@ -338,6 +340,7 @@ class DesktopApp(
     }
 
     override fun close() {
+        usb?.close()
         connect.close()
         cache?.close()
         media?.close()
@@ -406,13 +409,16 @@ class DesktopApp(
                 }
             }
             val user = UserStore(java.io.File(AppDirs.root, "user.json"))
+            val usb = com.harmony.desktop.connect.UsbBridge(httpPort = { connect.boundPort })
             val app = DesktopApp(settings, engine, player, connect, LibraryCache(AppDirs.library), LibraryScanner(), CoverCache(AppDirs.covers), cache = cache, media = media, transfers = transfers, remote = remote,
+                usb = usb,
                 user = user,
                 listening = ListeningLog(java.io.File(AppDirs.root, "listening.json")),
                 online = com.harmony.desktop.online.OnlineInfo(java.io.File(AppDirs.root, "online")) { user.current.flag("onlineLookups", true) },
             )
             library = { app.tracks.value }
             connect.start()
+            usb.start()
             app.rescan()
             return app
         }

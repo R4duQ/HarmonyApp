@@ -78,6 +78,9 @@ class ConnectHost(
         refresh()
     }
     private var server: MiniHttpServer? = null
+
+    /** The port phones reach this computer on: [httpPort], or the free one taken when it was busy. */
+    val boundPort: Int get() = server?.boundPort ?: httpPort
     private var discovery: DiscoveryResponder? = null
 
     fun start() {

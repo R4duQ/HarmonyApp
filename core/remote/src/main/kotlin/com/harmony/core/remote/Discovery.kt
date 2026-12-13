@@ -77,8 +77,12 @@ object Discovery {
         timeoutMs: Int = 1_500,
         targets: List<InetAddress> = broadcastAddresses(),
         port: Int = Connect.DISCOVERY_PORT,
+        usbPort: Int? = Connect.HTTP_PORT,
     ): List<PcInfo> {
         val found = LinkedHashMap<String, PcInfo>()
+        // A computer on the USB cable comes first: it is the steadier way, and it answers
+        // over TCP (adb reverse carries no UDP), so it is asked directly rather than broadcast to.
+        usbPort?.let(::overUsb)?.let { found[it.id] = it }
         DatagramSocket().use { s ->
             s.broadcast = true
             val ask = Connect.DISCOVER_MESSAGE.toByteArray(Charsets.UTF_8)
@@ -103,6 +107,15 @@ object Discovery {
         }
         return found.values.toList()
     }
+
+    /**
+     * The computer on the USB cable, or null: with USB debugging on, the Harmony computer
+     * maps this phone's [port] on [Connect.USB_HOST] to itself (`adb reverse`). It is
+     * reached at that address and port, whatever port it uses on its own side.
+     */
+    fun overUsb(port: Int = Connect.HTTP_PORT, timeoutMs: Int = 600): PcInfo? = runCatching {
+        ConnectClient(Connect.USB_HOST, port, timeoutMs = timeoutMs).info().copy(host = Connect.USB_HOST, port = port)
+    }.getOrNull()
 
     /** The network's broadcast address on every interface that's up, plus the all-ones address. */
     fun broadcastAddresses(): List<InetAddress> {

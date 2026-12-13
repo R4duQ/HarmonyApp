@@ -160,9 +160,43 @@ class ConnectTest {
     @Test fun `the phone finds the computer on the network`() {
         val port = DatagramSocket().use { it.localPort }
         DiscoveryResponder({ PcInfo("pc-9", "Studio", 47800) }, port).start().also { closers += it }
-        val found = Discovery.find(timeoutMs = 800, targets = listOf(InetAddress.getByName("127.0.0.1")), port = port)
+        // usbPort = null: a Harmony running on this computer must not answer as if it were on a cable.
+        val found = Discovery.find(timeoutMs = 800, targets = listOf(InetAddress.getByName("127.0.0.1")), port = port, usbPort = null)
         assertEquals(listOf("Studio"), found.map { it.name })
         assertEquals("127.0.0.1", found.single().host)
         assertEquals(47800, found.single().port)
+    }
+
+    /** The computer on the USB cable: adb reverse maps the phone's port to it, so it answers /info over TCP. */
+    private fun usbComputer(info: PcInfo): Int {
+        val server = MiniHttpServer(0, "usb-test") { request ->
+            if (request.path == Connect.PATH_INFO) HttpResponse.json(info.toJson()) else HttpResponse.text(404, "no")
+        }.start().also { closers += it }
+        return server.boundPort
+    }
+
+    @Test fun `the phone finds the computer on the USB cable`() {
+        // The computer uses another port on its side (47800 was taken there): the phone keeps its own.
+        val port = usbComputer(PcInfo("pc-usb", "Desk", 51234))
+        val pc = Discovery.overUsb(port)!!
+        assertEquals("pc-usb", pc.id)
+        assertEquals(Connect.USB_HOST, pc.host)
+        assertEquals(port, pc.port)
+    }
+
+    @Test fun `nothing on the cable is no computer, quickly`() {
+        val free = java.net.ServerSocket(0).use { it.localPort }
+        val started = System.nanoTime()
+        assertNull(Discovery.overUsb(free))
+        assertTrue("a missing cable must not hold the search up", System.nanoTime() - started < 2_000_000_000L)
+    }
+
+    @Test fun `the same computer on the cable and the network is listed once, by the cable`() {
+        val usb = usbComputer(PcInfo("pc-both", "Desk", 47800))
+        val udp = DatagramSocket().use { it.localPort }
+        DiscoveryResponder({ PcInfo("pc-both", "Desk", 47800) }, udp).start().also { closers += it }
+        val found = Discovery.find(timeoutMs = 800, targets = listOf(InetAddress.getByName("127.0.0.1")), port = udp, usbPort = usb)
+        assertEquals(1, found.size)
+        assertEquals(usb, found.single().port)
     }
 }

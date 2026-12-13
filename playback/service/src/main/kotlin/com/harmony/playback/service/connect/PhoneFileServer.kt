@@ -45,7 +45,9 @@ internal class PhoneFileServer(private val context: Context) {
 
     fun start() {
         if (server != null) return
-        server = MiniHttpServer(0, "connect-files", ::handle).start()
+        // The fixed port lets a computer on the USB cable reach it (adb forward); any free one otherwise.
+        server = runCatching { MiniHttpServer(com.harmony.core.remote.Connect.PHONE_FILES_PORT, "connect-files", ::handle).start() }
+            .getOrElse { MiniHttpServer(0, "connect-files", ::handle).start() }
     }
 
     fun stop() {
