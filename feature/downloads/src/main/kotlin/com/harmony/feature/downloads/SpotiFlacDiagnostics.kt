@@ -129,9 +129,21 @@ internal class DownloadTimeline(private val now: () -> Long) {
         carried = onDiskBytes.coerceAtLeast(0L)
     }
 
-    /** The bytes the runtime says it has for this call. */
-    @Synchronized fun progress(downloadedBytes: Long) {
-        if (callStartedAt < 0L || downloadedBytes <= 0L) return
+    /**
+     * The bytes the runtime says it has for this call, or only its [fraction]
+     * when it reports no bytes (Mornye): either marks the first byte, so the
+     * wait for a stream and the transfer are told apart.
+     */
+    @Synchronized fun progress(downloadedBytes: Long, fraction: Float? = null) {
+        if (callStartedAt < 0L) return
+        if (downloadedBytes <= 0L) {
+            if (firstByteAt < 0L && (fraction ?: 0f) > 0f) {
+                firstByteAt = now()
+                add(Phase.FIRST_BYTE, firstByteAt - callStartedAt)
+                carried = 0L
+            }
+            return
+        }
         if (firstByteAt < 0L) {
             firstByteAt = now()
             add(Phase.FIRST_BYTE, firstByteAt - callStartedAt)

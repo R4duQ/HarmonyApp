@@ -181,8 +181,6 @@ class AlbumDownloadWorker @AssistedInject constructor(
         if (album.source == "SPOTIFLAC") {
             spoti.setParallelDownloadsEnabled(settings.settings.first().parallelAlbumDownloads)
             parallel = spoti.parallelDownloads
-            // Each track's provider ids, looked up while the first ones download.
-            spoti.prefetchProviderIdentifiers(selected.filter { it.uri == null }.map { identified(album, it) })
         }
         fun jobsNow(): Int = SpotiFlacParallelPolicy.jobs(
             on = parallel > 1,

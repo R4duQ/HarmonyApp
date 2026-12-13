@@ -40,6 +40,7 @@ internal class TransferActivity(private val deadlines: TransferDeadlines, privat
     @Volatile private var lastProgressAt = startedAt
     @Volatile private var mostBytes = 0L
     @Volatile private var totalBytes = 0L
+    @Volatile private var mostFraction = 0f
 
     /** A new provider call begins. */
     @Synchronized fun start() {
@@ -47,13 +48,22 @@ internal class TransferActivity(private val deadlines: TransferDeadlines, privat
         lastProgressAt = startedAt
         mostBytes = 0L
         totalBytes = 0L
+        mostFraction = 0f
     }
 
-    /** The bytes received so far and the size expected (0 when unknown), as the runtime reports them. */
-    @Synchronized fun note(downloadedBytes: Long, expectedBytes: Long = 0L) {
+    /**
+     * The bytes received so far and the size expected (0 when unknown), as the
+     * runtime reports them, and its [fraction] done: Mornye reports only that,
+     * and a growing fraction is progress just as growing bytes are.
+     */
+    @Synchronized fun note(downloadedBytes: Long, expectedBytes: Long = 0L, fraction: Float? = null) {
         if (expectedBytes > 0L) totalBytes = expectedBytes
         if (downloadedBytes > mostBytes) {
             mostBytes = downloadedBytes
+            lastProgressAt = now()
+        }
+        if (fraction != null && fraction > mostFraction) {
+            mostFraction = fraction.coerceAtMost(1f)
             lastProgressAt = now()
         }
     }
@@ -62,8 +72,8 @@ internal class TransferActivity(private val deadlines: TransferDeadlines, privat
 
     val phase: Phase
         get() = when {
-            mostBytes <= 0L -> Phase.WAITING
-            totalBytes > 0L && mostBytes >= totalBytes -> Phase.FINALIZING
+            mostBytes <= 0L && mostFraction <= 0f -> Phase.WAITING
+            (totalBytes > 0L && mostBytes >= totalBytes) || mostFraction >= 1f -> Phase.FINALIZING
             else -> Phase.TRANSFERRING
         }
 

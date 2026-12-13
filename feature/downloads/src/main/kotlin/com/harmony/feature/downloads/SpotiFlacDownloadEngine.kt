@@ -264,11 +264,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
     private val stagingLeases = StagingLeases(File(context.cacheDir, "spotiflac/staging"))
     private val watchedCall = WatchedCall(WATCHDOG_TICK_MS, CANCEL_DELIVERY_TIMEOUT_MS)
 
-    /** song.link answers by track URL, and a pause when it says it is asked too often. */
-    private val songLinkMemory =
-        LookupMemory<ProviderIdentifiers>(SONG_LINK_MEMORY, SONG_LINK_TTL_MS, SystemClock::elapsedRealtime)
 
-    /** Requests Harmony itself makes (registry, packages, song.link, covers), for the timelines. */
+    /** Requests Harmony itself makes (registry, packages, covers), for the timelines. */
     private val hostRequests = AtomicInteger()
 
     /** A newer provider set is in the store; the engine moves to it between downloads. */
@@ -478,23 +475,10 @@ class SpotiFlacDownloadEngine @Inject constructor(
             )
             nativeControl { backend.resetDownloadCancel(itemId) }
 
-            // song.link only adds Tidal/Qobuz/Spotify ids; the track's own ids are enough to
-            // start, so a slow song.link must not hold the download on "Resolving".
-            val ownIds = basicProviderIdentifiers(track)
-            val firstProvider = providerOrderForDownload().firstOrNull()
-            val providerIds = timeline.measure(DownloadTimeline.Phase.RESOLVE) {
-                if (firstProvider != null &&
-                    SpotiFlacProviderMatch.hasExactId(firstProvider, ownIds.deezerId, ownIds.tidalId, ownIds.qobuzId)
-                ) {
-                    // The provider tried first is asked by its own exact id: nothing to wait
-                    // for. The other providers' ids are looked up meanwhile and picked up
-                    // by a later attempt if there is one.
-                    prefetchProviderIdentifiers(listOf(track))
-                    ownIds
-                } else {
-                    awaitWithin(SONG_LINK_DEADLINE_MS, lookupScope) { resolveProviderIdentifiers(track) } ?: ownIds
-                }
-            }
+            // The ids the track carries (from the search: Deezer, Tidal, Qobuz) are what the
+            // sources are asked by. song.link, which used to add the others, closed its free API
+            // (401 PUBLIC_API_ACCESS_DEPRECATED), so nothing is looked up here: no wait.
+            val providerIds = basicProviderIdentifiers(track)
             onProgress(
                 SpotiFlacTransferProgress(
                     stage = SpotiFlacStage.RESOLVING,
@@ -504,9 +488,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
 
             val baseRequest = buildDownloadRequest(track, providerIds, jobDir, itemId)
             val response = planPermits.withPermit {
-                executeProviderPlan(baseRequest, outputFormat, current, onProgress, dolby = dolby) {
-                    songLinkIdentity(track)?.let(songLinkMemory::get)?.withSelectedIds(ownIds)
-                }
+                executeProviderPlan(baseRequest, outputFormat, current, onProgress, dolby = dolby)
             }
             val finalizingSince = SystemClock.elapsedRealtime()
             track.albumTags?.let { tags ->
@@ -736,12 +718,10 @@ class SpotiFlacDownloadEngine @Inject constructor(
      * (Mornye 5.3.1 keeps `check_availability` to itself; its mobile API has
      * `download_by_strategy` and `download`), so the state is honestly
      * [SpotiFlacAvailabilityState.UNKNOWN] until a runtime offers the check.
-     * Asks nobody: it uses the ids the track carries and what song.link
-     * already answered.
+     * Asks nobody: it uses the ids the track carries.
      */
     internal fun checkAvailability(track: IdentifiedTrack): List<SpotiFlacAvailability> {
-        val own = basicProviderIdentifiers(track)
-        val ids = songLinkIdentity(track)?.let(songLinkMemory::get)?.withSelectedIds(own) ?: own
+        val ids = basicProviderIdentifiers(track)
         return availableProviders.map { provider ->
             SpotiFlacAvailability(
                 provider = provider,
@@ -749,21 +729,6 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 state = SpotiFlacAvailabilityState.UNKNOWN,
                 reason = "${backend.displayName} ${backend.version} confirms availability only as part of a download.",
             )
-        }
-    }
-
-    /**
-     * Looks up the provider ids of [tracks] ahead of their downloads (an
-     * album's next tracks), so each download finds its answer waiting instead
-     * of asking song.link while the track sits on "Resolving".
-     */
-    fun prefetchProviderIdentifiers(tracks: List<IdentifiedTrack>) {
-        if (tracks.isEmpty()) return
-        lookupScope.launch {
-            for (track in tracks) {
-                if (songLinkMemory.paused) break
-                runCatching { resolveProviderIdentifiers(track) }
-            }
         }
     }
 
@@ -1374,7 +1339,6 @@ class SpotiFlacDownloadEngine @Inject constructor(
         current: ActiveTransfer,
         onProgress: (SpotiFlacTransferProgress) -> Unit,
         dolby: DolbyRequest? = null,
-        latestIds: () -> ProviderIdentifiers? = { null },
     ): JSONObject {
         val itemId = current.itemId
         val jobDir = current.jobDir
@@ -1490,8 +1454,6 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     // router from moving on to another provider behind Harmony's
                     // back. This keeps verification and 429 attribution exact.
                     put("service", if (routePerRequest) currentProvider else "")
-                    // Ids song.link answered since the request was built (a later provider's).
-                    latestIds()?.let { applyIdentifiers(this, it) }
                     put("use_extensions", true)
                     put("use_fallback", false)
                     put("allow_fallback", false)
@@ -2464,8 +2426,6 @@ class SpotiFlacDownloadEngine @Inject constructor(
         val downloaded = firstLong(node, "downloaded_bytes", "downloadedBytes", "downloaded", "bytes_downloaded")
         val percentage = firstDouble(node, "progress", "percent", "percentage", "progress_percent")
         // What the watchdog goes by: bytes that arrived since it last looked.
-        current?.activity?.note(downloaded, total)
-        current?.timeline?.progress(downloaded)
         val fraction = when {
             total > 0L && downloaded >= 0L ->
                 (downloaded.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f)
@@ -2473,6 +2433,9 @@ class SpotiFlacDownloadEngine @Inject constructor(
             percentage in 1.0..100.0 -> (percentage / 100.0).toFloat()
             else -> null
         }
+        // Mornye reports a percentage without bytes: that too means the audio is arriving.
+        current?.activity?.note(downloaded, total, fraction)
+        current?.timeline?.progress(downloaded, fraction)
         val stageText = listOf("stage", "status", "phase")
             .firstNotNullOfOrNull { key -> node.optString(key).takeIf(String::isNotBlank) }
             .orEmpty()
@@ -2732,7 +2695,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
         }
     }
 
-    /** The ids the track already carries, without asking song.link. */
+    /** The ids the track already carries. */
     private fun basicProviderIdentifiers(track: IdentifiedTrack): ProviderIdentifiers {
         val deezerId = track.metadataId?.trim()?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
         val spotifyId = track.spotifyId?.trim()?.takeIf { it.matches(SPOTIFY_TRACK_ID) }
@@ -2748,85 +2711,6 @@ class SpotiFlacDownloadEngine @Inject constructor(
             qobuzId = qobuzId,
             qobuzUrl = qobuzId?.let { "https://open.qobuz.com/track/$it" },
         )
-    }
-
-    /** The URL song.link is asked about: the track's Spotify page, Deezer page, or Tidal page. */
-    private fun songLinkIdentity(track: IdentifiedTrack): String? {
-        val own = basicProviderIdentifiers(track)
-        return own.spotifyUrl ?: own.deezerUrl ?: own.tidalUrl
-    }
-
-    /**
-     * The track's ids on every provider. A confirmed answer is reused for a
-     * day, callers asking about the same track at once share one request, and
-     * after song.link says it is asked too often the track's own ids do until
-     * the pause ends.
-     */
-    private fun resolveProviderIdentifiers(track: IdentifiedTrack): ProviderIdentifiers {
-        val own = basicProviderIdentifiers(track)
-        val identityUrl = own.spotifyUrl ?: own.deezerUrl ?: own.tidalUrl
-            ?: return own
-        return songLinkMemory.getOrAsk(identityUrl) { askSongLink(identityUrl) }?.withSelectedIds(own) ?: own
-    }
-
-    /** One request to song.link; null when it did not answer with links (nothing is remembered then). */
-    private fun askSongLink(identityUrl: String): ProviderIdentifiers? = runCatching {
-        val endpoint = "https://api.song.link/v1-alpha.1/links?url=" +
-            URLEncoder.encode(identityUrl, StandardCharsets.UTF_8.toString())
-        hostRequests.incrementAndGet()
-        val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-            connectTimeout = SONG_LINK_TIMEOUT_MS
-            readTimeout = SONG_LINK_TIMEOUT_MS
-            requestMethod = "GET"
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "Harmony/1.0 Android SpotiFLAC-Resolver")
-        }
-        try {
-            val status = connection.responseCode
-            if (status == 429) {
-                val wait = connection.getHeaderField("Retry-After")?.trim()?.toLongOrNull() ?: SONG_LINK_PAUSE_SECONDS
-                songLinkMemory.pauseFor(wait.coerceIn(10L, 300L) * 1_000L)
-            }
-            if (status !in 200..299) return@runCatching null
-            val root = JSONObject(
-                connection.inputStream.use { SpotiFlacProviderGate.readBounded(it, SONG_LINK_MAX_BYTES) }
-                    .toString(Charsets.UTF_8),
-            )
-            val links = root.optJSONObject("linksByPlatform")
-            val spotify = links?.optJSONObject("spotify")
-            val qobuz = links?.optJSONObject("qobuz")
-            val tidal = links?.optJSONObject("tidal")
-            ProviderIdentifiers(
-                deezerId = platformTrackId(links?.optJSONObject("deezer")),
-                deezerUrl = links?.optJSONObject("deezer")?.optString("url")
-                    ?.takeIf(String::isNotBlank),
-                spotifyId = platformTrackId(spotify),
-                spotifyUrl = spotify?.optString("url")?.takeIf(String::isNotBlank),
-                qobuzId = platformTrackId(qobuz),
-                qobuzUrl = qobuz?.optString("url")?.takeIf(String::isNotBlank),
-                tidalId = platformTrackId(tidal),
-                tidalUrl = tidal?.optString("url")?.takeIf(String::isNotBlank),
-            )
-        } finally {
-            connection.disconnect()
-        }
-    }.getOrNull()
-
-    /** Puts [ids] into a request built before they were known. */
-    private fun applyIdentifiers(request: JSONObject, ids: ProviderIdentifiers) {
-        val sourceUrl = ids.spotifyUrl ?: ids.deezerUrl ?: ids.tidalUrl ?: ids.qobuzUrl.orEmpty()
-        request.put("spotify_id", ids.spotifyId.orEmpty())
-        request.put("deezer_id", ids.deezerId.orEmpty())
-        request.put("qobuz_id", ids.qobuzId.orEmpty())
-        request.put("tidal_id", ids.tidalId.orEmpty())
-        request.put("source_url", sourceUrl)
-        request.put("url", sourceUrl)
-        request.put("availability", JSONObject().apply {
-            put("deezer_id", ids.deezerId.orEmpty())
-            put("spotify_id", ids.spotifyId.orEmpty())
-            put("qobuz_id", ids.qobuzId.orEmpty())
-            put("tidal_id", ids.tidalId.orEmpty())
-        })
     }
 
     private fun platformTrackId(node: JSONObject?): String? {
@@ -4274,14 +4158,6 @@ class SpotiFlacDownloadEngine @Inject constructor(
         val tidalId: String? = null,
         val tidalUrl: String? = null,
     ) {
-        /** A shared song.link answer can fill holes, but must never override the selected edition. */
-        fun withSelectedIds(own: ProviderIdentifiers) = ProviderIdentifiers(
-            deezerId = own.deezerId ?: deezerId, deezerUrl = own.deezerUrl ?: deezerUrl,
-            spotifyId = own.spotifyId ?: spotifyId, spotifyUrl = own.spotifyUrl ?: spotifyUrl,
-            tidalId = own.tidalId ?: tidalId, tidalUrl = own.tidalUrl ?: tidalUrl,
-            qobuzId = own.qobuzId ?: qobuzId, qobuzUrl = own.qobuzUrl ?: qobuzUrl,
-        )
-
         val resolutionSummary: String
             get() {
                 val resolved = buildList {
@@ -4316,9 +4192,6 @@ class SpotiFlacDownloadEngine @Inject constructor(
         private const val PROVIDER_READ_TIMEOUT_MS = 60_000
         private const val REGISTRY_CONNECT_TIMEOUT_MS = 12_000
         private const val REGISTRY_READ_TIMEOUT_MS = 12_000
-        private const val SONG_LINK_TIMEOUT_MS = 12_000
-        /** Longest the song.link lookup may hold a download on "Resolving". */
-        private const val SONG_LINK_DEADLINE_MS = 15_000L
         private const val ROUTER_WATCHDOG_MS = 210_000L
         /**
          * What a provider call gets (TransferActivity): 95 s to deliver a first
@@ -4334,17 +4207,12 @@ class SpotiFlacDownloadEngine @Inject constructor(
         /** A partial transfer nobody resumed is removed after a day, sooner when they add up to more than this. */
         private const val STAGING_MAX_AGE_MS = 24L * 60L * 60L * 1_000L
         private const val STAGING_BUDGET_BYTES = 1024L * 1024L * 1024L
-        private const val SONG_LINK_MEMORY = 512
-        /** A confirmed match is reused for a day. */
-        private const val SONG_LINK_TTL_MS = 24L * 60L * 60L * 1_000L
         private const val KEY_PARALLEL_DOWNLOADS = "experimental_parallel_downloads"
         private const val KEY_RUNTIME_SET_PREFIX = "runtime_set_"
         private const val TIMELINE_TAG = "HarmonyDownload"
         private const val TIMELINE_FILE = "download-timings.txt"
         private const val TIMELINE_FILE_MAX_BYTES = 128L * 1024L
         private const val TIMELINES_KEPT = 40
-        private const val SONG_LINK_PAUSE_SECONDS = 60L
-        private const val SONG_LINK_MAX_BYTES = 1L * 1024 * 1024
         private val ALBUM_OWNERS = setOf(SpotiFlacRequestOwner.ALBUM_DOWNLOAD, SpotiFlacRequestOwner.DISCOVERY_DOWNLOAD)
         private const val CANCEL_DELIVERY_TIMEOUT_MS = 8_000L
         private const val LOSSLESS_FINALIZER_TIMEOUT_SECONDS = 180L

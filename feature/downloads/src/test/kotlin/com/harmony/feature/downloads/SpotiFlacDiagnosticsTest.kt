@@ -102,6 +102,22 @@ class SpotiFlacDiagnosticsTest {
         )
     }
 
+    @Test fun aPercentageWithoutBytesStillMarksTheFirstByte() {
+        var now = 0L
+        val timeline = DownloadTimeline { now }
+        timeline.callStarted()
+        now += 40_000
+        timeline.progress(0, 0f)        // nothing yet
+        timeline.progress(0, null)
+        now += 2_000
+        timeline.progress(0, 0.05f)     // the stream started (Mornye: a percentage only)
+        now += 6_000
+        timeline.progress(0, 1f)
+        timeline.callEnded()
+        assertEquals(42_000, timeline.millis(DownloadTimeline.Phase.FIRST_BYTE))
+        assertEquals(6_000, timeline.millis(DownloadTimeline.Phase.TRANSFER))
+    }
+
     @Test fun waitingIsCountedApartFromFetching() {
         var now = 0L
         val timeline = DownloadTimeline { now }

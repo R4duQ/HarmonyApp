@@ -77,14 +77,6 @@ class SpotiFlacTrackSearchTest {
         assertTrue(results.filterNot { it.tidalId == "77" }.all { it.qobuzId == null })
     }
 
-    @Test fun anExternalMappingCanOnlyFillMissingIds() {
-        val mapped = SpotiFlacDownloadEngine.ProviderIdentifiers(
-            "123", "deezer/123", qobuzId = "456", qobuzUrl = "qobuz/456", tidalId = "789", tidalUrl = "tidal/789",
-        )
-        val selected = SpotiFlacDownloadEngine.ProviderIdentifiers(null, null, qobuzId = "11", qobuzUrl = "qobuz/11")
-        assertEquals(mapped.copy(qobuzId = "11", qobuzUrl = "qobuz/11"), mapped.withSelectedIds(selected))
-    }
-
     @Test fun aTidalTrackThatKnowsItsDeezerIdUsesIt() {
         val results = searchWithProviders("oscar frati-miu vinde droguri",
             { _, _ -> tidal(tidalTrack("77", "Oscar", "Frati-miu vinde droguri", deezerId = "3141592")) }) { _, _ -> emptyDeezer }

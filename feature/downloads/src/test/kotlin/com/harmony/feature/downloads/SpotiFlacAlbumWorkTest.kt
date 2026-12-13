@@ -170,65 +170,14 @@ class SpotiFlacAlbumWorkTest {
         assertFalse(AlbumDownloadPolicy.isSameRecording(listed, -1))
     }
 
-    // -- song.link ---------------------------------------------------------------------------
-
-    @Test fun aConfirmedMatchIsReusedUntilItExpires() {
-        var now = 0L
-        val memory = LookupMemory<String>(capacity = 2, ttlMs = 1_000) { now }
-        var asked = 0
-        fun ids(key: String) = memory.getOrAsk(key) { asked++; "ids of $key #$asked" }
-        assertEquals("ids of a #1", ids("a"))
-        now += 999
-        assertEquals("ids of a #1", ids("a"))
-        assertEquals(1, asked)
-        now += 1
-        assertEquals("expired: asked again", "ids of a #2", ids("a"))
-        // An answer that was no answer is not remembered.
-        assertNull(memory.getOrAsk("b") { null })
-        assertEquals("ids", memory.getOrAsk("b") { "ids" })
-        // The least recently used makes room.
-        ids("c")
-        assertNull(memory.get("a"))
-        // Asked too often: nobody asks until the pause ends, but what is remembered is still used.
-        memory.pauseFor(60_000)
-        val before = asked
-        assertNull(memory.getOrAsk("z") { asked++; "never" })
-        assertEquals(before, asked)
-        assertEquals("ids", memory.getOrAsk("b") { "not asked" })
-        now += 60_000
-        assertFalse(memory.paused)
-    }
-
-    @Test fun simultaneousRequestsForTheSameTrackBecomeOne() {
-        val memory = LookupMemory<String>(capacity = 8, ttlMs = 60_000) { 0L }
-        val asking = CountDownLatch(1)
-        val answer = CountDownLatch(1)
-        val asked = AtomicInteger()
-        val results = java.util.Collections.synchronizedList(mutableListOf<String?>())
-        val callers = (1..8).map {
-            thread {
-                results += memory.getOrAsk("https://open.spotify.com/track/abc") {
-                    asked.incrementAndGet(); asking.countDown(); answer.await(5, TimeUnit.SECONDS); "tidal 1, qobuz 2"
-                }
-            }
-        }
-        assertTrue(asking.await(5, TimeUnit.SECONDS))
-        Thread.sleep(50)
-        answer.countDown()
-        callers.forEach { it.join(5_000) }
-        assertEquals(List(8) { "tidal 1, qobuz 2" }, results.toList())
-        assertEquals(1, asked.get())
-        // A different track is its own request.
-        assertEquals("other", memory.getOrAsk("https://open.spotify.com/track/xyz") { asked.incrementAndGet(); "other" })
-        assertEquals(2, asked.get())
-    }
+    // -- Exact provider ids ------------------------------------------------------------------
 
     @Test fun aProviderIsTriedWithoutAskingWhenItsExactIdIsAlreadyKnown() {
         fun exact(provider: String, deezer: String? = null, tidal: String? = null, qobuz: String? = null) =
             SpotiFlacProviderMatch.hasExactId(provider, deezer, tidal, qobuz)
         // Harmony's own search gives Deezer ids: Deezer can start at once.
         assertTrue(exact("deezer", deezer = "3135556"))
-        // Tidal and Qobuz ids come from song.link: with only a Deezer id they still need the lookup.
+        // With only a Deezer id, Tidal and Qobuz have to find the track themselves.
         assertFalse(exact("tidal-web", deezer = "3135556"))
         assertFalse(exact("qobuz-web", deezer = "3135556"))
         assertTrue(exact("tidal-web", tidal = "77646168"))

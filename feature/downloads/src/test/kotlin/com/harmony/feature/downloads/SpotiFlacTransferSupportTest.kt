@@ -34,6 +34,34 @@ class SpotiFlacTransferSupportTest {
         assertEquals(TransferActivity.Phase.FINALIZING, activity.phase)
     }
 
+    @Test fun aRuntimeThatReportsOnlyAPercentageIsNotStoppedWhileItGrows() {
+        // Mornye: 40 s to find the stream, then a slow transfer reported as a percentage, no bytes.
+        var now = 0L
+        val activity = TransferActivity(deadlines) { now }
+        activity.start()
+        now += 40_000
+        assertNull(activity.verdict())
+        for (step in 1..100) {
+            now += 1_500 // 150 s of transfer: past 95 s since the call began, and past 95 s of no bytes
+            activity.note(0, 0, step / 100f)
+            assertNull("stopped at ${step}% though it was moving", activity.verdict())
+        }
+        assertEquals(TransferActivity.Phase.FINALIZING, activity.phase)
+    }
+
+    @Test fun aPercentageThatStopsGrowingIsAStall() {
+        var now = 0L
+        val activity = TransferActivity(deadlines) { now }
+        activity.start()
+        now += 10_000
+        activity.note(0, 0, 0.3f)
+        assertEquals(TransferActivity.Phase.TRANSFERRING, activity.phase)
+        now += 95_000
+        activity.note(0, 0, 0.3f)
+        activity.note(0, 0, 0.2f)
+        assertTrue(activity.verdict()!!.contains("received nothing for 95s"))
+    }
+
     @Test fun eachPhaseHasItsOwnDeadline() {
         var now = 0L
         val activity = TransferActivity(deadlines) { now }
