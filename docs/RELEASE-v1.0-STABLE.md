@@ -4,6 +4,15 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 218 — USB in Play on
+
+Everything from build 217, plus:
+
+- **USB cable is its own choice in Play on**: a computer on the cable and on the Wi-Fi shows twice,
+  "USB cable" and "On this Wi-Fi", so you pick the way. The computer shows which one each phone
+  uses.
+- **Connect by USB** checks the computer over the cable directly, and the errors say what to look at.
+
 ## Build 217 — Connect over USB
 
 Everything from build 216, plus:
