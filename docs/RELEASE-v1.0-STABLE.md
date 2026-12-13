@@ -4,6 +4,14 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 217 — Connect over USB
+
+Everything from build 216, plus:
+
+- **Phone and computer over a USB cable**: with USB debugging on (once, in the phone's developer
+  options), plug the phone into a computer running Harmony and they connect through the cable,
+  no Wi-Fi needed. Unplug it and they reconnect over Wi-Fi by themselves.
+
 ## Build 216 — Steadier Tidal
 
 Everything from build 215, plus:
