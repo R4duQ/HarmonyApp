@@ -120,6 +120,35 @@ class ConnectTest {
         assertEquals(RemoteState.IDLE, ConnectClient("127.0.0.1", restarted.boundPort, token).status().state)
     }
 
+    @Test fun `only paired local phone file requests prepare a compatibility port before playback`() {
+        val renderer = FakeRenderer()
+        val prepared = mutableListOf<Int>()
+        val receiver = ConnectReceiver(
+            { PcInfo("pc", "PC", Connect.HTTP_PORT) }, Pairing(mapOf("paired" to "Phone")), renderer,
+            prepareUsbPort = { prepared += it; it == 37133 },
+        )
+        fun play(url: String, source: String = "127.0.0.1", token: String = "paired"): Int {
+            val payload = PlayRequest(track().copy(url = url, artUrl = null), 0, true, "Phone").toJson()
+            return receiver.handle(HttpRequest(
+                "POST", Connect.PATH_PLAY, emptyMap(), mapOf(Connect.TOKEN_HEADER.lowercase() to token),
+                payload.toByteArray(), InetAddress.getByName(source),
+            )).status
+        }
+        val local = "http://127.0.0.1:37133/track/1?t=secret"
+        assertEquals(403, play(local, token = "unknown"))
+        assertEquals(200, play(local, source = "192.0.2.1"))
+        assertEquals(200, play("http://127.0.0.1:47802/track/1?t=secret"))
+        assertEquals(200, play("http://127.0.0.1:47800/media/1?t=secret"))
+        assertEquals(200, play("http://192.0.2.10:37133/track/1?t=secret"))
+        assertTrue(prepared.isEmpty())
+        val before = renderer.plays.size
+        assertEquals(503, play("http://127.0.0.1:41111/track/2?t=secret"))
+        assertEquals(before, renderer.plays.size)
+        assertEquals(200, play(local))
+        assertEquals(listOf(41111, 37133), prepared)
+        assertEquals(local, renderer.plays.last().track.url)
+    }
+
     @Test fun `ranges are served the way a seeking player asks for them`() {
         assertEquals(0L to 99L, HttpResponse.parseRange("bytes=0-", 100))
         assertEquals(10L to 19L, HttpResponse.parseRange("bytes=10-19", 100))
@@ -191,12 +220,30 @@ class ConnectTest {
         assertTrue("a missing cable must not hold the search up", System.nanoTime() - started < 2_000_000_000L)
     }
 
-    @Test fun `the same computer on the cable and the network is listed once, by the cable`() {
+    @Test fun `USB works without any network interfaces to broadcast to`() {
+        val port = usbComputer(PcInfo("cabled", "PC", 50800))
+        val found = Discovery.find(targets = emptyList(), usbPort = port)
+        assertEquals("cabled", found.single().id)
+        assertEquals(Connect.USB_HOST, found.single().host)
+        assertEquals(port, found.single().port)
+    }
+
+    @Test fun `a local network failure does not hide a computer found on USB`() {
+        val port = usbComputer(PcInfo("wired", "PC", 50800))
+        val denied = object : AbstractList<InetAddress>() {
+            override val size = 1
+            override fun get(index: Int): InetAddress = throw SecurityException("LAN not available")
+        }
+        assertEquals("wired", Discovery.find(targets = denied, usbPort = port).single().id)
+    }
+
+    @Test fun `the same computer on the cable and the network is listed on both, the cable first`() {
         val usb = usbComputer(PcInfo("pc-both", "Desk", 47800))
         val udp = DatagramSocket().use { it.localPort }
         DiscoveryResponder({ PcInfo("pc-both", "Desk", 47800) }, udp).start().also { closers += it }
         val found = Discovery.find(timeoutMs = 800, targets = listOf(InetAddress.getByName("127.0.0.1")), port = udp, usbPort = usb)
-        assertEquals(1, found.size)
-        assertEquals(usb, found.single().port)
+        assertEquals(listOf(Connect.USB_HOST, "127.0.0.1"), found.map { it.host })
+        assertEquals(listOf(usb, 47800), found.map { it.port })
+        assertEquals(setOf("pc-both"), found.map { it.id }.toSet())
     }
 }

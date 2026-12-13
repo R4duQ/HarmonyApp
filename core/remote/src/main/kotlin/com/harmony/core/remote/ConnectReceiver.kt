@@ -110,6 +110,8 @@ class ConnectReceiver(
      * playback session and outside the lock: the commands request is held.
      */
     private val links: PhoneLinks? = null,
+    /** Compatibility with phones that advertised a second file port during a handoff. */
+    private val prepareUsbPort: ((Int) -> Boolean)? = null,
 ) {
     private val lock = Any()
     private val sessions = PhoneSessions(suspectAfterMs, lostAfterMs, log) { link ->
@@ -138,15 +140,37 @@ class ConnectReceiver(
                 if (request.path == Connect.PATH_QUEUE_COMMANDS || request.path == Connect.PATH_QUEUE_SINCE) {
                     return queue(request, token!!, phoneSession)
                 }
-                synchronized(lock) { paired(request, token!!, phoneSession, phone) }
+                // Prepare the file route before the renderer tries to open the stream.
+                // This may involve adb, so do it outside the lock used by control/status.
+                val play = if (request.path == Connect.PATH_PLAY) {
+                    val play = PlayRequest.fromJson(request.text) ?: return HttpResponse.text(400, "bad play request")
+                    val urls = (sequenceOf(play.track) + play.upNext.asSequence()).flatMap { sequenceOf(it.url, it.artUrl) }
+                    if (!filesReady(request, urls)) return HttpResponse.text(503, "USB audio port unavailable")
+                    play
+                } else null
+                synchronized(lock) { paired(request, token!!, phoneSession, phone, play) }
             }
         }
     }
 
-    private fun paired(request: HttpRequest, token: String, phoneSession: String?, phone: String): HttpResponse {
+    private fun filesReady(request: HttpRequest, urls: Sequence<String?>): Boolean {
+        val prepare = prepareUsbPort ?: return true
+        if (request.from?.isLoopbackAddress != true) return true
+        // Only a paired, local request for a phone file can ask for a compatibility route.
+        // /media/ goes the other way, from the computer's own library.
+        val ports = urls.filterNotNull().mapNotNull { url ->
+            usbFileUrl.find(url)?.groupValues?.get(1)?.toIntOrNull()
+        }.distinct().take(2).toList()
+        if (ports.size > 1) return false
+        val port = ports.singleOrNull() ?: return true
+        return port == Connect.PHONE_FILES_PORT || (port in 1024..65535 && prepare(port))
+    }
+
+    private val usbFileUrl = Regex("^http://127\\.0\\.0\\.1:([0-9]{1,5})/(?:track/|art/|libart/|library\\?)")
+
+    private fun paired(request: HttpRequest, token: String, phoneSession: String?, phone: String, play: PlayRequest?): HttpResponse {
         val now = clock()
-        if (request.path == Connect.PATH_PLAY) {
-            val play = PlayRequest.fromJson(request.text) ?: return HttpResponse.text(400, "bad play request")
+        if (play != null) {
             if (play.followUp) {
                 // A follow-up only catches up with a session; it never starts one over another.
                 when (val v = sessions.check(token, phoneSession, now)) {
@@ -236,6 +260,9 @@ class ConnectReceiver(
             PhoneLinkPaths.PATH_STATE -> {
                 if (request.method != "POST") return HttpResponse.text(405, "post it")
                 val np = PhoneNowPlaying.fromJson(request.text) ?: return HttpResponse.text(400, "bad state")
+                if (!filesReady(request, sequenceOf(np.library?.url, np.track?.artUrl))) {
+                    return HttpResponse.text(503, "USB library port unavailable")
+                }
                 l.state(token, np)
                 HttpResponse.empty()
             }

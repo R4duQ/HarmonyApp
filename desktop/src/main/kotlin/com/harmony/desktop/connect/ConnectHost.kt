@@ -12,6 +12,7 @@ import com.harmony.core.remote.RemoteRenderer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.concurrent.Executors
@@ -61,6 +62,7 @@ class ConnectHost(
     private val transfers: com.harmony.core.remote.transfer.TransferOutbox? = null,
     /** The phone link: phones that play themselves show here and take presses from here; null: not offered. */
     private val links: com.harmony.core.remote.PhoneLinks? = null,
+    private val prepareUsbPort: ((Int) -> Boolean)? = null,
 ) : AutoCloseable {
     private val _state = MutableStateFlow(ConnectState())
     val state: StateFlow<ConnectState> = _state.asStateFlow()
@@ -70,12 +72,31 @@ class ConnectHost(
     /** The phone session: none, connected, or reconnecting. Set from network threads; Compose reads it on its own. */
     val link: StateFlow<PhoneLink> = _link.asStateFlow()
 
+    private val _routes = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+
+    /** Paired phone (token) → true when its last request came over the USB cable (adb, from 127.0.0.1), false over Wi-Fi. */
+    val usbRoutes: StateFlow<Map<String, Boolean>> = _routes.asStateFlow()
+
+    /** Remembers which way a paired phone reached this computer: the cable (adb) or the network. */
+    internal fun noteRoute(request: com.harmony.core.remote.HttpRequest) {
+        val token = request.header(com.harmony.core.remote.Connect.TOKEN_HEADER) ?: return
+        if (token !in pairing.phones) return
+        val usb = request.from?.isLoopbackAddress == true
+        if (_routes.value[token] != usb) _routes.update { it + (token to usb) }
+    }
+
     @Volatile private var receiver: ConnectReceiver? = null
     private var watch: ScheduledExecutorService? = null
 
     private val pairing = Pairing(initialPhones) { phones ->
         savePhones(phones)
-        refresh()
+        refreshPairing()
+    }
+
+    private fun refreshPairing() {
+        val code = pairing.code
+        val phones = pairing.phones
+        _state.update { it.copy(code = code, phones = phones) }
     }
     private var server: MiniHttpServer? = null
 
@@ -89,7 +110,8 @@ class ConnectHost(
             info = { PcInfo(pcId, pcName(), server?.boundPort ?: httpPort) },
             pairing = pairing,
             renderer = renderer,
-            onPhone = { refresh() },
+            // Pairing publishes its own changes. Enumerating all Windows adapters in
+            // a play request holds the session lock long enough to miss heartbeats.
             onLink = { _link.value = it },
             log = log,
             suspectAfterMs = suspectAfterMs,
@@ -98,13 +120,18 @@ class ConnectHost(
             media = media,
             transfers = transfers,
             links = links,
+            prepareUsbPort = prepareUsbPort,
         )
         this.receiver = receiver
         // The usual port, or any free one if something else has it; discovery tells phones which.
+        val handle: (com.harmony.core.remote.HttpRequest) -> com.harmony.core.remote.HttpResponse = { request ->
+            noteRoute(request)
+            receiver.handle(request)
+        }
         server = try {
-            MiniHttpServer(httpPort, "connect", receiver::handle).start()
+            MiniHttpServer(httpPort, "connect", handle).start()
         } catch (_: Exception) {
-            runCatching { MiniHttpServer(0, "connect", receiver::handle).start() }.getOrNull()
+            runCatching { MiniHttpServer(0, "connect", handle).start() }.getOrNull()
         }
         discovery = runCatching {
             DiscoveryResponder({ PcInfo(pcId, pcName(), server?.boundPort ?: httpPort) }, discoveryPort).start()
@@ -138,13 +165,13 @@ class ConnectHost(
         receiver?.stopFromComputer() ?: renderer.disconnect(null)
     }
 
-    /** Re-reads the pairing code and phones (the code changes after each pairing). */
+    /** Re-read network addresses at startup and when opening Connect, away from playback. */
     fun refresh(error: String? = _state.value.error) {
         _state.value = ConnectState(
             running = server != null,
             code = pairing.code,
             port = server?.boundPort ?: 0,
-            addresses = localAddresses(),
+            addresses = if (server != null) localAddresses() else emptyList(),
             phones = pairing.phones,
             error = error,
         )

@@ -28,12 +28,12 @@ object Connect {
     const val DISCOVERY_PORT = 47801
     /**
      * The phone's file server (covers, the library, songs sent to the computer). A fixed
-     * port so a computer on the USB cable can reach it through `adb forward`; any free
-     * port when this one is taken.
+     * port so a computer on the USB cable can reach it through `adb forward`.
+     * Only Wi-Fi can use a free port when this one is taken.
      */
     const val PHONE_FILES_PORT = 47802
     /** The computer as seen over the USB cable: `adb reverse` maps the phone's own [HTTP_PORT] to it. */
-    const val USB_HOST = "127.0.0.1"
+    const val USB_HOST = com.harmony.core.model.CONNECT_USB_HOST
     const val DISCOVER_MESSAGE = "HARMONY-DISCOVER 1"
     const val TOKEN_HEADER = "X-Harmony-Token"
 

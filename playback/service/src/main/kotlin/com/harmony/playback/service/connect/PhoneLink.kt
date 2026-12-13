@@ -44,8 +44,6 @@ import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
-import java.net.DatagramSocket
-import java.net.InetAddress
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -91,7 +89,7 @@ class PhoneLink @Inject constructor(
     private val unsupported = java.util.Collections.synchronizedSet(HashSet<String>())
 
     /** The cover server for linked computers. */
-    private val files = PhoneFileServer(context)
+    private val files = PhoneFileServer(context, connect.fileListener)
 
     /** The library as a linked computer lists it: the JSON served, its version, and the songs by id (for covers). */
     @Volatile private var libraryJson: ByteArray? = null
@@ -154,11 +152,14 @@ class PhoneLink @Inject constructor(
                     return
                 }
                 _status.value = PhoneLinkStatus.Searching
-                // The one linked last first, then the others.
-                val order = computers.sortedByDescending { it.id == lastLinked }
+                // Prefer the cable over a saved Wi-Fi address, but never send a token
+                // to a different computer plugged into the same USB port.
+                val usb = withContext(Dispatchers.IO) { com.harmony.core.remote.Discovery.overUsb() }
+                val order = computers.sortedWith(compareByDescending<PairedComputer> { it.id == usb?.id }.thenByDescending { it.id == lastLinked })
                 var linked = false
                 for (pc in order) {
-                    val here = withContext(Dispatchers.IO) { reach(pc) } ?: continue
+                    val here = if (usb != null && usb.id == pc.id) pc.copy(host = usb.host, port = usb.port)
+                        else withContext(Dispatchers.IO) { reach(pc) } ?: continue
                     if (link(here)) {
                         linked = true
                         lastLinked = here.id
@@ -197,7 +198,12 @@ class PhoneLink @Inject constructor(
         val ended = CompletableDeferred<PhoneLinkClient.State>()
         val wasLinked = java.util.concurrent.atomic.AtomicBoolean(false)
         val host = withContext(Dispatchers.IO) { runCatching { localAddressToward(pc.host) }.getOrNull() } ?: return@coroutineScope false
-        withContext(Dispatchers.IO) { files.start() }
+        try {
+            withContext(Dispatchers.IO) { files.start(pc.host) }
+        } catch (e: IOException) {
+            ConnectDiagnostics.log("link: couldn't start phone file server (${e.javaClass.simpleName})")
+            return@coroutineScope false
+        }
         // Scoped to this link (and its host/port) and bounded to match PhoneFileServer's LRU cap.
         val coverUrls = object : LinkedHashMap<Long, String?>(32, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, String?>?): Boolean =
@@ -452,12 +458,6 @@ class PhoneLink @Inject constructor(
         }
         return runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
             ?.takeIf { it.size in 1..MAX_COVER_BYTES }
-    }
-
-    /** This phone's address on the network that reaches [host]. Nothing is sent. */
-    private fun localAddressToward(host: String): String = DatagramSocket().use { s ->
-        s.connect(InetAddress.getByName(host), com.harmony.core.remote.Connect.HTTP_PORT)
-        s.localAddress?.hostAddress?.takeIf { it != "0.0.0.0" && it != "::" } ?: throw IOException("no route to $host")
     }
 
     private companion object {

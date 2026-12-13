@@ -137,6 +137,26 @@ class SharedQueueDisplayTest {
         assertEquals(listOf("Song 11"), pc.nowPlaying.value!!.upNext.map { it.title })
     }
 
+    @Test fun playOnPhoneSelectsTheExactNewEntryOnlyWhileThePhoneIsLinked() {
+        val pc = PlayerController(engine, pcId = "pc-1")
+        val ops = mutableListOf<com.harmony.core.remote.queue.QueueOp>()
+        pc.onSharedEdit = { ops += it }
+        val song = com.harmony.desktop.library.LocalTrack("C:/Music/a.flac", "Here", "Me", "Mine", durationMs = 200_000, modified = 5)
+        pc.sharedQueue(shared("10"))
+        assertEquals(false, pc.playOnPhone(song))
+        pc.linkedKey = "dev:phone:11"
+        assertEquals(false, pc.playOnPhone(song))
+        assertEquals(0, ops.size)
+        pc.linkedKey = "dev:phone:10"
+        assertEquals(true, pc.playOnPhone(song))
+        val inserted = (ops[0] as com.harmony.core.remote.queue.QueueOp.PlayNext).entries.single()
+        assertEquals("pc:pc-1:${PcMedia.idFor(song)}", inserted.media.contentKey)
+        assertEquals(com.harmony.core.remote.queue.QueueOp.SetCurrent(inserted.id), ops[1])
+        pc.sharedQueue(null)
+        assertEquals(false, pc.playOnPhone(song))
+        assertEquals(2, ops.size)
+    }
+
     @Test fun aPhoneSongFadesAsThePhoneWouldAndTheComputersOwnAsTheComputerIsSet() {
         player.crossfadeSeconds = 6
         assertEquals(6_000L, engine.crossfadeMs)

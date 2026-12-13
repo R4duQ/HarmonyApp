@@ -42,8 +42,13 @@ class MiniHttpServer(
     fun start(): MiniHttpServer {
         if (socket != null) return this
         val server = ServerSocket()
-        server.reuseAddress = true
-        server.bind(InetSocketAddress(port))
+        try {
+            server.reuseAddress = true
+            server.bind(InetSocketAddress(port))
+        } catch (e: Exception) {
+            runCatching { server.close() }
+            throw e
+        }
         socket = server
         val threads = Executors.newCachedThreadPool(daemonThreads(name))
         pool = threads

@@ -308,6 +308,18 @@ fun RichArtistsPage(app: DesktopApp, loader: ImageLoader) {
     }
 }
 
+/** Keep streaming separate from Send to phone, which imports files into the phone's library. */
+internal fun DesktopApp.playOnPhone(track: LocalTrack, fx: PlayerFx) {
+    val message = when {
+        !settingsFlow.value.sharedQueue -> "Turn on Shared queue in Connect to play songs on your phone."
+        player.phone.value != null -> "Choose This phone in Play on, then try again."
+        remote.phone.value == null -> "On your phone, play a song and enable Show on your computer in Play on."
+        !player.playOnPhone(track) -> "Wait for the phone’s queue to appear here, then try again."
+        else -> "Sent to phone · ${track.title}"
+    }
+    fx.toast(message, RichIcons.Phone)
+}
+
 /** The track list's columns that can be shown or hidden (Figma "Columns"). */
 private val OptionalColumns = listOf("Format", "Plays", "Added", "Sample rate", "Tags")
 
@@ -319,6 +331,7 @@ private val OptionalColumns = listOf("Format", "Plays", "Added", "Sample rate", 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RichTracksPage(app: DesktopApp, loader: ImageLoader, favoritesOnly: Boolean, onFileInfo: (LocalTrack) -> Unit) {
+    val devices by app.connect.state.collectAsState()
     val c = LocalHarmonyColors.current
     val index = LocalIndex.current
     val fx = LocalPlayerFx.current
@@ -451,6 +464,12 @@ fun RichTracksPage(app: DesktopApp, loader: ImageLoader, favoritesOnly: Boolean,
                         }
                         if ("Added" in cols) MonoText(dateLabel(t.modified, "d MMM yyyy"), Modifier.width(84.dp))
                         MonoText(clock(t.durationMs), Modifier.width(44.dp))
+                        if (devices.phones.isNotEmpty()) {
+                            RIconButton(
+                                RichIcons.Phone, "Play on phone", { app.playOnPhone(t, fx) },
+                                size = 30.dp, iconSize = 15.dp, tag = "play_on_phone_$i",
+                            )
+                        }
                         val fav = t.path in favorites
                         Box(Modifier.size(30.dp).press({ app.toggleFavorite(t.path) }, label = if (fav) "Remove from favourites" else "Add to favourites"), contentAlignment = Alignment.Center) {
                             Icon(if (fav) RichIcons.HeartFilled else RichIcons.Heart, null, tint = if (fav) c.accent else if (hovered) c.ink else c.muted, modifier = Modifier.size(15.dp))

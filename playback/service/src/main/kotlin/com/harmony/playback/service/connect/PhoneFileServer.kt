@@ -4,7 +4,6 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import com.harmony.core.remote.HttpResponse
-import com.harmony.core.remote.MiniHttpServer
 import com.harmony.core.remote.RangeSource
 import java.io.File
 import java.io.FileInputStream
@@ -21,9 +20,9 @@ private const val MAX_COVERS = 48
  * the computer it was given to can fetch anything; nothing else of the
  * phone's is reachable.
  */
-internal class PhoneFileServer(private val context: Context) {
-    private var server: MiniHttpServer? = null
-    private val secret = UUID.randomUUID().toString().replace("-", "")
+internal class PhoneFileServer(private val context: Context, private val listener: PhoneFileListener) {
+    @Volatile private var secret = newSecret()
+    private fun newSecret() = UUID.randomUUID().toString().replace("-", "")
     private val tracks = ConcurrentHashMap<String, Uri>()
     /** Each song's validator, worked out once (it needs a query), so a computer can resume or check a copy it kept. */
     private val etags = ConcurrentHashMap<String, String>()
@@ -32,7 +31,7 @@ internal class PhoneFileServer(private val context: Context) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?) = size > MAX_COVERS
     })
 
-    val port: Int get() = server?.boundPort ?: -1
+    @Volatile private var port = -1
 
     /** The phone link: the library for a linked computer, as JSON (null: none offered). */
     @Volatile var library: (() -> ByteArray?)? = null
@@ -43,16 +42,16 @@ internal class PhoneFileServer(private val context: Context) {
     /** An address of this server as seen from the computer at [host] (this phone's address there), with the secret. */
     fun url(host: String, path: String): String = "http://$host:$port$path?t=$secret"
 
-    fun start() {
-        if (server != null) return
-        // The fixed port lets a computer on the USB cable reach it (adb forward); any free one otherwise.
-        server = runCatching { MiniHttpServer(com.harmony.core.remote.Connect.PHONE_FILES_PORT, "connect-files", ::handle).start() }
-            .getOrElse { MiniHttpServer(0, "connect-files", ::handle).start() }
+    @Synchronized
+    fun start(host: String) {
+        port = listener.open(secret, host, ::handle)
     }
 
+    @Synchronized
     fun stop() {
-        server?.close()
-        server = null
+        listener.close(secret)
+        secret = newSecret()
+        port = -1
         tracks.clear()
         etags.clear()
         covers.clear()

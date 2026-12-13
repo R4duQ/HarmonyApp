@@ -65,6 +65,38 @@ class PlayOnSheetTest {
         rule.onNodeWithTag(PlayOnTags.UNSURE).assertDoesNotExist()
     }
 
+    @Test fun connectByUsbChecksTheComputerWithoutTypingAnAddress() {
+        val addresses = mutableListOf<String>()
+        show(ConnectState(), PlayOnActions(addByAddress = { addresses += it }))
+        rule.onNodeWithTag(PlayOnTags.USB).performScrollTo().performClick()
+        assertEquals(listOf("127.0.0.1"), addresses)
+    }
+
+    @Test fun aComputerThatAnsweredOnTheCableIsLabelledUsb() {
+        val wired = pc.copy(host = "127.0.0.1", port = 47800)
+        show(ConnectState(computers = listOf(wired)), PlayOnActions())
+        rule.onNodeWithText("USB cable").assertExists()
+        rule.onNodeWithTag(PlayOnTags.USB).assertDoesNotExist()
+    }
+
+    @Test fun theCableAndTheWifiAreSeparateChoicesForTheSameComputer() {
+        val wired = pc.copy(host = "127.0.0.1", port = 47800)
+        val picked = mutableListOf<String>()
+        show(ConnectState(computers = listOf(wired, pc)), PlayOnActions(connect = { picked += it.host }))
+        rule.onNodeWithText("USB cable").assertExists()
+        rule.onNodeWithText("On this Wi-Fi").assertExists()
+        rule.onNodeWithTag(PlayOnTags.computerOverUsb("pc1")).performClick()
+        rule.onNodeWithTag(PlayOnTags.computer("pc1")).performClick()
+        assertEquals(listOf("127.0.0.1", "192.168.1.5"), picked)
+    }
+
+    @Test fun onlyTheRouteInUseIsShownAsPlaying() {
+        val wired = pc.copy(host = "127.0.0.1", port = 47800)
+        show(ConnectState(computers = listOf(wired, pc), active = wired), PlayOnActions())
+        rule.onNodeWithText("Playing here · USB", substring = true).assertExists()
+        rule.onNodeWithText("On this Wi-Fi").assertExists()
+    }
+
     @Test fun theCacheShowsItsUseAndTakesANewLimitOrEmpties() {
         val limits = mutableListOf<Long>()
         var emptied = 0

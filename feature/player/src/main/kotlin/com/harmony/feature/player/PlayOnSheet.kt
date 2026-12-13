@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
@@ -69,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.harmony.core.model.AudioOutput
+import com.harmony.core.model.CONNECT_USB_HOST
 import com.harmony.core.model.OutputForm
 import com.harmony.domain.playback.ConnectComputer
 import com.harmony.domain.playback.ConnectState
@@ -101,6 +103,7 @@ internal object PlayOnTags {
     const val CODE = "play_on_code"
     const val PAIR = "play_on_pair"
     const val ADDRESS = "play_on_address"
+    const val USB = "play_on_usb"
     const val ERROR = "play_on_error"
     const val DIAGNOSTICS = "play_on_diagnostics"
     const val UNSURE = "play_on_unsure"
@@ -111,6 +114,7 @@ internal object PlayOnTags {
     const val LINK = "play_on_link"
     fun cacheLimit(bytes: Long) = "play_on_cache_${bytes / (1024 * 1024)}"
     fun computer(id: String) = "play_on_pc_$id"
+    fun computerOverUsb(id: String) = "play_on_pc_usb_$id"
 }
 
 /**
@@ -144,7 +148,7 @@ internal fun PlayOnSheet(
             Column(Modifier.weight(1f)) {
                 Text("Play on", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = colors.onSurface)
                 Text(
-                    "Send the music to a computer; this phone stays the remote.",
+                    "Play on a computer over USB or Wi-Fi. Control it here.",
                     fontSize = 13.sp,
                     color = colors.onSurfaceVariant,
                 )
@@ -270,8 +274,8 @@ internal fun PlayOnSheet(
             ) {
                 Icon(Icons.Rounded.Wifi, null, tint = colors.onSurfaceVariant)
                 Text(
-                    if (connect.searching) "Looking on this Wi-Fi…"
-                    else "None found. Open Harmony on your Windows PC, on the same Wi-Fi as this phone.",
+                    if (connect.searching) "Looking over USB and Wi-Fi…"
+                    else "Open Harmony on your PC. Connect a USB data cable or use the same Wi-Fi.",
                     fontSize = 13.sp,
                     color = colors.onSurfaceVariant,
                     modifier = Modifier.padding(start = 12.dp),
@@ -280,17 +284,23 @@ internal fun PlayOnSheet(
         }
         val asking = connect.needsCode
         connect.computers.forEach { pc ->
-            val active = connect.active?.id == pc.id
-            var menu by remember(pc.id) { mutableStateOf(false) }
+            // The cable and the Wi-Fi are separate rows for the same computer.
+            val usb = pc.host == CONNECT_USB_HOST
+            val active = connect.active?.id == pc.id && connect.active?.host == pc.host
+            var menu by remember(pc.id, pc.host) { mutableStateOf(false) }
             Box {
                 PlaceRow(
-                    icon = Icons.Rounded.Computer,
+                    icon = if (usb) Icons.Rounded.Usb else Icons.Rounded.Computer,
                     title = pc.name,
                     subtitle = when {
-                        active -> connect.remoteVolume?.let { v ->
-                            "Playing here · Volume ${kotlin.math.round(v * 100f).toInt().coerceIn(0, 100)}%"
-                        } ?: "Playing here"
+                        active -> {
+                            val route = if (connect.active?.host == CONNECT_USB_HOST) "USB" else "Wi-Fi"
+                            "Playing here · $route" + (connect.remoteVolume?.let { v ->
+                                " · Volume ${kotlin.math.round(v * 100f).toInt().coerceIn(0, 100)}%"
+                            } ?: "")
+                        }
                         connect.busyWith == pc.id -> "Connecting…"
+                        pc.nearby && usb -> if (pc.paired) "USB cable" else "USB cable · needs its code once"
                         pc.nearby && pc.paired -> "On this Wi-Fi"
                         pc.nearby -> "On this Wi-Fi · needs its code once"
                         else -> "Not found right now"
@@ -303,7 +313,7 @@ internal fun PlayOnSheet(
                     trailing = if (pc.paired && !active) ({
                         IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, contentDescription = "More for ${pc.name}") }
                     }) else null,
-                    modifier = Modifier.padding(bottom = 8.dp).testTag(PlayOnTags.computer(pc.id)),
+                    modifier = Modifier.padding(bottom = 8.dp).testTag(if (usb) PlayOnTags.computerOverUsb(pc.id) else PlayOnTags.computer(pc.id)),
                 )
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Forget this computer") }, onClick = { menu = false; actions.forget(pc) })
@@ -322,7 +332,16 @@ internal fun PlayOnSheet(
             CodeEntry(asking, busy = connect.busyWith == asking.id, onPair = { actions.pair(asking, it) }, onCancel = actions.dismissError)
         }
 
-        if (asking == null) AddByAddress(busy = connect.busyWith != null && connect.computers.none { it.id == connect.busyWith }, onAdd = actions.addByAddress)
+        if (asking == null) {
+            if (connect.active == null && connect.computers.none { it.nearby && it.host == CONNECT_USB_HOST }) {
+                TextButton(
+                    onClick = { actions.addByAddress(CONNECT_USB_HOST) },
+                    enabled = connect.busyWith == null,
+                    modifier = Modifier.testTag(PlayOnTags.USB),
+                ) { Text("Connect by USB") }
+            }
+            AddByAddress(busy = connect.busyWith != null && connect.computers.none { it.id == connect.busyWith }, onAdd = actions.addByAddress)
+        }
 
         val cache = connect.phoneCache
         if (cache != null && (cache.usedBytes > 0 || connect.computers.any { it.paired })) {
@@ -367,7 +386,7 @@ private fun LinkRow(enabled: Boolean, link: com.harmony.domain.playback.PhoneLin
                 when {
                     !enabled -> "Your computer can show what plays here and play, pause or skip it."
                     linked != null -> "Shown on ${linked.computer}. It can play, pause, skip and change the queue."
-                    link == com.harmony.domain.playback.PhoneLinkStatus.Searching -> "Looking for your computer on this Wi-Fi…"
+                    link == com.harmony.domain.playback.PhoneLinkStatus.Searching -> "Looking for your computer over USB and Wi-Fi…"
                     else -> "When music plays here, your computer shows it."
                 },
                 fontSize = 13.sp,

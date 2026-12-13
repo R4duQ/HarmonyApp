@@ -388,7 +388,9 @@ class DesktopApp(
                 onChange = remote::changed,
             )
             remote.links = links
-            val connect = ConnectHost(
+            lateinit var connect: ConnectHost
+            val usb = com.harmony.desktop.connect.UsbBridge(httpPort = { connect.state.value.port })
+            connect = ConnectHost(
                 pcId = settings.current.pcId,
                 pcName = { settings.current.pcName },
                 renderer = player,
@@ -399,6 +401,7 @@ class DesktopApp(
                 media = { id -> if (settings.current.sharedQueue) media(id) else com.harmony.core.remote.ServedMedia.Missing },
                 transfers = transfers,
                 links = links,
+                prepareUsbPort = usb::prepareFiles,
             )
             // Edits made in the queue panel: the computer is the coordinator, so they go straight in.
             player.onSharedEdit = { op ->
@@ -409,7 +412,6 @@ class DesktopApp(
                 }
             }
             val user = UserStore(java.io.File(AppDirs.root, "user.json"))
-            val usb = com.harmony.desktop.connect.UsbBridge(httpPort = { connect.boundPort })
             val app = DesktopApp(settings, engine, player, connect, LibraryCache(AppDirs.library), LibraryScanner(), CoverCache(AppDirs.covers), cache = cache, media = media, transfers = transfers, remote = remote,
                 usb = usb,
                 user = user,

@@ -46,8 +46,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.net.DatagramSocket
-import java.net.InetAddress
 import java.util.Locale
 import java.util.concurrent.Executors
 import javax.inject.Inject
@@ -81,7 +79,8 @@ class ConnectSession @Inject constructor(
         .asCoroutineDispatcher()
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val pairedLock = Any()
-    private val files = PhoneFileServer(context)
+    internal val fileListener = PhoneFileListener()
+    private val files = PhoneFileServer(context, fileListener)
 
     init {
         ConnectDiagnostics.init(context)
@@ -247,18 +246,16 @@ class ConnectSession @Inject constructor(
                     // A paired computer may have a new address since; keep it current.
                     var changed = false
                     val next = saved.map { s ->
-                        val now = found.firstOrNull { it.id == s.computer.id } ?: return@map s
+                        // The Wi-Fi address is the one kept: the cable's only works while it is plugged in.
+                        val now = found.firstOrNull { it.id == s.computer.id && it.host != Connect.USB_HOST }
+                            ?: found.firstOrNull { it.id == s.computer.id } ?: return@map s
                         if (now.host == s.computer.host && now.port == s.computer.port && now.name == s.computer.name) s
                         else s.copy(computer = s.computer.copy(host = now.host, port = now.port, name = now.name)).also { changed = true }
                     }
                     if (changed) savePaired(next)
                     next
                 }
-                val pairedIds = updated.map { it.computer.id }.toSet()
-                val nearbyIds = found.map { it.id }.toSet()
-                val list = updated.map { it.computer.copy(nearby = it.computer.id in nearbyIds) } +
-                    found.filter { it.id !in pairedIds }.map { ConnectComputer(it.id, it.name, it.host, it.port, paired = false, nearby = true) }
-                _state.update { it.copy(searching = false, computers = list.sortedWith(compareByDescending<ConnectComputer> { it.nearby }.thenBy { it.name.lowercase(Locale.ROOT) })) }
+                _state.update { it.copy(searching = false, computers = ConnectChoices.of(updated.map { it.computer }, found)) }
             } finally {
                 _state.update { if (it.searching) it.copy(searching = false) else it }
             }
@@ -267,7 +264,8 @@ class ConnectSession @Inject constructor(
 
     override fun connect(computer: ConnectComputer) {
         if (_state.value.busyWith != null) return
-        if (this.computer?.id == computer.id && isActive) return
+        // The same computer by the other way (cable or Wi-Fi) is a move, not the same choice.
+        if (this.computer?.id == computer.id && this.computer?.host == computer.host && isActive) return
         val token = synchronized(pairedLock) { loadPaired().firstOrNull { it.computer.id == computer.id }?.token }
         if (token == null) {
             _state.update { it.copy(needsCode = computer, error = null) }
@@ -300,7 +298,7 @@ class ConnectSession @Inject constructor(
                     it.copy(
                         busyWith = null,
                         error = if (e is ConnectRefused) "That code didn't match. Check the code shown on ${computer.name}."
-                        else "Couldn't reach ${computer.name}. Is Harmony open on it, on the same Wi-Fi?",
+                        else connectionError(computer),
                     )
                 }
             }
@@ -309,19 +307,25 @@ class ConnectSession @Inject constructor(
 
     override fun addByAddress(host: String) {
         val text = host.trim()
-        if (text.isEmpty()) return
+        if (text.isEmpty() || _state.value.busyWith != null) return
+        // A slower broadcast started before the cable was plugged in must not erase
+        // a computer the user is now adding directly.
+        searchJob?.cancel()
         val colon = text.lastIndexOf(':')
         val (h, p) = if (colon > 0 && text.indexOf(':') == colon) {
             text.substring(0, colon) to (text.substring(colon + 1).toIntOrNull() ?: Connect.HTTP_PORT)
         } else {
             text to Connect.HTTP_PORT
         }
-        _state.update { it.copy(busyWith = text, error = null) }
+        _state.update { it.copy(searching = false, busyWith = text, error = null) }
         scope.launch {
             val info = withContext(Dispatchers.IO) { runCatching { ConnectClient(h, p).info() }.getOrNull() }
             _state.update { it.copy(busyWith = null) }
             if (info == null) {
-                _state.update { it.copy(error = "No Harmony computer answered at $text.") }
+                val message = if (h == Connect.USB_HOST) {
+                    "No computer answered over USB. Open Harmony on the PC and check the cable and USB debugging permission."
+                } else "No Harmony computer answered at $text."
+                _state.update { it.copy(error = message) }
                 return@launch
             }
             val found = synchronized(pairedLock) {
@@ -464,7 +468,7 @@ class ConnectSession @Inject constructor(
                 withContext(net) {
                     runCatching {
                         previous?.disconnect()
-                        files.start()
+                        files.start(target.host)
                         if (item != null) fresh.play(playRequest(fresh, item, position, playing, duration, upNext, canAdvance, followUp = false, shuffle, repeat)) else fresh.status()
                     }
                 }
@@ -501,7 +505,8 @@ class ConnectSession @Inject constructor(
                     }
                 } else {
                     if (previous == null) withContext(net) { files.stop() }
-                    _state.update { it.copy(busyWith = null, error = "Couldn't reach ${target.name}. Is Harmony open on it, on the same Wi-Fi?") }
+                    val message = if (e is UsbFilesUnavailable) e.message else connectionError(target)
+                    _state.update { it.copy(busyWith = null, error = message) }
                 }
                 return@launch
             }
@@ -594,7 +599,7 @@ class ConnectSession @Inject constructor(
             val shuffle = shuffleOn(exo)
             val repeat = repeatOf(exo)
             withContext(net) {
-                files.start()
+                files.start(target.host)
                 fresh.play(playRequest(fresh, item, position, false, duration, upNext, canAdvance, followUp = false, shuffle, repeat))
             }
         }
@@ -1495,10 +1500,10 @@ class ConnectSession @Inject constructor(
         }
     }
 
-    /** This phone's address on the network that reaches [host]. Nothing is sent. */
-    private fun localAddressToward(host: String): String = DatagramSocket().use { s ->
-        s.connect(InetAddress.getByName(host), Connect.HTTP_PORT)
-        s.localAddress?.hostAddress?.takeIf { it != "0.0.0.0" && it != "::" } ?: throw IOException("no route to $host")
+    private fun connectionError(target: ConnectComputer) = if (target.host == Connect.USB_HOST) {
+        "Couldn't reach ${target.name} over USB. Open Harmony on the computer and check the cable."
+    } else {
+        "Couldn't reach ${target.name}. Is Harmony open on it, on the same Wi-Fi?"
     }
 
     private companion object {

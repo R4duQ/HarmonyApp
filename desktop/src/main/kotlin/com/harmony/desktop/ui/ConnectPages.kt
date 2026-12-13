@@ -73,9 +73,9 @@ private fun LinkedCard(app: DesktopApp, onOpenPhoneLibrary: () -> Unit, modifier
         )
         Text(
             when {
-                phone != null && link is PhoneLink.Reconnecting -> "Reconnecting over Wi-Fi…"
-                phone != null -> "Playing here, over Wi-Fi"
-                linked != null -> "Connected over Wi-Fi"
+                phone != null && link is PhoneLink.Reconnecting -> "Reconnecting…"
+                phone != null -> "Playing on this computer"
+                linked != null -> "Playing on the phone"
                 name != null -> "Paired · not playing now"
                 else -> "Pair a phone to play its music here"
             },
@@ -130,13 +130,20 @@ fun ConnectPage(app: DesktopApp, onOpenPhoneLibrary: () -> Unit, onPair: () -> U
             Text("Play on", fontSize = 43.sp, fontWeight = FontWeight.Bold, color = c.ink, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
             PlayOnRow("This computer", "Windows · $outputName", if (phone == null) "Selected" else "Available", phone == null, "connect_this")
             val names = (listOfNotNull(phone) + state.phones.values).distinct()
+            val routes by app.connect.usbRoutes.collectAsState()
+            val onCable = app.usb?.phones?.collectAsState()?.value.orEmpty().filter { it.ready }
             names.forEachIndexed { i, name ->
                 val playing = name == phone
+                // Which way this phone reaches the computer: the USB cable or the Wi-Fi.
+                val tokens = state.phones.filterValues { it == name }.keys
+                val viaUsb = tokens.any { routes[it] == true }
+                val cable = onCable.any { com.harmony.desktop.connect.UsbBridge.sameDevice(it.model, name) }
                 PlayOnRow(
                     name,
                     when {
                         playing && reconnecting -> "Android · Reconnecting…"
-                        playing -> "Android · Playing here now"
+                        playing -> "Android · Playing here now · " + if (viaUsb) "USB cable" else "Wi-Fi"
+                        cable -> "Android · Paired · USB cable"
                         else -> "Android · Paired"
                     },
                     when {
@@ -181,7 +188,7 @@ fun PairPage(app: DesktopApp, onBack: () -> Unit, onOpenPhoneLibrary: () -> Unit
         SurfaceCard(Modifier.padding(top = 24.dp).fillMaxWidth(), padding = PaddingValues(28.dp)) {
             Mono("On your phone", c.accent)
             Text(
-                "Connect it to the same Wi-Fi as this computer. In Harmony, open the song that's playing, tap the device under the title and choose ${settings.pcName}, then type the code. You only do this once.",
+                "Use a USB data cable with USB debugging allowed, or the same Wi-Fi. On your phone, open Play on, choose ${settings.pcName} and enter the code once.",
                 fontSize = 15.sp, color = c.ink, modifier = Modifier.padding(top = 12.dp),
             )
             Text("If Windows asks whether Harmony may use the network, allow it on private networks.", fontSize = 14.sp, color = c.muted, modifier = Modifier.padding(top = 8.dp))
@@ -294,10 +301,13 @@ private fun UsbStatus(app: DesktopApp) {
     if (!usb.available) return
     val c = LocalHarmonyColors.current
     val phones by usb.phones.collectAsState()
+    val connected = phones.firstOrNull { it.connected }
     val line = when {
-        phones.any { it.ready } -> "USB · " + phones.filter { it.ready }.joinToString { it.model } + " connected by cable"
+        connected?.compatibility == true -> "USB · ${connected.model} · audio connected by cable"
+        connected != null -> "USB · ${connected.model} connected by cable"
+        phones.any { it.ready } -> "USB · Phone detected. Checking the connection in both directions…"
         phones.isNotEmpty() -> "USB · On the phone, tap Allow for USB debugging from this computer"
         else -> "USB · Plug in a phone with USB debugging on to connect without Wi-Fi"
     }
-    Text(line, fontSize = 14.sp, color = if (phones.any { it.ready }) c.accent else c.muted, modifier = Modifier.padding(top = 18.dp).testTag("connect_usb"))
+    Text(line, fontSize = 14.sp, color = if (connected != null) c.accent else c.muted, modifier = Modifier.padding(top = 18.dp).testTag("connect_usb"))
 }

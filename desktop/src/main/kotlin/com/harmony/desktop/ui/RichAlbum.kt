@@ -232,6 +232,7 @@ private fun AlbumCompactHeader(app: DesktopApp, loader: ImageLoader, a: AlbumEnt
 
 @Composable
 private fun AlbumOverview(app: DesktopApp, loader: ImageLoader, a: AlbumEntry, info: ReleaseInfo?, filter: String, onFileInfo: (LocalTrack) -> Unit) {
+    val devices by app.connect.state.collectAsState()
     val c = LocalHarmonyColors.current
     val nav = LocalNav.current
     val index = LocalIndex.current
@@ -279,6 +280,12 @@ private fun AlbumOverview(app: DesktopApp, loader: ImageLoader, a: AlbumEntry, i
                         }
                         if (menu == "more") RMenu({ menu = null }, offset = androidx.compose.ui.unit.IntOffset(-180, 30)) {
                             RMenuItem("Play next", RichIcons.Right) { app.queue(listOf(t), fx, next = true); menu = null }
+                            if (devices.phones.isNotEmpty()) {
+                                RMenuItem("Play on phone", RichIcons.Phone, tag = "menu_play_on_phone") {
+                                    menu = null
+                                    app.playOnPhone(t, fx)
+                                }
+                            }
                             RMenuItem("Add to queue", RichIcons.Plus) { app.queue(listOf(t), fx, anchor); menu = null }
                             RMenuItem("Add to playlist", RichIcons.Playlist) { menu = "playlist" }
                             RMenuItem("Tag", RichIcons.Tag) { menu = "tag" }

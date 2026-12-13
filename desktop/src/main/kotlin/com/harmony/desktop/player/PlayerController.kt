@@ -654,9 +654,27 @@ class PlayerController(
      * this computer plays its own file while the phone plays here.
      */
     fun sharedAdd(track: LocalTrack, next: Boolean) = sharedEdit { _ ->
-        val me = pcId ?: return@sharedEdit null
+        val entry = pcEntry(track, next) ?: return@sharedEdit null
+        if (next) com.harmony.core.remote.queue.QueueOp.PlayNext(listOf(entry)) else com.harmony.core.remote.queue.QueueOp.Add(listOf(entry))
+    }
+
+    /** Play a computer track on the linked phone without taking over its queue or copying it to Music. */
+    @Synchronized
+    fun playOnPhone(track: LocalTrack): Boolean {
+        val q = shared ?: return false
+        if (_phone.value != null || !followsLinked(q)) return false
+        val send = onSharedEdit ?: return false
+        val entry = pcEntry(track, next = true) ?: return false
+        // Select the exact new entry, even if other songs have already been queued next.
+        send(com.harmony.core.remote.queue.QueueOp.PlayNext(listOf(entry)))
+        send(com.harmony.core.remote.queue.QueueOp.SetCurrent(entry.id))
+        return true
+    }
+
+    private fun pcEntry(track: LocalTrack, next: Boolean): com.harmony.core.remote.queue.QueueEntry? {
+        val me = pcId ?: return null
         val id = com.harmony.desktop.connect.PcMedia.idFor(track)
-        val entry = com.harmony.core.remote.queue.QueueEntry(
+        return com.harmony.core.remote.queue.QueueEntry(
             java.util.UUID.randomUUID().toString(),
             com.harmony.core.remote.queue.MediaRef(
                 contentKey = com.harmony.core.remote.Connect.pcKey(me, id),
@@ -670,7 +688,6 @@ class PlayerController(
             com.harmony.core.remote.queue.Origin.MANUAL,
             priority = next,
         )
-        if (next) com.harmony.core.remote.queue.QueueOp.PlayNext(listOf(entry)) else com.harmony.core.remote.queue.QueueOp.Add(listOf(entry))
     }
 
     /** Whether [sharedAdd] can go to a phone now: one plays here and the shared queue is in step with it. */

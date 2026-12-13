@@ -1,5 +1,8 @@
 package com.harmony.core.model
 
+/** Harmony Connect on the USB cable uses the local end of adb reverse. */
+const val CONNECT_USB_HOST = "127.0.0.1"
+
 enum class RepeatMode { OFF, ONE, ALL }
 
 enum class ShuffleMode {
