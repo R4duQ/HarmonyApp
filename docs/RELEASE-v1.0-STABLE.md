@@ -4,6 +4,17 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 215 — Long downloads keep going
+
+Everything from build 214, plus:
+
+- **Long downloads are no longer cut off**: a song whose source took a while to find the stream and
+  then downloaded slowly could be stopped after 95 seconds while it was still coming in. Progress
+  shown as a percentage now counts, so it carries on.
+- **A second less before each download**: Harmony no longer asks song.link, which closed its free
+  service, for other sources' ids.
+- **Clearer timings in the diagnostics log**: finding the stream and the transfer are shown apart.
+
 ## Build 214 — Faster, quieter downloads
 
 Everything from build 213, plus:
