@@ -335,6 +335,11 @@ class DesktopApp(
         engine.reopenOutput()
     }
 
+    /** Plays at [rate] from the next start (the sound shaping is built for one rate). */
+    fun setOutputRate(rate: Int) {
+        if (rate in OUTPUT_RATES) update { it.copy(outputRate = rate) }
+    }
+
     private fun update(change: (DesktopSettings) -> DesktopSettings) {
         _settings.value = settings.update(change)
     }
@@ -359,7 +364,7 @@ class DesktopApp(
 
         fun create(): DesktopApp {
             val settings = SettingsStore()
-            val engine = AudioEngine({ com.harmony.desktop.engine.JavaSoundSink { settings.current.outputDevice } })
+            val engine = AudioEngine({ com.harmony.desktop.engine.JavaSoundSink { settings.current.outputDevice } }, sampleRate = settings.current.outputRate)
             // The temporary folder the first Connect cache used: emptied for good.
             runCatching { java.io.File(System.getProperty("java.io.tmpdir"), "harmony-connect").deleteRecursively() }
             val cache = com.harmony.core.remote.cache.MediaCache(

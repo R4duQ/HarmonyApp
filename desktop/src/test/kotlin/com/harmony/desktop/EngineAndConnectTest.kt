@@ -87,7 +87,7 @@ class EngineAndConnectTest {
             engine.load(file.absolutePath, 0, play = true)
             val end = System.currentTimeMillis() + 20_000
             while (engine.state.value.status != EngineStatus.ENDED && System.currentTimeMillis() < end) Thread.sleep(10)
-            val bytes = synchronized(sink.written) { sink.written.toByteArray() }
+            val bytes = as16(synchronized(sink.written) { sink.written.toByteArray() })
             val skip = 48_000 * 4
             return ShortArray(((bytes.size - skip) / 2).coerceAtLeast(0)) { i ->
                 ((bytes[skip + 2 * i + 1].toInt() shl 8) or (bytes[skip + 2 * i].toInt() and 0xFF)).toShort()
@@ -164,7 +164,7 @@ class EngineAndConnectTest {
             engine.volume = 1f
             engine.load(flac.absolutePath, 0, play = true)
             waitFor(what = "the end") { engine.state.value.status == EngineStatus.ENDED }
-            val bytes = synchronized(sink.written) { sink.written.toByteArray() }
+            val bytes = as16(synchronized(sink.written) { sink.written.toByteArray() })
             var max = 0
             var i = 48_000 * 4 // skip the first second, while the filters settle
             while (i + 1 < bytes.size) {
@@ -280,7 +280,7 @@ class EngineAndConnectTest {
         val opens = Collections.synchronizedList(mutableListOf<Pair<String, Long>>())
         override fun open(source: String, startMs: Long, sampleRate: Int, channels: Int): com.harmony.desktop.engine.DecodeStream {
             opens += source to startMs
-            val bytes = ByteArray((ms * sampleRate / 1000).toInt() * channels * 2)
+            val bytes = ByteArray((ms * sampleRate / 1000).toInt() * channels * 4)
             return object : com.harmony.desktop.engine.DecodeStream {
                 override val input = java.io.ByteArrayInputStream(bytes)
                 override fun finish(): String? = null
@@ -724,8 +724,8 @@ class EngineAndConnectTest {
         override fun open(source: String, startMs: Long, sampleRate: Int, channels: Int): com.harmony.desktop.engine.DecodeStream {
             val level: Short = if (source.endsWith("a")) 8000 else -8000
             val frames = ((ms - startMs).coerceAtLeast(0) * sampleRate / 1000).toInt()
-            val bytes = ByteArray(frames * channels * 2)
-            for (i in bytes.indices step 2) { bytes[i] = (level.toInt() and 0xFF).toByte(); bytes[i + 1] = (level.toInt() shr 8).toByte() }
+            val bytes = ByteArray(frames * channels * 4)
+            for (i in bytes.indices step 4) com.harmony.desktop.engine.Pcm32.put(bytes, i, level.toInt() shl 16)
             val slow = source.startsWith("slow:")
             val data = java.io.ByteArrayInputStream(bytes)
             return object : com.harmony.desktop.engine.DecodeStream {
@@ -744,7 +744,7 @@ class EngineAndConnectTest {
     }
 
     private fun levels(sink: CountingSink): ShortArray {
-        val b = synchronized(sink.written) { sink.written.toByteArray() }
+        val b = as16(synchronized(sink.written) { sink.written.toByteArray() })
         // Left channel only.
         return ShortArray(b.size / 4) { i -> ((b[4 * i + 1].toInt() shl 8) or (b[4 * i].toInt() and 0xFF)).toShort() }
     }
@@ -809,3 +809,6 @@ class EngineAndConnectTest {
         engine.stop()
     }
 }
+
+/** The engine's 32-bit output as the 16-bit stream these checks read. */
+private fun as16(b: ByteArray): ByteArray = ByteArray(b.size / 2).also { com.harmony.desktop.engine.Pcm32.narrow(b, 0, b.size, 2, it) }

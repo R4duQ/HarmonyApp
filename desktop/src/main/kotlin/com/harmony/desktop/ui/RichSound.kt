@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.harmony.desktop.DesktopApp
+import com.harmony.desktop.OUTPUT_RATES
 import com.harmony.desktop.engine.EqConfig
 import com.harmony.desktop.engine.Parametric
 import com.harmony.desktop.engine.PeqBand
@@ -255,7 +256,7 @@ fun SoundStudioPage(app: DesktopApp) {
                 }
                 // What you hear, and A/B.
                 Column(Modifier.width(300.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    val q = signalQuality(track, np, eq)
+                    val q = signalQuality(track, np, eq, app.engine)
                     RCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(18.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -267,9 +268,10 @@ fun SoundStudioPage(app: DesktopApp) {
                             }
                             val lines = buildList {
                                 add((if (np == null) "Nothing playing" else formatLong(track, np).removeSuffix(" · stereo")) to SignalQuality.LOSSLESS)
-                                if ((track?.sampleRate ?: 48_000) != 48_000) add("→ ${sampleRateLabel(48_000)}" to SignalQuality.HIGH)
+                                val src = sourceRate(track, np)
+                                if (src != null && src != app.engine.sampleRate) add("→ ${sampleRateLabel(app.engine.sampleRate)}" to SignalQuality.HIGH)
                                 if (eq.enabled && eq.shapes()) add("EQ · headroom ${db(eq.headroomDb)}" to SignalQuality.ENHANCED)
-                                add("Windows shared mode · 16-bit" to SignalQuality.HIGH)
+                                add("Windows shared mode · ${outputLabel(app.engine)}" to if (q == SignalQuality.LOSSLESS) SignalQuality.LOSSLESS else SignalQuality.HIGH)
                             }
                             lines.forEach { (l, s) ->
                                 Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -707,7 +709,14 @@ fun DeviceSetupPage(app: DesktopApp) {
                     SetupCard(RichIcons.Wave, "Output") {
                         SetupRow("Exclusive mode", "Harmony plays through Windows' shared mode, so other apps can play too. Exclusive mode isn't available yet.") { RToggle(false, {}, enabled = false) }
                         SetupRow("Volume control", "Harmony's volume, applied in 32-bit before the output.") { RSegmented(listOf("Harmony"), 0, {}) }
-                        SetupRow("Sample rate", "Every song is converted to 48 kHz for the shared mixer.") { MonoText("48 kHz", size = 12.sp, color = c.ink) }
+                        val playing = app.engine.sampleRate
+                        SetupRow(
+                            "Sample rate",
+                            "Set it to the Default Format in Windows (Sound settings → this device → Advanced), so Windows doesn't convert again. Songs at another rate are converted once." +
+                                if (settings.outputRate != playing) " Restart Harmony to use ${sampleRateLabel(settings.outputRate)}." else "",
+                        ) {
+                            RSegmented(OUTPUT_RATES.map { sampleRateLabel(it).removeSuffix(" kHz") }, OUTPUT_RATES.indexOf(settings.outputRate).coerceAtLeast(0), { app.setOutputRate(OUTPUT_RATES[it]) })
+                        }
                         SetupRow("Channels", "Multichannel files are mixed down to stereo.", last = true) { MonoText("Stereo", size = 12.sp, color = c.ink) }
                     }
                     SetupCard(RichIcons.Lock, "Volume limits") {

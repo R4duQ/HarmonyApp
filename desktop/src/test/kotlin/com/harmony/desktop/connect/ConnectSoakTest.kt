@@ -34,7 +34,7 @@ import kotlin.random.Random
 class ConnectSoakTest {
     private class SilentDecoder : Decoder {
         override fun open(source: String, startMs: Long, sampleRate: Int, channels: Int) = object : DecodeStream {
-            override val input = java.io.ByteArrayInputStream(ByteArray(sampleRate * channels * 2 * 600))
+            override val input = ZeroInput(sampleRate * channels * 4L * 600)
             override fun finish(): String? = null
             override fun close() {}
         }

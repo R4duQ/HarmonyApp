@@ -2,6 +2,7 @@ package com.harmony.desktop.ui
 
 import androidx.compose.ui.graphics.Color
 import com.harmony.desktop.DesktopApp
+import com.harmony.desktop.engine.AudioEngine
 import com.harmony.desktop.engine.EqConfig
 import com.harmony.desktop.engine.PeqBand
 import com.harmony.desktop.engine.PeqType
@@ -67,10 +68,15 @@ fun DesktopApp.currentTrack(np: NowPlaying?): LocalTrack? {
     return q.getOrNull(player.index.value)?.takeIf { it.title == np.title } ?: q.firstOrNull { it.path == np.key }
 }
 
-fun signalQuality(track: LocalTrack?, np: NowPlaying?, eq: EqConfig): SignalQuality {
+/**
+ * How what is heard compares with the file. With the [engine] given, a lossless
+ * file counts as heard losslessly only if it reaches the sound card unchanged:
+ * same rate, no fewer bits, no shaping and full volume.
+ */
+fun signalQuality(track: LocalTrack?, np: NowPlaying?, eq: EqConfig, engine: AudioEngine? = null): SignalQuality {
     if (eq.shapes()) return SignalQuality.ENHANCED
     val lossless = track?.lossless ?: (np?.quality?.contains('/') == true)
-    if (lossless) return SignalQuality.LOSSLESS
+    if (lossless) return if (engine == null || reachesCardWhole(track, np, engine)) SignalQuality.LOSSLESS else SignalQuality.HIGH
     val kbps = track?.bitrateKbps ?: np?.quality?.substringAfterLast(' ')?.toIntOrNull()
     return if (kbps != null && kbps < 200) SignalQuality.LOW else SignalQuality.HIGH
 }
@@ -107,3 +113,21 @@ fun sampleRateLabel(rate: Int?): String = rate?.let { khz(it) + " kHz" } ?: "—
 
 /** What a sound device is called without the driver in brackets: "Speakers (Realtek(R) Audio)" → "Speakers". */
 internal fun shortOutput(name: String?): String = name?.substringBefore(" (")?.trim()?.ifBlank { name } ?: "This computer"
+
+/** The file's own rate: from the library, or from the phone's "FLAC 24/44.1". */
+fun sourceRate(track: LocalTrack?, np: NowPlaying?): Int? =
+    track?.sampleRate ?: np?.quality?.substringAfter(' ', "")?.substringAfter('/', "")?.toDoubleOrNull()?.let { (it * 1000).toInt() }
+
+/** The file's own bit depth, the same way. */
+fun sourceBits(track: LocalTrack?, np: NowPlaying?): Int? =
+    track?.bitDepth ?: np?.quality?.substringAfter(' ', "")?.substringBefore('/', "")?.toIntOrNull()
+
+/** True when the file reaches the sound card exactly as it is. */
+fun reachesCardWhole(track: LocalTrack?, np: NowPlaying?, engine: AudioEngine): Boolean {
+    val rate = sourceRate(track, np) ?: return false
+    val bits = engine.outputBits ?: return false
+    return rate == engine.sampleRate && bits >= (sourceBits(track, np) ?: 16) && engine.untouched
+}
+
+/** "24-bit · 44.1 kHz": what the sound card is fed. */
+fun outputLabel(engine: AudioEngine): String = "${engine.outputBits ?: 24}-bit · ${sampleRateLabel(engine.sampleRate)}"

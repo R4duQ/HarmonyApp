@@ -124,7 +124,7 @@ class ConnectLinkTest {
     /** A long, silent song: the player plays it as if it came from a phone. */
     private class SilentDecoder : Decoder {
         override fun open(source: String, startMs: Long, sampleRate: Int, channels: Int) = object : DecodeStream {
-            override val input = java.io.ByteArrayInputStream(ByteArray(sampleRate * channels * 2 * 60))
+            override val input = ZeroInput(sampleRate * channels * 4L * 60)
             override fun finish(): String? = null
             override fun close() {}
         }

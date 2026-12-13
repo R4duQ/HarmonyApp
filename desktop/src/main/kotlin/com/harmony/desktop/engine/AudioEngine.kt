@@ -12,6 +12,7 @@ import java.io.InputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.pow
+import kotlin.math.abs
 import kotlin.math.tanh
 
 enum class EngineStatus { IDLE, LOADING, PLAYING, PAUSED, ENDED, ERROR }
@@ -52,7 +53,7 @@ data class Upcoming(val source: String, val durationMs: Long, val tag: Any? = nu
 
 /**
  * Plays one song after another: ffmpeg decodes each (any format, a file or a
- * URL the phone serves) to 48 kHz stereo PCM, which goes through the Winamp
+ * URL the phone serves) to 32-bit stereo PCM at [sampleRate], which goes through the Winamp
  * equalizer, tone, Clarity and even volume, then to the sound card.
  *
  * The sound card stays open for good. A song or a seek starts a fresh decode
@@ -70,10 +71,19 @@ data class Upcoming(val source: String, val durationMs: Long, val tag: Any? = nu
 class AudioEngine(
     private val sinkFactory: () -> PcmSink = { JavaSoundSink() },
     private val decoder: Decoder = FfmpegDecoder(),
+    /** The rate everything is played at; a song at another rate is converted once, by ffmpeg. */
+    val sampleRate: Int = 48_000,
 ) {
-    val sampleRate = 48_000
     val channels = 2
-    private val frameBytes = 2 * channels
+    // 32-bit samples inside, so a 24-bit file reaches the sound card whole.
+    private val frameBytes = 4 * channels
+
+    /** Bit depth the sound card was opened at (24, or 16 when it takes nothing better); null before it opens. */
+    val outputBits: Int? get() = sink?.bits
+
+    /** True while the last sound sent out is the decoded file untouched (no shaping, full volume). */
+    @Volatile var untouched: Boolean = true
+        private set
 
     private val _state = MutableStateFlow(EngineState())
     val state: StateFlow<EngineState> = _state.asStateFlow()
@@ -538,12 +548,10 @@ class AudioEngine(
             val gOut = kotlin.math.cos(x * Math.PI / 2).toFloat()
             val gIn = kotlin.math.sin(x * Math.PI / 2).toFloat()
             for (ch in 0 until channels) {
-                val b = (((into[i + 1].toInt()) shl 8) or (into[i].toInt() and 0xFF)).toShort().toFloat()
-                val a = if (fr < outFrames) (((from[i + 1].toInt()) shl 8) or (from[i].toInt() and 0xFF)).toShort().toFloat() else 0f
-                val y = (a * gOut + b * gIn).toInt().coerceIn(-32768, 32767)
-                into[i] = (y and 0xFF).toByte()
-                into[i + 1] = (y shr 8 and 0xFF).toByte()
-                i += 2
+                val b = Pcm32.get(into, i).toDouble()
+                val a = if (fr < outFrames) Pcm32.get(from, i).toDouble() else 0.0
+                Pcm32.put(into, i, (a * gOut + b * gIn).toLong().coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt())
+                i += 4
             }
         }
     }
@@ -692,7 +700,7 @@ class AudioEngine(
 
     // ---- The sound shaping ----------------------------------------------------------
 
-    /** Equalizer, tone, Clarity, even volume, volume and the soft limiter, in place on 16-bit PCM. */
+    /** Equalizer, tone, Clarity, even volume, volume and the soft limiter, in place on 32-bit PCM. */
     private fun process(gen: Long, buf: ByteArray, frames: Int): Boolean = synchronized(dspLock) {
         if (gen != generation) return false
         val cfg = eq
@@ -716,6 +724,7 @@ class AudioEngine(
             volumeInit = true
         }
         var i = 0
+        var allUntouched = true
         for (f in 0 until frames) {
             winamp.glide(EASE)
             preamp += (targetPreamp - preamp) * EASE
@@ -724,9 +733,7 @@ class AudioEngine(
             var monoIn = 0f
             var monoOut = 0f
             for (ch in 0 until channels) {
-                val lo = buf[i + ch * 2].toInt() and 0xFF
-                val hi = buf[i + ch * 2 + 1].toInt()
-                frameLr[ch] = ((hi shl 8) or lo).toShort() / 32768f
+                frameLr[ch] = Pcm32.get(buf, i + ch * 4) / FULL_SCALE
                 monoIn += frameLr[ch]
             }
             for (ch in 0 until channels) {
@@ -746,16 +753,19 @@ class AudioEngine(
             }
             val targetLevel = if (level) leveler.next((frameLr[0] + frameLr[1]) * 0.5f) else 1f
             levelGain += (targetLevel - levelGain) * EASE
+            // Nothing shaping and full volume: the samples are left exactly as decoded.
+            val same = shaping < IDLE && abs(preamp - 1f) < IDLE && abs(levelGain - 1f) < IDLE && volumeGain > 1f - IDLE &&
+                paramIdle && toneIdle && cl == null
+            if (!same) allUntouched = false
             for (ch in 0 until channels) {
                 val x = frameLr[ch] * levelGain
                 monoOut += x
-                val y = (softLimit(x * volumeGain) * 32767f).toInt().coerceIn(-32768, 32767)
-                buf[i] = (y and 0xFF).toByte()
-                buf[i + 1] = (y shr 8 and 0xFF).toByte()
-                i += 2
+                if (!same) Pcm32.put(buf, i, (softLimit(x * volumeGain) * FULL_SCALE.toDouble()).toLong().coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt())
+                i += 4
             }
             spectrumTap.push(monoIn / channels, monoOut / channels, writtenTotal + f)
         }
+        untouched = allUntouched
         true
     }
 
@@ -779,6 +789,9 @@ class AudioEngine(
 
     private companion object {
         const val FRAMES_PER_CHUNK = 1_024
+        const val FULL_SCALE = 2_147_483_648f
+        /** Closer than this to "no change" counts as none. */
+        const val IDLE = 1e-4f
         const val EASE = 0.002f
         const val KNEE = 0.92f
         const val WAIT_MS = 4L

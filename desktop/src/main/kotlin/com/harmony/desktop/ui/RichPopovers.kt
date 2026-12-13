@@ -157,7 +157,8 @@ private fun SignalPathPanel(app: DesktopApp, t: Float, onClose: () -> Unit, onOp
     val user by app.user.data.collectAsState()
     val eq = settings.eq
     val track = app.currentTrack(np)
-    val q = signalQuality(track, np, eq)
+    val engine = app.engine
+    val q = signalQuality(track, np, eq, engine)
     val sourceQ = signalQuality(track, np, eq.copy(enabled = false, leveling = false))
     val stages = buildList {
         val where = when {
@@ -167,8 +168,13 @@ private fun SignalPathPanel(app: DesktopApp, t: Float, onClose: () -> Unit, onOp
             else -> "Nothing playing"
         }
         add(Stage(RichIcons.File, "Source", formatLong(track, np), where, sourceQ))
-        val rate = track?.sampleRate
-        if (rate != null && rate != 48_000) add(Stage(RichIcons.Wave, "Sample rate conversion", "${sampleRateLabel(rate)} → 48 kHz · 16-bit", "Smooth filter", SignalQuality.ENHANCED))
+        val rate = sourceRate(track, np)
+        if (rate != null && rate != engine.sampleRate) {
+            add(Stage(RichIcons.Wave, "Sample rate conversion", "${sampleRateLabel(rate)} → ${sampleRateLabel(engine.sampleRate)}", "Once, by Harmony · output rate in Device setup", SignalQuality.HIGH))
+        }
+        val bits = sourceBits(track, np)
+        val outBits = engine.outputBits
+        if (bits != null && outBits != null && outBits < bits) add(Stage(RichIcons.Wave, "Bit depth", "$bits-bit → $outBits-bit", "This sound card takes $outBits-bit only", SignalQuality.HIGH))
         if (eq.enabled && eq.peqOn && eq.peq.any { it.on && it.gainDb != 0f }) {
             val n = eq.peq.count { it.on }
             add(Stage(RichIcons.Eq, "Parametric EQ", "$n bands · preset “${user.pref("peqPreset", "Custom")}”", "Harmony Sound studio", SignalQuality.ENHANCED))
@@ -182,7 +188,8 @@ private fun SignalPathPanel(app: DesktopApp, t: Float, onClose: () -> Unit, onOp
             add(Stage(RichIcons.Gauge, "Headroom", "${db(eq.headroomDb)} · ${if (peak <= 0.05f) "no clipping from the EQ" else "may clip"}", "Peak after EQ ${db(peak)}", if (peak <= 0.05f) SignalQuality.ENHANCED else SignalQuality.LOW))
         }
         if (eq.leveling) add(Stage(RichIcons.Volume, "Volume leveling", "${user.pref("levelMode", "Auto")} mode · even loudness", "Songs at a similar level", SignalQuality.HIGH))
-        add(Stage(RichIcons.Monitor, "Output", "Shared mode · 16-bit · 48 kHz", (settings.outputDevice?.let { shortOutput(it) } ?: "Speakers") + " · Windows audio", if (q == SignalQuality.ENHANCED) SignalQuality.ENHANCED else sourceQ))
+        if (!eq.shapes() && np != null && !engine.untouched) add(Stage(RichIcons.Volume, "Volume", "Set below 100%", "Turn it up to full to keep every bit", SignalQuality.HIGH))
+        add(Stage(RichIcons.Monitor, "Output", "Shared mode · ${outputLabel(engine)}", (settings.outputDevice?.let { shortOutput(it) } ?: "Speakers") + " · Windows audio", q))
     }
     Panel(420.dp, t, modifier, "signal_path") {
         Row(Modifier.rise(t, 0), verticalAlignment = Alignment.CenterVertically) {
@@ -198,8 +205,11 @@ private fun SignalPathPanel(app: DesktopApp, t: Float, onClose: () -> Unit, onOp
             SmallRound(RichIcons.X, "Close", onClose, 24.dp)
         }
         Body(
-            if (q == SignalQuality.ENHANCED) "Sound studio changes the audio on purpose. Turn it off to hear the file bit for bit."
-            else "Nothing changes the audio on its way: you hear the file as it was made.",
+            when (q) {
+                SignalQuality.ENHANCED -> "Sound studio changes the audio on purpose. Turn it off to hear the file bit for bit."
+                SignalQuality.LOSSLESS -> "Nothing changes the audio on its way: you hear the file as it was made."
+                else -> "Close to the file, but not bit for bit: the steps below change it."
+            },
             Modifier.rise(t, 1).padding(top = 12.dp), size = 12.sp, maxLines = 2, lineHeight = 17.sp,
         )
         Column(Modifier.padding(top = 12.dp)) {

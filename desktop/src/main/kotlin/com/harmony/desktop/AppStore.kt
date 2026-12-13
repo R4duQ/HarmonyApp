@@ -72,6 +72,8 @@ data class DesktopSettings(
     val favorites: List<String> = emptyList(),
     /** The sound output chosen by name; null for Windows' default. */
     val outputDevice: String? = null,
+    /** The rate Harmony plays at: best set to Windows' Default Format for the device. Used from the next start. */
+    val outputRate: Int = 48_000,
     /** Universal Queue (beta): this computer keeps a queue the phone shares while it plays here. */
     val sharedQueue: Boolean = false,
     /** How much of the disk the phone's songs kept here may take, in GB (never more than a tenth of the free space). */
@@ -109,6 +111,7 @@ data class DesktopSettings(
         .put("dark", darkTheme)
         .put("favorites", JSONArray(favorites))
         .putOpt("outputDevice", outputDevice)
+        .put("outputRate", outputRate)
         .put("sharedQueue", sharedQueue)
         .put("cacheLimitGb", cacheLimitGb)
         .put("crossfade", crossfadeSeconds)
@@ -169,6 +172,7 @@ data class DesktopSettings(
                 darkTheme = o.optBoolean("dark", true),
                 favorites = o.optJSONArray("favorites")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList(),
                 outputDevice = o.optString("outputDevice").takeIf { it.isNotEmpty() },
+                outputRate = o.optInt("outputRate", d.outputRate).takeIf { it in OUTPUT_RATES } ?: d.outputRate,
                 sharedQueue = o.optBoolean("sharedQueue", false),
                 cacheLimitGb = o.optInt("cacheLimitGb", d.cacheLimitGb).coerceIn(1, 100),
                 crossfadeSeconds = o.optInt("crossfade", d.crossfadeSeconds).coerceIn(0, 12),
@@ -257,3 +261,6 @@ class SettingsStore(private val file: File = AppDirs.settings) {
         const val SAVE_DELAY_MS = 400L
     }
 }
+
+/** The rates a sound card is commonly set to in Windows. */
+val OUTPUT_RATES = listOf(44_100, 48_000, 88_200, 96_000, 176_400, 192_000)

@@ -4,6 +4,20 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 219 — Fuller sound on Windows
+
+Everything from build 218, plus, in Harmony for Windows:
+
+- **24-bit output**: songs reach the sound card in 24-bit (16-bit only on cards that take nothing
+  else), so a 24-bit file is no longer cut down on the way.
+- **Your sample rate**: Device setup picks the rate Harmony plays at (44.1 to 192 kHz). Set it to
+  the Default Format in Windows' sound settings so nothing is converted twice; it applies the next
+  time Harmony starts.
+- **Untouched when nothing shapes the sound**: with Sound studio off and the volume at full, the
+  samples go out exactly as decoded.
+- **An honest Signal path**: it shows the real output format, and any conversion, bit depth or
+  volume step on the way; "Lossless" only when the file arrives bit for bit.
+
 ## Build 218 — USB in Play on
 
 Everything from build 217, plus:

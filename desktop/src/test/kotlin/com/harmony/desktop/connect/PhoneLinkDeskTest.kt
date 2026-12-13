@@ -41,7 +41,7 @@ import java.util.concurrent.atomic.AtomicReference
 class PhoneLinkDeskTest {
     private class SilentDecoder : Decoder {
         override fun open(source: String, startMs: Long, sampleRate: Int, channels: Int) = object : DecodeStream {
-            override val input = java.io.ByteArrayInputStream(ByteArray(sampleRate * channels * 2 * 30))
+            override val input = ZeroInput(sampleRate * channels * 4L * 30)
             override fun finish(): String? = null
             override fun close() {}
         }
