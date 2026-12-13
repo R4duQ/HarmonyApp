@@ -4,6 +4,15 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 216 — Steadier Tidal
+
+Everything from build 215, plus:
+
+- **Tidal gets a second try**: when Tidal takes too long to find a song's stream, Harmony tries the
+  other sources and then Tidal once more, instead of leaving the song waiting for a check.
+- **Sources that need a check go last**: a source waiting for its browser check is asked after the
+  others, so songs no longer lose seconds on it before downloading.
+
 ## Build 215 — Long downloads keep going
 
 Everything from build 214, plus:
