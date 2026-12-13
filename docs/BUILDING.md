@@ -91,7 +91,7 @@ device validation.
 
 ## Images on the project page
 
-The pictures in `docs/media/` are the app's own screens, rendered by its screenshot
-tests with sample songs and generated cover art.
+The pictures in `docs/media/` are screenshots of the real apps on a phone and a
+Windows computer.
 
 Third-party attribution is in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).

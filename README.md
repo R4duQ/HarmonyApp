@@ -19,7 +19,7 @@ Offline, private, beautifully simple — on Android, with a companion app for Wi
 
 <br><br>
 
-<img src="docs/media/hero.png" alt="Harmony on Android: Listen, the queue, Now Playing in light and dark, and the library" width="100%">
+<img src="docs/media/hero.png" alt="Harmony on Android: Listen, the queue, Now Playing, an album and the library" width="100%">
 
 </div>
 
@@ -92,13 +92,20 @@ Most players treat your library as an afterthought to a streaming catalogue. Har
   <tr>
     <td align="center" width="33%"><img src="docs/media/phone-now-playing.png" alt="Now Playing"><br><sub><b>Now Playing</b> — tap the quality to see the codec, rate and depth</sub></td>
     <td align="center" width="33%"><img src="docs/media/phone-library.png" alt="Library"><br><sub><b>Library</b> — everything you own, one search away</sub></td>
-    <td align="center" width="33%"><img src="docs/media/phone-discover.png" alt="Discover"><br><sub><b>Discover</b> — every suggestion explains itself</sub></td>
+    <td align="center" width="33%"><img src="docs/media/phone-equalizer.png" alt="Equalizer"><br><sub><b>Equalizer</b> — tuned live for whatever you listen on</sub></td>
   </tr>
 </table>
 
 ### Harmony for Windows
 
-<img src="docs/media/desktop-now-playing.png" alt="Harmony for Windows: Now Playing with volume and bass dials around the waveform" width="100%">
+<img src="docs/media/desktop-listen.png" alt="Harmony for Windows: the Listen page with recent albums and daily mixes" width="100%">
+
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/media/desktop-now-playing.png" alt="Now Playing on Windows"><br><sub><b>Now Playing</b> — with what plays next beside it</sub></td>
+    <td align="center" width="50%"><img src="docs/media/desktop-phone-library.png" alt="The phone's library on Windows"><br><sub><b>Phone library</b> — play your phone's music on the computer</sub></td>
+  </tr>
+</table>
 
 The same calm design on your computer: gapless playback of FLAC, ALAC, DSD and more, an equalizer drawn over a live view of the music, and your phone's library one click away.
 
@@ -146,4 +153,4 @@ No. Harmony is for Android phones with a 64-bit ARM processor — almost every p
 
 [Release notes](docs/RELEASE-v1.0-STABLE.md) &nbsp;·&nbsp; [Windows notes](docs/DESKTOP-v1.0.md) &nbsp;·&nbsp; [Phone ↔ PC link](docs/PHONE-LINK.md) &nbsp;·&nbsp; [Building from source](docs/BUILDING.md) &nbsp;·&nbsp; [Privacy](docs/PRIVACY.md) &nbsp;·&nbsp; [Third-party notices](THIRD_PARTY_NOTICES.md) &nbsp;·&nbsp; [Report an issue](https://github.com/R4duQ/HarmonyApp/issues/new)
 
-<sub>Download only content you own or are permitted to download. Harmony grants no rights to any music. Service names belong to their owners; Harmony is not affiliated with or endorsed by them. Screens show sample songs and generated cover art.</sub>
+<sub>Download only content you own or are permitted to download. Harmony grants no rights to any music. Service names belong to their owners; Harmony is not affiliated with or endorsed by them.</sub>
