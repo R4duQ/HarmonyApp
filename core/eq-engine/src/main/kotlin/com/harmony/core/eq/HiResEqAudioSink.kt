@@ -54,6 +54,11 @@ class HiResEqAudioSink(
         },
     )
 
+    override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) {
+        stage.streamOffsetUs = outputStreamOffsetUs
+        super.setOutputStreamOffsetUs(outputStreamOffsetUs)
+    }
+
     override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
         stage.configure(inputFormat, specifiedBufferSize, outputChannels)
     }

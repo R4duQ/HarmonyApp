@@ -243,7 +243,7 @@ fun SoundStudioPage(app: DesktopApp) {
                         app.user.setPref("graphicOpen", on)
                         if (!on) app.setEq(eq.copy(winampGainsDb = List(10) { 0f }, winampPreampDb = 0f)) else app.setEq(eq.copy(enabled = true))
                     }, tag = "mod_graphic") { Bands(app, eq, Modifier.fillMaxWidth().height(190.dp)) }
-                    Module(RichIcons.Feather, "Clarity", "Brings back detail lost in lossy files", eq.clarity, { app.setEq(eq.copy(enabled = true, clarity = it)) }, tag = "mod_clarity") { ClarityEditor(app, eq) }
+                    Module(RichIcons.Feather, "Clarity", if (eq.studio.classic) "Classic · saved sound" else "Adaptive equalization · " + eq.studio.mode.name, eq.clarity, { app.setEq(eq.copy(enabled = true, clarity = it)) }, tag = "mod_clarity") { ClarityEditor(app, eq) }
                     Module(RichIcons.Headphones, "Crossfeed", "Blends left and right for easier headphone listening", eq.crossfeed > 0, { app.setEq(eq.copy(enabled = true, crossfeed = if (it) 2 else 0)) }, tag = "mod_crossfeed") {
                         RSegmented(listOf("Light", "Medium", "Strong"), (eq.crossfeed - 1).coerceIn(0, 2), { app.setEq(eq.copy(crossfeed = it + 1)) }, tag = "crossfeed_level")
                     }

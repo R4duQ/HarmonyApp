@@ -32,7 +32,7 @@ internal object MobileEqNative {
     @JvmStatic external fun nativeLatencyFrames(handle: Long): Int
 
     /** Converts and processes [frames] frames; returns the frames written to [output] as float. */
-    @JvmStatic external fun nativeProcess(
+    @JvmStatic external fun nativeProcessStudio(
         handle: Long,
         input: ByteBuffer,
         inputOffset: Int,
@@ -40,6 +40,7 @@ internal object MobileEqNative {
         format: Int,
         output: ByteBuffer,
         outputOffset: Int,
+        auxiliary: ByteBuffer?,
     ): Int
 
     /** Writes the audio the limiter's lookahead still holds; returns the frames written. */
@@ -85,6 +86,9 @@ internal object MobileEqNative {
 
     /** A new song starts on this engine: Clarity forgets the last one's balance. */
     @JvmStatic external fun nativeClarityNewTrack(handle: Long)
+
+    @JvmStatic external fun nativeSetStudio(handle: Long, patch: FloatArray)
+    @JvmStatic external fun nativeReadStudio(handle: Long, out: FloatArray): Boolean
 
     /**
      * Clarity's live view, per band (24): the response it applies, the music's

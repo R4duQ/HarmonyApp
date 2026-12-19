@@ -68,6 +68,20 @@ internal class NeuPalette(
     val recordShadow: Color,
     /** Behind the audio details card. */
     val scrim: Color,
+    /** 2.5D sculpted surface top / bottom lighting stops. */
+    val surfaceTop: Color = if (dark) Color(0xFF2B2B33) else Color(0xFFFFFFFF),
+    val surfaceBottom: Color = if (dark) Color(0xFF1A1A20) else Color(0xFFEBEBE4),
+    /** Directional 2.5D bezel highlight and lower edge shadow. */
+    val rimHighlight: Color = if (dark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.88f),
+    val rimShadow: Color = if (dark) Color.Black.copy(alpha = 0.52f) else Color(0xFFBDBCB2).copy(alpha = 0.65f),
+    /** Soft key elevation shadow. */
+    val keyShadow: Color = if (dark) Color.Black.copy(alpha = 0.48f) else Color(0xFF8C8B80).copy(alpha = 0.24f),
+    /** Recessed hardware display bay / toggle well. */
+    val wellFill: Color = if (dark) Color(0xFF141418) else Color(0xFFE6E6DF),
+    /** Ambient glow tint for active / playing states. */
+    val accentGlow: Color = if (dark) Color(0xFFA19DEA).copy(alpha = 0.34f) else Color(0xFF5956C2).copy(alpha = 0.26f),
+    /** Sculpted bottom utility dock tray fill. */
+    val dockFill: Color = if (dark) Color(0xFF1C1C22) else Color(0xFFE9E9E2),
 )
 
 private fun hex(v: Long, a: Float = 1f) = Color(v).copy(alpha = a)

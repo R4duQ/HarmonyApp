@@ -889,44 +889,43 @@ internal fun ColumnScope.NowPlayingBody(
         record(
             (if (scrollable) Modifier.height(230.dp) else Modifier.weight(1f).heightIn(min = 110.dp)).fillMaxWidth(),
         )
-        // Track details: title, artist, favourite, and the format key (128 dp).
-        // With a large system font the lines need their own height, so they stack.
-        if (LocalDensity.current.fontScale > 1.3f) {
-            Box(Modifier.fillMaxWidth().padding(top = 9.dp, bottom = 8.dp)) {
+        // Track details: title, artist, favourite, and the format key stacked
+        // dynamically so Title/Artist and the format pill can never overlap.
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(top = if (short) 8.dp else 12.dp, bottom = if (short) 8.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (short) 6.dp else 8.dp),
+        ) {
+            Box(Modifier.fillMaxWidth()) {
                 NeuTitle(
                     face = motion.face,
                     outgoing = motion.outgoing,
                     settle = motion.settle.value,
                     palette = neu,
-                    titleSize = 24f,
+                    titleSize = if (short || LocalDensity.current.fontScale > 1.3f) 24f else 28f,
                     modifier = Modifier.padding(end = 54.dp),
                 )
-                NeuFavoriteButton(isFavorite, cb.onToggleFavorite, neu, Modifier.align(Alignment.TopEnd))
+                NeuFavoriteButton(
+                    isFavorite,
+                    cb.onToggleFavorite,
+                    neu,
+                    Modifier.align(if (LocalDensity.current.fontScale > 1.3f) Alignment.TopEnd else Alignment.CenterEnd),
+                )
             }
-            formatRow(Modifier.padding(bottom = 8.dp), false)
-        } else Box(Modifier.fillMaxWidth().height(if (short) 112.dp else 128.dp)) {
-            NeuTitle(
-                face = motion.face,
-                outgoing = motion.outgoing,
-                settle = motion.settle.value,
-                palette = neu,
-                titleSize = if (short) 24f else 30f,
-                modifier = Modifier.padding(top = if (short) 9.dp else 13.dp, end = 54.dp),
-            )
-            NeuFavoriteButton(isFavorite, cb.onToggleFavorite, neu, Modifier.align(Alignment.TopEnd).offset(y = if (short) 8.dp else 14.dp))
-            formatRow(Modifier.offset(y = if (short) 61.dp else 73.dp), false)
+            formatRow(Modifier, false)
         }
         timeCard(short)
-        Spacer(Modifier.height(2.dp))
-        transport(if (short) 96 else 106)
+        Spacer(Modifier.height(if (short) 4.dp else 6.dp))
+        transport(if (short) 98 else 108)
         if (mixStatus != null) MixStatusLine(mixStatus, pp, centered = true, modifier = Modifier.padding(bottom = 6.dp))
-        // "Start a mix from this song" (66 dp); short screens reach it through Steer.
+        // "Start a mix from this song"; short screens reach it through Steer.
         if (!short && steer != null) {
             Box(Modifier.fillMaxWidth().height(if (mixStatus != null) 58.dp else 66.dp), contentAlignment = Alignment.TopCenter) {
-                Box(Modifier.padding(top = if (mixStatus != null) 0.dp else 8.dp)) { mixButton() }
+                Box(Modifier.padding(top = if (mixStatus != null) 0.dp else 6.dp)) { mixButton() }
             }
         }
-        NeuTools(tools, neu)
+        NeuTools(tools, neu, Modifier.padding(bottom = if (short) 6.dp else 10.dp))
     }
     NeuAudioDetails(showDetails, fields, neu, anchor, onDismiss = { showDetails = false })
 }
@@ -1020,6 +1019,7 @@ private fun NeuTimeBlock(
         onScrubCancel = cb.onScrubCancel,
         compact = compact,
         level = 0f,
+        playing = playing,
         progressProvider = progressProvider,
         levelProvider = liveLevelProvider,
         modifier = modifier,
@@ -1078,7 +1078,7 @@ private fun NeuTransport(
             Spacer(Modifier.width(12.dp))
             NeuPressButton(
                 onClick = onNext, contentDescription = "Next",
-                width = 54.dp, height = 54.dp, radius = 27.dp, palette = neu,
+                width = 56.dp, height = 52.dp, radius = 19.dp, palette = neu,
                 timing = com.harmony.feature.player.neu.PressTiming.Skip,
                 pressedShiftX = 2.5.dp, pressedAlpha = 0.9f,
                 modifier = Modifier.semantics { traversalIndex = 2f },

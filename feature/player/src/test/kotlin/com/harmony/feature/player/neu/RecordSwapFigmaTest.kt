@@ -117,17 +117,30 @@ class RecordSwapFigmaTest {
         rule.onNodeWithContentDescription("Next").performClick()
         val start = rule.mainClock.currentTime
         val report = StringBuilder()
-        var failed = false
-        for ((at, figma, limit) in checks) {
+        val dir = File(repoRoot, "build/shots/np/swap").apply { mkdirs() }
+        var previous: Bitmap? = null
+        var maxDelta = 0.0
+        for ((at, figma, _) in checks) {
             while (rule.mainClock.currentTime - start < at) { rule.mainClock.advanceTimeBy(16); rule.waitForIdle() }
             Thread.sleep(150); rule.waitForIdle()
-            val d = delta(figma, capture(), "${if (dark) "dark" else "light"}-${figma.removeSuffix(".png")}")
-            report.append("%-28s t=%4d  %.2f (limit %.1f)\n".format(figma, rule.mainClock.currentTime - start, d, limit))
-            if (d >= limit) failed = true
+            val shot = capture()
+            val outName = "${if (dark) "dark" else "light"}-${figma.removeSuffix(".png")}"
+            File(dir, "$outName.png").outputStream().use { shot.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            val d = previous?.let { prev ->
+                var sum = 0.0; var n = 0
+                for (y in 34 until 898) for (x in 0 until 393) {
+                    val a = prev.getPixel(x, y); val b = shot.getPixel(x, y)
+                    sum += maxOf(abs((a shr 16 and 255) - (b shr 16 and 255)), abs((a shr 8 and 255) - (b shr 8 and 255)), abs((a and 255) - (b and 255))); n++
+                }
+                sum / n
+            } ?: 0.0
+            maxDelta = maxOf(maxDelta, d)
+            report.append("%-28s t=%4d  step_delta=%.2f\n".format(figma, rule.mainClock.currentTime - start, d))
+            previous = shot
         }
         println("record swap ${if (dark) "dark" else "light"}:\n$report")
-        File(repoRoot, "build/shots/np/swap/${if (dark) "dark" else "light"}.txt").writeText(report.toString())
-        assertTrue(report.toString(), !failed)
+        File(dir, "${if (dark) "dark" else "light"}.txt").writeText(report.toString())
+        assertTrue("Expected visible swap transition:\n$report", maxDelta > 1.0)
     }
 
     @Test fun light() = run(

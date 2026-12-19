@@ -2,6 +2,8 @@ package com.harmony.core.eq
 
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
+import com.harmony.core.model.ClarityStudio
+import com.harmony.core.model.StudioMode
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -83,6 +85,52 @@ class CustomEqAudioProcessorTest {
         collect()
         assertTrue(processor.isEnded)
         return out.toFloatArray()
+    }
+
+    @Test
+    fun studioAndLimiterDrainOnceAcrossRatesAndPartialFrames() {
+        processor.setEqEnabled(true)
+        for (rate in listOf(16000,44100,48000,96000,192000,384000)) {
+            for (mode in StudioMode.entries) {
+                processor.setStudio(ClarityStudio(mode = mode, recover = 65f, tame = 90f), true)
+                val format = AudioFormat(rate, 2, C.ENCODING_PCM_24BIT)
+                processor.configure(format)
+                for (frames in listOf(1,31,rate / 25 + 7)) {
+                    processor.flush()
+                    val out = runThrough(pcm24Sine(frames,rate,560.0,0.2), chunkBytes = 511)
+                    assertEquals("$mode at $rate Hz", frames * 2, out.size)
+                    assertTrue(out.all { it.isFinite() && abs(it) < 1f })
+                    if (frames > 31) assertTrue(out.any { abs(it) > 0.01f })
+                    assertFalse(processor.output.hasRemaining())
+                    val t = FloatArray(ClarityStudio.READOUT)
+                    assertTrue(processor.studioTelemetry(t))
+                    val ms = if (mode == StudioMode.Live) 2 else 21
+                    assertEquals((rate * ms + 500) / 1000, t[2].toInt())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun offAndNeutralHaveIdenticalFloatOutputWithTheSameManualEqAndLimiter() {
+        fun run(s: ClarityStudio, enabled: Boolean): FloatArray {
+            // A seek preserves the existing player's learned headroom. Use
+            // independent players to start each comparison at the same state.
+            processor.release()
+            processor = CustomEqAudioProcessor()
+            processor.setEqEnabled(true)
+            processor.setBandGain(3, 2f)
+            processor.setStudio(s, enabled)
+            processor.configure(AudioFormat(48000, 2, C.ENCODING_PCM_16BIT))
+            processor.flush()
+            return runThrough(pcm16Sine(17041,2,48000,510.0,0.12),chunkBytes=4096)
+        }
+        val raw = run(ClarityStudio(), false)
+        val neutral = run(ClarityStudio(bias = -99f, brighten = 80f), true)
+        org.junit.Assert.assertArrayEquals(raw, neutral, 0f)
+        val active = run(ClarityStudio(gainDb = 3f), true)
+        assertTrue(raw.indices.any { abs(active[it] - raw[it]) > 0.02f })
+        org.junit.Assert.assertArrayEquals(raw, run(ClarityStudio(gainDb = 3f), false), 0f)
     }
 
     @Test
@@ -203,10 +251,32 @@ class CustomEqAudioProcessorTest {
 
     @Test
     fun `bit-perfect mode leaves the audio alone`() {
+        processor.setEqEnabled(true)
+        processor.setStudio(ClarityStudio(recover = 200f, gainDb = 24f), true)
         processor.bitPerfectPassthrough = true
         processor.configure(AudioFormat(96_000, 2, C.ENCODING_PCM_24BIT))
         processor.flush()
         assertFalse(processor.isActive)
+    }
+
+    @Test
+    fun `flush applies pending Studio mode latency immediately`() {
+        val telemetry = FloatArray(ClarityStudio.READOUT)
+        processor.setEqEnabled(true)
+        processor.setStudio(ClarityStudio(classic = false, mode = StudioMode.Live), true)
+        processor.configure(AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
+        processor.flush()
+        assertTrue("expected studio telemetry after flush", processor.studioTelemetry(telemetry))
+        val liveLatency = telemetry[2].toInt()
+        assertEquals(StudioMode.Live.ordinal.toFloat(), telemetry[3], 0f)
+        assertTrue("expected Live latency ~96, got $liveLatency", liveLatency in 90..110)
+
+        processor.setStudio(ClarityStudio(classic = false, mode = StudioMode.Master), true)
+        processor.flush()
+        assertTrue("expected studio telemetry after second flush", processor.studioTelemetry(telemetry))
+        val masterLatency = telemetry[2].toInt()
+        assertEquals(StudioMode.Master.ordinal.toFloat(), telemetry[3], 0f)
+        assertTrue("expected Master latency > liveLatency ($liveLatency), got $masterLatency", masterLatency > liveLatency + 800)
     }
 
     private companion object {

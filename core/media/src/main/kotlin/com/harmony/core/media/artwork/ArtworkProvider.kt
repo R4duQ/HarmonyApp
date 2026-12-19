@@ -47,7 +47,11 @@ class ArtworkProvider : ContentProvider() {
 
     private val cacheLock = Any()
 
-    override fun onCreate(): Boolean = true
+    override fun onCreate(): Boolean {
+        // A separate listening build has its own files and authority.
+        context?.let { AUTHORITY = it.packageName + ".artwork" }
+        return true
+    }
 
     override fun getType(uri: Uri): String =
         if (uri.pathSegments.firstOrNull() == SEGMENT_VINYL) "image/png" else "image/jpeg"
@@ -285,7 +289,8 @@ class ArtworkProvider : ContentProvider() {
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
 
     companion object {
-        const val AUTHORITY = "com.harmony.app.artwork"
+        @Volatile var AUTHORITY = "com.harmony.app.artwork"
+            private set
         private const val SEGMENT_VINYL = "vinyl"
         private const val SEGMENT_ART = "art"
 

@@ -1,48 +1,84 @@
 package com.harmony.feature.equalizer
 
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.material3.MaterialTheme
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -50,18 +86,27 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.harmony.clarity.rememberSessionBypassed
 import com.harmony.core.datastore.SettingsRepository
+import com.harmony.core.model.ClarityStudio
 import com.harmony.core.model.EqClarity
-import com.harmony.core.model.EqSettings
 import com.harmony.core.model.EqPresets
+import com.harmony.core.model.EqSettings
+import com.harmony.core.model.StudioSession
 import com.harmony.core.ui.component.EditorialCircleButton
 import com.harmony.core.ui.component.EditorialPalette
 import com.harmony.core.ui.component.EditorialSwitch
 import com.harmony.core.ui.component.LocalFloatingChromeHeight
 import com.harmony.core.ui.component.bluePalette
+import com.harmony.core.ui.theme.Figtree
+import com.harmony.core.ui.theme.Room
+import com.harmony.core.ui.theme.RoomColors
+import com.harmony.core.ui.theme.RoomType
+import com.harmony.core.ui.theme.reducedMotion
+import com.harmony.domain.playback.ConnectController
 import com.harmony.domain.playback.EqLive
-import com.harmony.domain.playback.EqStatus
 import com.harmony.domain.playback.EqOutput
+import com.harmony.domain.playback.EqStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -73,20 +118,21 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.Locale
 import javax.inject.Inject
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * All writes go to the DataStore only; SettingsApplier pushes the change into
- * the live audio chain. The screen therefore reflects reality even if the
- * change was made elsewhere, and EQ state survives process death for free.
- *
- * The sliders are always the listener's own. What the engine plays on top of
- * them (Auto's live offsets, the tamers) is drawn live by
- * [WinampLiveEqualizerScreen] from the engine's telemetry, never stored.
+ * the live audio chain.
  */
 @HiltViewModel
 class EqualizerViewModel @Inject constructor(
     private val settings: SettingsRepository,
+    connect: ConnectController,
 ) : ViewModel() {
+    val output = connect.state
 
     val eq: StateFlow<EqSettings> = settings.settings.map { it.eq }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EqSettings())
@@ -123,12 +169,15 @@ class EqualizerViewModel @Inject constructor(
 
     fun setBitPerfect(on: Boolean) = update { it.copy(bitPerfectUsb = on) }
 
-    /** CLARITY LIVE; switching it on switches the equalizer on too. */
-    fun toggleClarity() = update { it.copy(clarity = !it.clarity, enabled = it.enabled || !it.clarity) }
+    /** The card displays effective state. If the main EQ was turned off,
+     * the first tap must restore Clarity even when its saved flag is true. */
+    fun toggleClarity() = update { it.copy(enabled = true, clarity = !(it.enabled && it.clarity)) }
 
     fun setClarityIntensity(value: Float) = update { it.copy(clarityIntensity = EqClarity.intensity(value)) }
 
     fun setClarityBalance(value: Float) = update { it.copy(clarityBalance = EqClarity.balance(value)) }
+
+    fun setStudio(studio: ClarityStudio) = update { it.copy(studio = studio.safe()) }
 
     private val updateMutex = Mutex()
 
@@ -143,225 +192,1044 @@ class EqualizerViewModel @Inject constructor(
 }
 
 // =====================================================================
-//  Screen
+//  Tile Definitions
 // =====================================================================
 
-/**
- * The equalizer: Harmony's native engine behind a Winamp face. The live
- * window ([WinampLiveEqualizerScreen]) on top, then what Auto does, the
- * presets, and how the engine keeps the sound clean on the device playing.
- */
+internal enum class EqTile(
+    val tag: String,
+    val title: String,
+    val originX: Float,
+    val originY: Float,
+) {
+    GRAPHIC_EQ("eq_tile_graphic", "Graphic EQ", 0.24f, 0.30f),
+    CLARITY("eq_tile_clarity", "Clarity", 0.76f, 0.30f),
+    AUTO_LIVE("eq_tile_auto", "Auto live", 0.24f, 0.68f),
+    OUTPUT("eq_tile_output", "Output", 0.76f, 0.68f),
+}
+
+// =====================================================================
+//  Screen Entry Point
+// =====================================================================
+
 @Composable
 fun EqualizerScreen(
-    /**
-     * Supplied once Equalizer stopped being a bottom-navigation destination.
-     * It is now pushed on top of Settings or Now Playing, so it needs a way
-     * back that isn't the system gesture alone. Null keeps the old
-     * chrome-less header for any caller that still shows it as a tab.
-     */
     onBack: (() -> Unit)? = null,
     viewModel: EqualizerViewModel = hiltViewModel(),
 ) {
     val eq by viewModel.eq.collectAsStateWithLifecycle()
     val status by viewModel.status.collectAsStateWithLifecycle()
-    val palette = bluePalette()
+    val output by viewModel.output.collectAsStateWithLifecycle()
 
-    Column(
-        Modifier
+    EqualizerContent(
+        eq = eq,
+        status = status,
+        receiver = output.active?.name,
+        onBack = onBack,
+        onSetEnabled = viewModel::setEnabled,
+        onToggleEq = viewModel::toggle,
+        onToggleAuto = viewModel::toggleAuto,
+        onBand = viewModel::setBand,
+        onApplyPreset = viewModel::applyPreset,
+        onFlat = viewModel::flat,
+        onSetBitPerfect = viewModel::setBitPerfect,
+        onToggleClarity = viewModel::toggleClarity,
+        onClarityIntensity = viewModel::setClarityIntensity,
+        onClarityBalance = viewModel::setClarityBalance,
+        onStudio = viewModel::setStudio,
+    )
+}
+
+@Composable
+internal fun EqualizerContent(
+    eq: EqSettings,
+    status: EqStatus,
+    receiver: String?,
+    onBack: (() -> Unit)?,
+    onSetEnabled: (Boolean) -> Unit,
+    onToggleEq: () -> Unit,
+    onToggleAuto: () -> Unit,
+    onBand: (Int, Float) -> Unit,
+    onApplyPreset: (String) -> Unit,
+    onFlat: () -> Unit,
+    onSetBitPerfect: (Boolean) -> Unit,
+    onToggleClarity: () -> Unit,
+    onClarityIntensity: (Float) -> Unit,
+    onClarityBalance: (Float) -> Unit,
+    onStudio: (ClarityStudio) -> Unit,
+    telemetry: LiveDspTelemetry = rememberLiveDspTelemetry(),
+    initialTile: EqTile? = null,
+) {
+    val room = Room
+    val palette = bluePalette()
+    val isReduced = reducedMotion
+    val haptics = LocalHapticFeedback.current
+    val sessionBypassed = rememberSessionBypassed()
+
+    var selectedTile by remember { mutableStateOf(initialTile) }
+    var lastTile by remember { mutableStateOf(initialTile) }
+    var studioOpen by remember { mutableStateOf(false) }
+
+    val modalProgress = remember { Animatable(if (initialTile != null) 1f else 0f) }
+    LaunchedEffect(selectedTile, isReduced) {
+        if (selectedTile != null) {
+            lastTile = selectedTile
+            if (isReduced) {
+                modalProgress.animateTo(1f, tween(120))
+            } else {
+                modalProgress.animateTo(1f, spring(dampingRatio = 0.84f, stiffness = 460f))
+            }
+        } else {
+            if (isReduced) {
+                modalProgress.animateTo(0f, tween(100))
+            } else {
+                modalProgress.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 560f))
+            }
+        }
+    }
+
+    val bgScale by animateFloatAsState(
+        targetValue = if (selectedTile != null && !isReduced) 0.94f else 1f,
+        animationSpec = if (isReduced) tween(100) else spring(dampingRatio = 0.86f, stiffness = 460f),
+        label = "eqBgScale",
+    )
+
+    BackHandler(enabled = selectedTile != null && !studioOpen) {
+        selectedTile = null
+    }
+
+    val openTile: (EqTile) -> Unit = { tile ->
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        lastTile = tile
+        selectedTile = tile
+    }
+
+    Box(
+        modifier = Modifier
             .fillMaxSize()
-            .background(palette.field)
+            .background(room.ground)
             .drawBehind {
-                // The header's glow: the section accent and a warm Winamp gold, fading into the page.
                 drawCircle(
                     Brush.radialGradient(
-                        listOf(palette.accent.copy(alpha = 0.22f), Color.Transparent),
-                        center = Offset(size.width * 0.15f, 0f),
-                        radius = size.width * 0.9f,
+                        listOf(room.amber.copy(alpha = if (room.isDark) 0.14f else 0.08f), Color.Transparent),
+                        center = Offset(size.width * 0.18f, 0f),
+                        radius = size.width * 0.85f,
                     ),
-                    radius = size.width * 0.9f,
-                    center = Offset(size.width * 0.15f, 0f),
+                    radius = size.width * 0.85f,
+                    center = Offset(size.width * 0.18f, 0f),
                 )
                 drawCircle(
                     Brush.radialGradient(
-                        listOf(WinampGold.copy(alpha = 0.14f), Color.Transparent),
-                        center = Offset(size.width * 0.95f, size.width * 0.15f),
-                        radius = size.width * 0.7f,
+                        listOf(room.slate.copy(alpha = if (room.isDark) 0.09f else 0.05f), Color.Transparent),
+                        center = Offset(size.width * 0.92f, size.height * 0.16f),
+                        radius = size.width * 0.65f,
                     ),
-                    radius = size.width * 0.7f,
-                    center = Offset(size.width * 0.95f, size.width * 0.15f),
+                    radius = size.width * 0.65f,
+                    center = Offset(size.width * 0.92f, size.height * 0.16f),
                 )
             },
     ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 22.dp, end = 20.dp, top = 14.dp, bottom = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        // ---- Base Screen: Header + Strip + 2×2 Square Bento Grid ----
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = bgScale
+                    scaleY = bgScale
+                }
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = LocalFloatingChromeHeight.current),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (onBack != null) {
-                EditorialCircleButton(
-                    onClick = onBack,
-                    contentDescription = "Back",
+            // Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 580.dp)
+                    .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onBack != null) {
+                    EditorialCircleButton(
+                        onClick = onBack,
+                        contentDescription = "Back",
+                        palette = palette,
+                        modifier = Modifier.padding(end = 14.dp),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = null,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "Equalizer",
+                        style = RoomType.display,
+                        color = room.ink,
+                    )
+                    Text(
+                        text = when {
+                            status.bitPerfect -> "Bit-perfect · DAC gets the file untouched"
+                            !eq.enabled -> "Off · music plays flat"
+                            sessionBypassed -> "Session bypassed · tap Clarity to restore"
+                            eq.clarity -> "Clarity · ${if (eq.studio.classic) "Classic" else eq.studio.mode.name}"
+                            eq.auto -> "Auto live · adaptive balance"
+                            else -> EqPresets.matching(eq.bandGainsDb)?.let { "Preset · $it" } ?: "Active · custom curve"
+                        },
+                        style = RoomType.bodySmall,
+                        color = if (eq.enabled || status.bitPerfect) room.ink else room.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                EditorialSwitch(
+                    checked = eq.enabled,
+                    onCheckedChange = onSetEnabled,
                     palette = palette,
-                    modifier = Modifier.padding(end = 14.dp),
+                    modifier = Modifier.testTag("eq_master_switch"),
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 580.dp)
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                // Live hardware & activity strip.
+                HardwareActivityStrip(
+                    eq = eq,
+                    status = status,
+                    telemetry = telemetry,
+                    room = room,
+                    onClick = { openTile(EqTile.OUTPUT) },
+                )
+
+                // Optional Session Bypassed quick-restore pill.
+                if (sessionBypassed) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(room.amberSoft)
+                            .border(1.dp, room.amber.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                            .clickable(role = Role.Button) {
+                                if (StudioSession.bypassed) StudioSession.toggle()
+                            }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            "Clarity session bypassed",
+                            style = RoomType.labelSmall,
+                            color = room.onAmberSoft,
+                        )
+                        Text(
+                            "Restore",
+                            style = RoomType.labelSmall,
+                            color = room.amberText,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(2.dp))
+
+                // 2×2 Square Bento Grid (2 top, 2 bottom).
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = null,
-                        modifier = Modifier.size(19.dp),
+                    GraphicEqTile(
+                        eq = eq,
+                        status = status,
+                        telemetry = telemetry,
+                        room = room,
+                        onClick = { openTile(EqTile.GRAPHIC_EQ) },
+                        modifier = Modifier.weight(1f).aspectRatio(1f),
+                    )
+                    ClarityTile(
+                        eq = eq,
+                        status = status,
+                        sessionBypassed = sessionBypassed,
+                        room = room,
+                        onClick = { openTile(EqTile.CLARITY) },
+                        modifier = Modifier.weight(1f).aspectRatio(1f),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    AutoLiveTile(
+                        eq = eq,
+                        status = status,
+                        room = room,
+                        onClick = { openTile(EqTile.AUTO_LIVE) },
+                        modifier = Modifier.weight(1f).aspectRatio(1f),
+                    )
+                    OutputTile(
+                        status = status,
+                        room = room,
+                        onClick = { openTile(EqTile.OUTPUT) },
+                        modifier = Modifier.weight(1f).aspectRatio(1f),
+                    )
+                }
+
+                Text(
+                    text = "Tap any square to zoom in and tune",
+                    style = RoomType.micro,
+                    color = room.muted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 6.dp, bottom = 12.dp),
+                )
+            }
+        }
+
+        // ---- Centered Origin-Aware Zoom-In Window ----
+        val activeTile = selectedTile ?: lastTile
+        val progress = modalProgress.value
+        if (activeTile != null && (selectedTile != null || progress > 0.01f)) {
+            ZoomedTileOverlay(
+                tile = activeTile,
+                progress = progress,
+                isReduced = isReduced,
+                eq = eq,
+                status = status,
+                receiver = receiver,
+                palette = palette,
+                room = room,
+                telemetry = telemetry,
+                onDismiss = { selectedTile = null },
+                onSetEnabled = onSetEnabled,
+                onToggleEq = onToggleEq,
+                onToggleAuto = onToggleAuto,
+                onBand = onBand,
+                onApplyPreset = onApplyPreset,
+                onFlat = onFlat,
+                onSetBitPerfect = onSetBitPerfect,
+                onToggleClarity = onToggleClarity,
+                onClarityIntensity = onClarityIntensity,
+                onClarityBalance = onClarityBalance,
+                onStudio = onStudio,
+                onOpenStudio = {
+                    if (eq.studio.classic) onStudio(eq.studio.copy(classic = false))
+                    studioOpen = true
+                },
+            )
+        }
+
+        if (studioOpen && !eq.studio.classic) {
+            StudioDialog(
+                eq = eq,
+                on = eq.enabled && eq.clarity && !status.bitPerfect,
+                bitPerfect = status.bitPerfect,
+                receiver = receiver,
+                palette = palette,
+                change = onStudio,
+                close = { studioOpen = false },
+            )
+        }
+    }
+}
+
+// =====================================================================
+//  Header Activity Strip
+// =====================================================================
+
+@Composable
+private fun HardwareActivityStrip(
+    eq: EqSettings,
+    status: EqStatus,
+    telemetry: LiveDspTelemetry,
+    room: RoomColors,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    val dotColor = when {
+        status.bitPerfect -> room.moss
+        eq.enabled -> room.amber
+        else -> room.faint
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(room.surface)
+            .border(1.dp, room.line, shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+        Text(
+            text = hardwareBadge(status),
+            style = RoomType.caption,
+            color = room.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        // Compact 8-bar real-time activity indicator reading frameTick directly.
+        Canvas(Modifier.width(34.dp).height(16.dp)) {
+            telemetry.frameTick.longValue
+            val barCount = 8
+            val gap = 1.8.dp.toPx()
+            val w = (size.width - gap * (barCount - 1)) / barCount
+            val barColor = if (eq.enabled && !status.bitPerfect) room.amber else room.faint
+            for (i in 0 until barCount) {
+                val idx = (i * telemetry.bars.size / barCount).coerceIn(0, telemetry.bars.lastIndex)
+                val level = if (telemetry.live) telemetry.bars[idx].coerceIn(0.15f, 1f) else 0.18f
+                val h = size.height * level
+                drawRoundRect(
+                    color = barColor.copy(alpha = if (telemetry.live) 0.9f else 0.35f),
+                    topLeft = Offset(i * (w + gap), size.height - h),
+                    size = Size(w, h),
+                    cornerRadius = CornerRadius(w / 2f),
+                )
+            }
+        }
+    }
+}
+
+// =====================================================================
+//  2×2 Square Bento Tiles
+// =====================================================================
+
+@Composable
+private fun BentoSquareTile(
+    tag: String,
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    badge: String,
+    active: Boolean,
+    accent: Color,
+    room: RoomColors,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    preview: @Composable () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && !reducedMotion) 0.965f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 700f),
+        label = "tilePressScale",
+    )
+    val shape = RoundedCornerShape(24.dp)
+    val surfaceTop = if (room.isDark) Color(0xFF241F1A) else Color(0xFFFFFFFF)
+    val surfaceBottom = if (room.isDark) Color(0xFF1A1612) else Color(0xFFF3EFE8)
+    val borderColor = if (active) accent.copy(alpha = 0.55f) else room.line
+
+    Column(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .shadow(
+                elevation = if (room.isDark) 6.dp else 4.dp,
+                shape = shape,
+                ambientColor = if (active) accent.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.10f),
+                spotColor = Color.Black.copy(alpha = if (room.isDark) 0.40f else 0.12f),
+            )
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(surfaceTop, surfaceBottom)))
+            .border(1.25.dp, borderColor, shape)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics { contentDescription = "$title, $subtitle" }
+            .testTag(tag)
+            .padding(13.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        // Top row: icon well + status pill
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (active) accent.copy(alpha = 0.16f) else room.raised)
+                    .border(1.dp, if (active) accent.copy(alpha = 0.35f) else room.line.copy(alpha = 0.6f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (active) accent else room.muted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Text(
+                text = badge,
+                fontFamily = Figtree,
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp,
+                color = if (active) accent else room.muted,
+                maxLines = 1,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (active) accent.copy(alpha = 0.14f) else room.raised)
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+            )
+        }
+
+        // Inset dark Room.record instrument preview
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(room.record)
+                .border(1.dp, room.line.copy(alpha = 0.35f), RoundedCornerShape(14.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            preview()
+        }
+
+        // Bottom title + 1-line summary + expand glyph
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = RoomType.title,
+                    color = room.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    style = RoomType.micro,
+                    color = room.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.OpenInFull,
+                contentDescription = null,
+                tint = room.faint,
+                modifier = Modifier.padding(bottom = 2.dp).size(13.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun GraphicEqTile(
+    eq: EqSettings,
+    status: EqStatus,
+    telemetry: LiveDspTelemetry,
+    room: RoomColors,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
+    val active = eq.enabled && !status.bitPerfect
+    val preset = EqPresets.matching(eq.bandGainsDb)
+    val subtitle = when {
+        status.bitPerfect -> "Bypassed"
+        !eq.enabled -> "Flat · 10 bands"
+        preset != null -> preset
+        else -> "Custom curve"
+    }
+    BentoSquareTile(
+        tag = EqTile.GRAPHIC_EQ.tag,
+        icon = Icons.Rounded.Equalizer,
+        title = EqTile.GRAPHIC_EQ.title,
+        subtitle = subtitle,
+        badge = if (active) "ON" else "OFF",
+        active = active,
+        accent = room.amberText,
+        room = room,
+        onClick = onClick,
+        modifier = modifier,
+    ) {
+        val gains = eq.bandGainsDb
+        val curveColor = if (active) room.recordLive else room.onRecordMuted.copy(alpha = 0.45f)
+        val gridLine = room.onRecord.copy(alpha = 0.14f)
+        val barColor = room.recordLive.copy(alpha = if (active) 0.28f else 0.10f)
+        Canvas(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp)) {
+            telemetry.frameTick.longValue
+            val mid = size.height / 2f
+            drawLine(gridLine, Offset(0f, mid), Offset(size.width, mid), strokeWidth = 1f)
+            // Subtle live spectrum backdrop
+            val bars = 12
+            val gap = 2.dp.toPx()
+            val bw = (size.width - gap * (bars - 1)) / bars
+            for (i in 0 until bars) {
+                val idx = (i * telemetry.bars.size / bars).coerceIn(0, telemetry.bars.lastIndex)
+                val level = if (telemetry.live) telemetry.bars[idx].coerceIn(0f, 1f) else 0f
+                val h = level * size.height * 0.72f
+                if (h > 1f) {
+                    drawRoundRect(barColor, Offset(i * (bw + gap), size.height - h), Size(bw, h), CornerRadius(2f))
+                }
+            }
+            // Smooth Catmull-Rom curve of the 10 sliders
+            val n = gains.size.coerceAtLeast(2)
+            val xs = FloatArray(n) { size.width * (it + 0.5f) / n }
+            val ys = FloatArray(n) {
+                mid - (gains[it] / EqSettings.MAX_GAIN_DB).coerceIn(-1f, 1f) * size.height * 0.36f
+            }
+            val path = Path().apply {
+                moveTo(xs[0], ys[0])
+                for (i in 0 until n - 1) {
+                    val i0 = (i - 1).coerceAtLeast(0)
+                    val i3 = (i + 2).coerceAtMost(n - 1)
+                    cubicTo(
+                        xs[i] + (xs[i + 1] - xs[i0]) / 6f, ys[i] + (ys[i + 1] - ys[i0]) / 6f,
+                        xs[i + 1] - (xs[i3] - xs[i]) / 6f, ys[i + 1] - (ys[i3] - ys[i]) / 6f,
+                        xs[i + 1], ys[i + 1],
                     )
                 }
             }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "Equalizer",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = palette.ink,
-                )
-                // What shapes the sound right now, named first, at reading size:
-                // the one thing to know at a glance while the music plays.
-                Text(
-                    when {
-                        status.bitPerfect -> "Active: Bit-perfect · the DAC gets the file untouched"
-                        !eq.enabled -> "Off · the music plays flat"
-                        eq.clarity -> "Active: Clarity Live · it sets every band as the song plays"
-                        eq.auto -> "Active: Auto · your curve, corrected live for this output"
-                        else -> "Active: your curve"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (eq.enabled || status.bitPerfect) palette.ink else palette.muted,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            EditorialSwitch(eq.enabled, viewModel::setEnabled, palette)
-        }
-
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = LocalFloatingChromeHeight.current)
-                .padding(horizontal = 16.dp),
-        ) {
-            WinampLiveEqualizerScreen(
-                eq = eq,
-                status = status,
-                onToggleEq = viewModel::toggle,
-                onToggleAuto = viewModel::toggleAuto,
-                onBand = viewModel::setBand,
-                onFlat = viewModel::flat,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(18.dp))
-            ClarityLiveCard(
-                eq = eq,
-                status = status,
-                onToggle = viewModel::toggleClarity,
-                onIntensity = viewModel::setClarityIntensity,
-                onBalance = viewModel::setClarityBalance,
-                palette = palette,
-            )
-            Spacer(Modifier.height(18.dp))
-            AutoCard(eq, status, viewModel, palette)
-            Spacer(Modifier.height(18.dp))
-            SectionTitle("Presets", "${EqPresets.ALL.size} curves for your sliders", palette)
-            Spacer(Modifier.height(10.dp))
-            PresetGallery(eq.bandGainsDb, viewModel::applyPreset)
-            Spacer(Modifier.height(18.dp))
-            SectionTitle("Clean output", status.output.label, palette)
-            Spacer(Modifier.height(10.dp))
-            SignalTiles(status, palette)
-            if (status.bitPerfectAvailable) {
-                Spacer(Modifier.height(10.dp))
-                BitPerfectRow(eq.bitPerfectUsb, status.bitPerfect, viewModel::setBitPerfect, palette)
-            }
-            Text(
-                "Ten bands from 31 Hz to 16 kHz, ±12 dB each, run by Harmony's own engine in 32-bit float at the " +
-                    "file's sample rate. Everything reacts to what the music sounds like right now: the preamp " +
-                    "takes only the headroom the boosted bands need for the energy actually in them, the high-pass " +
-                    "and the ceiling follow the output, and a soft saturator and a look-ahead limiter keep the sound " +
-                    "from ever clipping. Drag a slider, tap to jump, double-tap to centre. The white thumb is yours; " +
-                    "the glowing one is what plays.",
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                color = palette.muted,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 16.dp),
-            )
+            if (active) drawPath(path, curveColor.copy(alpha = 0.25f), style = Stroke(6.dp.toPx(), cap = StrokeCap.Round))
+            drawPath(path, curveColor, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
         }
     }
 }
 
-private val WinampGold = Color(0xFFE2B451)
-
-/** What AUTO LIVE does, and what it aims at on this output. */
 @Composable
-private fun AutoCard(eq: EqSettings, status: EqStatus, viewModel: EqualizerViewModel, palette: EditorialPalette) {
-    val on = eq.enabled && eq.auto
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(palette.accent.copy(alpha = if (on) 0.12f else 0.06f))
-            .border(1.dp, if (on) palette.accent.copy(alpha = 0.5f) else palette.line, RoundedCornerShape(18.dp))
-            .padding(16.dp),
+private fun ClarityTile(
+    eq: EqSettings,
+    status: EqStatus,
+    sessionBypassed: Boolean,
+    room: RoomColors,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
+    val active = eq.enabled && eq.clarity && !status.bitPerfect
+    val classic = eq.studio.classic
+    val badge = when {
+        sessionBypassed && active -> "BYPASS"
+        !active -> "OFF"
+        classic -> "CLASSIC"
+        else -> "STUDIO"
+    }
+    val subtitle = when {
+        status.bitPerfect -> "Paused"
+        !active -> "Adaptive balance"
+        sessionBypassed -> "Session bypassed"
+        classic -> "Int ${(eq.clarityIntensity * 100).roundToInt()}%"
+        else -> "R ${eq.studio.recover.roundToInt()} · T ${eq.studio.tame.roundToInt()}"
+    }
+    BentoSquareTile(
+        tag = EqTile.CLARITY.tag,
+        icon = Icons.Rounded.GraphicEq,
+        title = EqTile.CLARITY.title,
+        subtitle = subtitle,
+        badge = badge,
+        active = active,
+        accent = if (sessionBypassed && active) room.slate else room.amberText,
+        room = room,
+        onClick = onClick,
+        modifier = modifier,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Auto live", fontSize = 19.sp, lineHeight = 23.sp, fontWeight = FontWeight.Bold, color = palette.ink)
-                Text(
-                    when {
-                        on && eq.clarity -> "Resting while Clarity Live sets the bands"
-                        on -> "Aiming at: ${autoTarget(status.output)}"
-                        else -> "Off — the sliders play as set"
-                    },
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    color = palette.muted,
-                )
+        val recoverScale = if (active) {
+            if (classic) eq.clarityIntensity.coerceIn(0.25f, 1f) else (eq.studio.recover / 120f).coerceIn(0.2f, 1f)
+        } else 0.22f
+        val tameScale = if (active) {
+            if (classic) (1f - eq.clarityBalance * 0.4f).coerceIn(0.25f, 1f) else (eq.studio.tame / 120f).coerceIn(0.2f, 1f)
+        } else 0.18f
+        val recoverColor = if (active) room.recordLive else room.onRecordMuted.copy(alpha = 0.35f)
+        val tameColor = if (active) Color(0xFF9DBDF0) else room.onRecordMuted.copy(alpha = 0.22f)
+        val gridLine = room.onRecord.copy(alpha = 0.14f)
+        Canvas(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp)) {
+            val mid = size.height / 2f
+            drawLine(gridLine, Offset(0f, mid), Offset(size.width, mid), strokeWidth = 1f)
+            val steps = 40
+            val p1 = Path()
+            val p2 = Path()
+            for (i in 0..steps) {
+                val t = i / steps.toFloat()
+                val x = t * size.width
+                val env = sin(t * PI).toFloat()
+                val y1 = mid - sin(t * PI * 3.0).toFloat() * env * size.height * 0.36f * recoverScale
+                val y2 = mid + sin(t * PI * 2.5 + 0.8).toFloat() * env * size.height * 0.32f * tameScale
+                if (i == 0) {
+                    p1.moveTo(x, y1)
+                    p2.moveTo(x, y2)
+                } else {
+                    p1.lineTo(x, y1)
+                    p2.lineTo(x, y2)
+                }
             }
-            EditorialSwitch(on, { viewModel.toggleAuto() }, palette)
+            if (active) {
+                drawPath(p1, recoverColor.copy(alpha = 0.24f), style = Stroke(5.dp.toPx(), cap = StrokeCap.Round))
+            }
+            drawPath(p2, tameColor, style = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round))
+            drawPath(p1, recoverColor, style = Stroke(2.2.dp.toPx(), cap = StrokeCap.Round))
         }
-        // The how-it-works detail stays one tap away instead of a paragraph
-        // that pushes the controls down.
-        var howOpen by remember { mutableStateOf(false) }
-        androidx.compose.material3.TextButton(onClick = { howOpen = !howOpen }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp)) {
-            Text(if (howOpen) "Hide how Auto works" else "How Auto works", style = MaterialTheme.typography.labelLarge, color = palette.accent)
-        }
-        if (howOpen) Text(
-            "Auto listens to the music as it plays, in the ten bands, about every 1.2 seconds, and compares " +
-                "its balance with a target for the output. It lifts thin sub-bass and air by up to 4.5 dB and " +
-                "takes out boxy mid-bass and harsh upper mids by up to 4.5 dB, gliding on top of your sliders. " +
-                "In silence and quiet intros (under −42 dBFS) it holds still, so it never lifts noise. Heavy " +
-                "kicks pull the bass boost back and sharp sibilance the 4–8 kHz boost, within milliseconds. " +
-                "It never reads tags or genres.",
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.muted,
-        )
     }
 }
 
-private fun autoTarget(output: EqOutput): String = when (output) {
-    EqOutput.PHONE_SPEAKER -> "midrange-focused, no sub-bass lift (phone speaker)"
-    else -> "warm −4.5 dB/octave (${output.label.lowercase(Locale.ROOT)})"
+@Composable
+private fun AutoLiveTile(
+    eq: EqSettings,
+    status: EqStatus,
+    room: RoomColors,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
+    val active = eq.enabled && eq.auto && !status.bitPerfect
+    val resting = active && eq.clarity
+    val badge = when {
+        resting -> "RESTING"
+        active -> "AUTO"
+        else -> "OFF"
+    }
+    val subtitle = when {
+        resting -> "Yields to Clarity"
+        active -> if (status.output == EqOutput.PHONE_SPEAKER) "Midrange target" else "−4.5 dB/oct"
+        else -> "Spectral balance"
+    }
+    BentoSquareTile(
+        tag = EqTile.AUTO_LIVE.tag,
+        icon = Icons.Rounded.AutoAwesome,
+        title = EqTile.AUTO_LIVE.title,
+        subtitle = subtitle,
+        badge = badge,
+        active = active,
+        accent = if (resting) room.muted else room.slate,
+        room = room,
+        onClick = onClick,
+        modifier = modifier,
+    ) {
+        val isSpeaker = status.output == EqOutput.PHONE_SPEAKER
+        val strokeColor = if (active && !resting) Color(0xFF9DBDF0) else room.onRecordMuted.copy(alpha = 0.42f)
+        val gridLine = room.onRecord.copy(alpha = 0.14f)
+        Canvas(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
+            val mid = size.height / 2f
+            drawLine(gridLine, Offset(0f, mid), Offset(size.width, mid), strokeWidth = 1f)
+            val pts = if (isSpeaker) {
+                listOf(0.82f, 0.72f, 0.48f, 0.34f, 0.36f, 0.46f, 0.62f)
+            } else {
+                listOf(0.24f, 0.34f, 0.44f, 0.52f, 0.58f, 0.64f, 0.70f)
+            }
+            val xs = FloatArray(pts.size) { size.width * it / (pts.size - 1) }
+            val ys = FloatArray(pts.size) { size.height * pts[it] }
+            val path = Path().apply {
+                moveTo(xs[0], ys[0])
+                for (i in 0 until xs.size - 1) {
+                    val cx = (xs[i] + xs[i + 1]) / 2f
+                    cubicTo(cx, ys[i], cx, ys[i + 1], xs[i + 1], ys[i + 1])
+                }
+            }
+            if (active && !resting) {
+                drawPath(path, strokeColor.copy(alpha = 0.25f), style = Stroke(6.dp.toPx(), cap = StrokeCap.Round))
+            }
+            drawPath(path, strokeColor, style = Stroke(2.2.dp.toPx(), cap = StrokeCap.Round))
+            for (i in listOf(0, 3, 6)) {
+                drawCircle(
+                    color = if (active && !resting) strokeColor else room.onRecordMuted.copy(alpha = 0.4f),
+                    radius = 3.dp.toPx(),
+                    center = Offset(xs[i], ys[i]),
+                )
+            }
+        }
+    }
 }
 
-/**
- * Every preset as a little card with its curve, so they can be compared at a
- * glance. The one the sliders match glows gold.
- */
 @Composable
-private fun PresetGallery(gains: List<Float>, onPreset: (String) -> Unit) {
+private fun OutputTile(
+    status: EqStatus,
+    room: RoomColors,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
+    val icon = when (status.output) {
+        EqOutput.USB_DAC -> Icons.Rounded.Usb
+        EqOutput.BLUETOOTH -> Icons.Rounded.Bluetooth
+        EqOutput.WIRED_HEADPHONES -> Icons.Rounded.Headphones
+        EqOutput.PHONE_SPEAKER -> Icons.Rounded.Speaker
+    }
+    val rateText = when {
+        status.sampleRate <= 0 -> "--"
+        status.sampleRate % 1000 == 0 -> "${status.sampleRate / 1000} kHz"
+        else -> "${"%.1f".format(Locale.US, status.sampleRate / 1000.0)} kHz"
+    }
+    BentoSquareTile(
+        tag = EqTile.OUTPUT.tag,
+        icon = icon,
+        title = EqTile.OUTPUT.title,
+        subtitle = status.output.label,
+        badge = if (status.bitPerfect) "DIRECT" else "FLOAT",
+        active = status.bitPerfect,
+        accent = if (status.bitPerfect) room.moss else room.amberText,
+        room = room,
+        onClick = onClick,
+        modifier = modifier,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.padding(horizontal = 6.dp),
+        ) {
+            Text(
+                text = rateText,
+                style = RoomType.nameL.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                color = if (status.bitPerfect) room.moss else room.onRecord,
+                maxLines = 1,
+            )
+            Text(
+                text = if (status.bitPerfect) "Bit-perfect USB" else "32-bit float DSP",
+                fontFamily = Figtree,
+                fontSize = 10.sp,
+                lineHeight = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = room.onRecordMuted,
+                maxLines = 1,
+            )
+                Text(
+                    text = "${status.output.highPassHz} Hz · ${fmtMinus("%.1f".format(Locale.US, status.output.ceilingDb))} dB",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.sp,
+                    lineHeight = 12.sp,
+                    color = room.onRecordMuted.copy(alpha = 0.72f),
+                    maxLines = 1,
+                )
+        }
+    }
+}
+
+// =====================================================================
+//  Centered Zoom-In Modal Window
+// =====================================================================
+
+@Composable
+private fun ZoomedTileOverlay(
+    tile: EqTile,
+    progress: Float,
+    isReduced: Boolean,
+    eq: EqSettings,
+    status: EqStatus,
+    receiver: String?,
+    palette: EditorialPalette,
+    room: RoomColors,
+    telemetry: LiveDspTelemetry,
+    onDismiss: () -> Unit,
+    onSetEnabled: (Boolean) -> Unit,
+    onToggleEq: () -> Unit,
+    onToggleAuto: () -> Unit,
+    onBand: (Int, Float) -> Unit,
+    onApplyPreset: (String) -> Unit,
+    onFlat: () -> Unit,
+    onSetBitPerfect: (Boolean) -> Unit,
+    onToggleClarity: () -> Unit,
+    onClarityIntensity: (Float) -> Unit,
+    onClarityBalance: (Float) -> Unit,
+    onStudio: (ClarityStudio) -> Unit,
+    onOpenStudio: () -> Unit,
+) {
+    val maxHeightDp = (LocalConfiguration.current.screenHeightDp * 0.84f).dp
+    val clamped = progress.coerceIn(0f, 1f)
+
+    Box(Modifier.fillMaxSize()) {
+        // Scrim
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.56f * clamped))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+        )
+
+        // Centered zooming card
+        val windowShape = RoundedCornerShape(28.dp)
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 560.dp)
+                .heightIn(max = maxHeightDp)
+                .graphicsLayer {
+                    val s = if (isReduced) 1f else 0.72f + 0.28f * progress
+                    scaleX = s
+                    scaleY = s
+                    alpha = clamped
+                    transformOrigin = TransformOrigin(tile.originX, tile.originY)
+                }
+                .shadow(24.dp, windowShape, ambientColor = Color.Black, spotColor = Color.Black)
+                .clip(windowShape)
+                .background(room.surface)
+                .border(1.dp, room.line, windowShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .testTag("eq_modal_window"),
+        ) {
+            // Modal header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val (icon, subtitle) = when (tile) {
+                    EqTile.GRAPHIC_EQ -> Icons.Rounded.Equalizer to "10 bands · ±12 dB"
+                    EqTile.CLARITY -> Icons.Rounded.GraphicEq to (if (eq.studio.classic) "Classic · 24 bands" else "Studio · 40 bands")
+                    EqTile.AUTO_LIVE -> Icons.Rounded.AutoAwesome to (if (status.output == EqOutput.PHONE_SPEAKER) "Target: midrange" else "Target: −4.5 dB/oct")
+                    EqTile.OUTPUT -> when (status.output) {
+                        EqOutput.USB_DAC -> Icons.Rounded.Usb
+                        EqOutput.BLUETOOTH -> Icons.Rounded.Bluetooth
+                        EqOutput.WIRED_HEADPHONES -> Icons.Rounded.Headphones
+                        EqOutput.PHONE_SPEAKER -> Icons.Rounded.Speaker
+                    } to status.output.label
+                }
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(room.amberSoft),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, contentDescription = null, tint = room.amberText, modifier = Modifier.size(20.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(tile.title, style = RoomType.nameL, color = room.ink, maxLines = 1)
+                    Text(subtitle, style = RoomType.micro, color = room.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                when (tile) {
+                    EqTile.GRAPHIC_EQ -> EditorialSwitch(eq.enabled, onSetEnabled, palette)
+                    EqTile.CLARITY -> EditorialSwitch(
+                        checked = eq.enabled && eq.clarity && !status.bitPerfect,
+                        onCheckedChange = { if (!status.bitPerfect) onToggleClarity() },
+                        palette = palette,
+                        modifier = Modifier.testTag("eq_clarity_switch"),
+                    )
+                    EqTile.AUTO_LIVE -> EditorialSwitch(
+                        checked = eq.enabled && eq.auto,
+                        onCheckedChange = { onToggleAuto() },
+                        palette = palette,
+                        modifier = Modifier.testTag("eq_auto_switch"),
+                    )
+                    EqTile.OUTPUT -> Unit
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(room.raised)
+                        .border(1.dp, room.line, CircleShape)
+                        .clickable(role = Role.Button, onClick = onDismiss)
+                        .semantics { contentDescription = "Close" }
+                        .testTag("eq_modal_close"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = room.ink, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            Box(Modifier.fillMaxWidth().height(1.dp).background(room.line.copy(alpha = 0.7f)))
+
+            // Scrollable body
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                when (tile) {
+                    EqTile.GRAPHIC_EQ -> {
+                        LiveEqualizerPanel(
+                            eq = eq,
+                            status = status,
+                            telemetry = telemetry,
+                            onToggleEq = onToggleEq,
+                            onToggleAuto = onToggleAuto,
+                            onBand = onBand,
+                            onFlat = onFlat,
+                            showEqToggle = false,
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("Presets", style = RoomType.nameM, color = room.ink)
+                                Text("${EqPresets.ALL.size} curves", style = RoomType.micro, color = room.muted)
+                            }
+                            PresetGallery(eq.bandGainsDb, room, onApplyPreset)
+                        }
+                        Text(
+                            "Drag a band to adjust, tap to jump, double-tap to centre at 0 dB. The white marker is yours; the glowing one is what plays.",
+                            style = RoomType.bodySmall,
+                            color = room.muted,
+                        )
+                    }
+
+                    EqTile.CLARITY -> ClarityModalContent(
+                        eq = eq,
+                        status = status,
+                        onIntensity = onClarityIntensity,
+                        onBalance = onClarityBalance,
+                        onStudio = onStudio,
+                        onOpenStudio = onOpenStudio,
+                        receiver = receiver,
+                    )
+
+                    EqTile.AUTO_LIVE -> AutoModalContent(
+                        eq = eq,
+                        status = status,
+                        room = room,
+                    )
+
+                    EqTile.OUTPUT -> OutputModalContent(
+                        eq = eq,
+                        status = status,
+                        palette = palette,
+                        room = room,
+                        onSetBitPerfect = onSetBitPerfect,
+                    )
+                }
+            }
+        }
+    }
+}
+
+// =====================================================================
+//  Graphic EQ Modal: Preset Gallery
+// =====================================================================
+
+@Composable
+private fun PresetGallery(gains: List<Float>, room: RoomColors, onPreset: (String) -> Unit) {
     val current = EqPresets.matching(gains)
     val scroll = rememberScrollState()
     val density = LocalDensity.current
-    // Bring the preset in use into view, as the gallery opens and when it changes.
     LaunchedEffect(current) {
         val index = EqPresets.ALL.indexOfFirst { it.first == current }
-        if (index > 0) scroll.animateScrollTo(with(density) { ((118 + 10) * index - 40).dp.roundToPx() }.coerceAtLeast(0))
+        if (index > 0) scroll.animateScrollTo(with(density) { ((116 + 10) * index - 36).dp.roundToPx() }.coerceAtLeast(0))
     }
     Row(
-        Modifier.horizontalScroll(scroll).padding(horizontal = 2.dp),
+        Modifier.horizontalScroll(scroll),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         EqPresets.ALL.forEach { (name, preset) ->
@@ -369,21 +1237,20 @@ private fun PresetGallery(gains: List<Float>, onPreset: (String) -> Unit) {
             val shape = RoundedCornerShape(16.dp)
             Column(
                 Modifier
-                    .width(118.dp)
+                    .width(116.dp)
                     .clip(shape)
-                    .background(Brush.verticalGradient(listOf(Color(0xFF2B2B40), Color(0xFF14141C))))
-                    .border(if (selected) 2.dp else 1.dp, if (selected) WinampGold else Color(0xFF3A3A52), shape)
+                    .background(if (selected) room.amberSoft else room.raised)
+                    .border(if (selected) 1.5.dp else 1.dp, if (selected) room.amber else room.line, shape)
                     .clickable(role = Role.Button) { onPreset(name) }
+                    .testTag("eq_preset_$name")
                     .padding(10.dp),
             ) {
-                MiniCurve(preset, Modifier.fillMaxWidth().height(40.dp))
+                MiniCurve(preset, selected, room, Modifier.fillMaxWidth().height(40.dp))
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    name,
-                    fontSize = 12.sp,
-                    lineHeight = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (selected) WinampGold else Color(0xFFE6E4D8),
+                    text = name,
+                    style = RoomType.labelSmall,
+                    color = if (selected) room.onAmberSoft else room.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -392,15 +1259,14 @@ private fun PresetGallery(gains: List<Float>, onPreset: (String) -> Unit) {
     }
 }
 
-/** A preset's ten points joined by a smooth curve, on a tiny black display. */
 @Composable
-private fun MiniCurve(gains: List<Float>, modifier: Modifier) {
-    Canvas(modifier.clip(RoundedCornerShape(8.dp)).background(Color.Black)) {
+private fun MiniCurve(gains: List<Float>, selected: Boolean, room: RoomColors, modifier: Modifier) {
+    Canvas(modifier.clip(RoundedCornerShape(10.dp)).background(room.record)) {
         val mid = size.height / 2f
-        drawLine(Color(0xFF173D22), Offset(0f, mid), Offset(size.width, mid), strokeWidth = 1f)
+        drawLine(room.onRecord.copy(alpha = 0.14f), Offset(0f, mid), Offset(size.width, mid), strokeWidth = 1f)
         val n = gains.size
         val xs = FloatArray(n) { size.width * (it + 0.5f) / n }
-        val ys = FloatArray(n) { mid - (gains[it] / EqSettings.MAX_GAIN_DB).coerceIn(-1f, 1f) * size.height * 0.42f }
+        val ys = FloatArray(n) { mid - (gains[it] / EqSettings.MAX_GAIN_DB).coerceIn(-1f, 1f) * size.height * 0.40f }
         val path = Path().apply {
             moveTo(xs[0], ys[0])
             for (i in 0 until n - 1) {
@@ -415,90 +1281,319 @@ private fun MiniCurve(gains: List<Float>, modifier: Modifier) {
         }
         drawPath(
             path,
-            Brush.verticalGradient(listOf(Color(0xFFFF3B1F), Color(0xFFF2D21B), Color(0xFF2FD12F)), startY = 0f, endY = size.height),
+            if (selected) room.recordLive else room.onRecord.copy(alpha = 0.72f),
             style = Stroke(2.dp.toPx(), cap = StrokeCap.Round),
         )
     }
 }
 
-/** Four readouts: the high-pass and ceiling for this output, Auto's target, the device. */
+// =====================================================================
+//  Auto Live Modal Content
+// =====================================================================
+
 @Composable
-private fun SignalTiles(status: EqStatus, palette: EditorialPalette) {
+private fun AutoModalContent(
+    eq: EqSettings,
+    status: EqStatus,
+    room: RoomColors,
+) {
+    val on = eq.enabled && eq.auto && !status.bitPerfect
+    val resting = on && eq.clarity
+    val isSpeaker = status.output == EqOutput.PHONE_SPEAKER
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (on && !resting) room.amberSoft else room.raised)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(if (on && !resting) room.slate else room.faint),
+        )
+        Text(
+            text = when {
+                status.bitPerfect -> "Paused while Bit-perfect USB is active"
+                resting -> "Resting while Clarity sets the bands"
+                on -> "Listening · aiming at ${autoTarget(status.output)}"
+                else -> "Off · your sliders play unchanged"
+            },
+            style = RoomType.caption,
+            color = if (on && !resting) room.onAmberSoft else room.muted,
+        )
+    }
+
+    // Visual target curve with annotated spectral zones.
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(room.record)
+            .border(1.dp, room.line.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Canvas(Modifier.fillMaxWidth().height(126.dp)) {
+            val mid = size.height / 2f
+            drawLine(room.onRecord.copy(alpha = 0.14f), Offset(0f, mid), Offset(size.width, mid), strokeWidth = 1f)
+            val pts = if (isSpeaker) {
+                listOf(0.84f, 0.72f, 0.44f, 0.30f, 0.32f, 0.46f, 0.62f)
+            } else {
+                listOf(0.22f, 0.33f, 0.42f, 0.50f, 0.58f, 0.66f, 0.74f)
+            }
+            val xs = FloatArray(pts.size) { size.width * it / (pts.size - 1) }
+            val ys = FloatArray(pts.size) { size.height * pts[it] }
+            val path = Path().apply {
+                moveTo(xs[0], ys[0])
+                for (i in 0 until xs.size - 1) {
+                    val cx = (xs[i] + xs[i + 1]) / 2f
+                    cubicTo(cx, ys[i], cx, ys[i + 1], xs[i + 1], ys[i + 1])
+                }
+            }
+            val color = if (on && !resting) Color(0xFF9DBDF0) else room.onRecordMuted
+            if (on && !resting) {
+                drawPath(path, color.copy(alpha = 0.24f), style = Stroke(8.dp.toPx(), cap = StrokeCap.Round))
+            }
+            drawPath(path, color, style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round))
+            for (i in pts.indices) {
+                drawCircle(color, radius = if (i == 3) 4.dp.toPx() else 2.5.dp.toPx(), center = Offset(xs[i], ys[i]))
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            listOf("Sub-bass", "Mud", "Anchor", "Harsh", "Air").forEach { label ->
+                Text(label, style = RoomType.micro, color = room.onRecordMuted)
+            }
+        }
+    }
+
+    // 2×2 key behaviour tiles
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SignalTile("High-pass", "${status.output.highPassHz} Hz", "rumble the output can't play", palette, Modifier.weight(1f))
-            SignalTile("Ceiling", "%.2f dBFS".format(Locale.US, status.output.ceilingDb), "look-ahead limiter", palette, Modifier.weight(1f))
+            SignalTile("Window", "1.2 s", "slow tonal envelope", room, Modifier.weight(1f))
+            SignalTile("Gate", "−42 dBFS", "freezes in silence", room, Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SignalTile("Correction", "±4.5 dB", "glides over sliders", room, Modifier.weight(1f))
+            SignalTile("Tamer", "Fast duck", "kicks & sibilance", room, Modifier.weight(1f))
+        }
+    }
+
+    Text(
+        "Auto measures the live audio balance across ten bands without ever reading tags or genres. " +
+            "It gently lifts thin sub-bass and air, reduces boxy mid-bass and harshness, and pauses automatically during quiet intros.",
+        style = RoomType.bodySmall,
+        color = room.muted,
+    )
+}
+
+private fun fmtMinus(text: String): String = text.replace('-', '−')
+
+private fun autoTarget(output: EqOutput): String = when (output) {
+    EqOutput.PHONE_SPEAKER -> "midrange-focused, no sub-bass lift"
+    else -> "warm −4.5 dB/octave (${output.label.lowercase(Locale.ROOT)})"
+}
+
+// =====================================================================
+//  Output & Signal Path Modal Content
+// =====================================================================
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OutputModalContent(
+    eq: EqSettings,
+    status: EqStatus,
+    palette: EditorialPalette,
+    room: RoomColors,
+    onSetBitPerfect: (Boolean) -> Unit,
+) {
+    // Hardware path pill
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(room.record)
+            .border(1.dp, room.line.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = hardwareBadge(status),
+            fontFamily = FontFamily.Monospace,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (status.bitPerfect) room.moss else room.recordLive,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = status.outputName.ifBlank { "This device" },
+            style = RoomType.micro,
+            color = room.onRecordMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+
+    // 2×2 readout grid
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SignalTile("High-pass", "${status.output.highPassHz} Hz", "rumble filter", room, Modifier.weight(1f))
+            SignalTile("Ceiling", fmtMinus("%.2f dBFS".format(Locale.US, status.output.ceilingDb)), "look-ahead limiter", room, Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SignalTile(
                 "Auto target",
                 if (status.output == EqOutput.PHONE_SPEAKER) "Midrange" else "−4.5 dB/oct",
                 if (status.output == EqOutput.PHONE_SPEAKER) "no sub-bass lift" else "warm, full sub-bass",
-                palette,
+                room,
                 Modifier.weight(1f),
             )
-            SignalTile("Output", hardwareBadge(status).substringBefore(" •"), status.outputName.ifBlank { "this device" }, palette, Modifier.weight(1f))
+            SignalTile(
+                "Processing",
+                if (status.bitPerfect) "Direct" else "32-bit float",
+                if (status.bitPerfect) "EQ bypassed" else "internal headroom",
+                room,
+                Modifier.weight(1f),
+            )
+        }
+    }
+
+    // Bit-perfect USB control
+    if (status.bitPerfectAvailable) {
+        BitPerfectRow(eq.bitPerfectUsb, status.bitPerfect, onSetBitPerfect, palette, room)
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(room.raised)
+                .border(1.dp, room.line, RoundedCornerShape(16.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("Bit-perfect USB", style = RoomType.title, color = room.ink)
+            Text(
+                "Connect a compatible USB DAC on Android 14+ to send audio untouched, bypassing all DSP.",
+                style = RoomType.bodySmall,
+                color = room.muted,
+            )
+        }
+    }
+
+    // Visual DSP signal chain
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("SIGNAL PATH", style = RoomType.micro, color = room.muted, letterSpacing = 0.8.sp)
+        val steps = if (status.bitPerfect) {
+            listOf("Input PCM", "Direct USB", "DAC")
+        } else {
+            buildList {
+                add("Input")
+                add("High-pass")
+                add("Preamp")
+                if (eq.enabled && eq.clarity) add("Clarity") else if (eq.enabled) add("10-band EQ")
+                add("Limiter")
+                add(status.output.label)
+            }
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            steps.forEachIndexed { idx, step ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = step,
+                        style = RoomType.micro,
+                        color = if (idx == steps.lastIndex) room.amberText else room.ink,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (idx == steps.lastIndex) room.amberSoft else room.raised)
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    )
+                    if (idx < steps.lastIndex) {
+                        Text("→", style = RoomType.micro, color = room.faint)
+                    }
+                }
+            }
         }
     }
 }
 
-/** Android 14+ with a USB DAC: the choice between the EQ and an untouched signal. */
 @Composable
-private fun BitPerfectRow(wanted: Boolean, active: Boolean, onChange: (Boolean) -> Unit, palette: EditorialPalette) {
+private fun BitPerfectRow(
+    wanted: Boolean,
+    active: Boolean,
+    onChange: (Boolean) -> Unit,
+    palette: EditorialPalette,
+    room: RoomColors,
+) {
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(palette.accent.copy(alpha = 0.07f))
-            .border(1.dp, palette.line, RoundedCornerShape(16.dp))
+            .background(if (active) room.moss.copy(alpha = 0.12f) else room.raised)
+            .border(1.dp, if (active) room.moss.copy(alpha = 0.5f) else room.line, RoundedCornerShape(16.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text("Bit-perfect USB", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.ink)
+            Text("Bit-perfect USB", style = RoomType.title, color = room.ink)
             Text(
                 when {
-                    active -> "On: the DAC gets the file as it is; the EQ steps aside"
+                    active -> "On: the DAC gets the file untouched; the EQ steps aside"
                     wanted -> "This DAC or Android build doesn't offer it"
                     else -> "Send the file to the DAC untouched instead of equalizing it"
                 },
-                fontSize = 11.sp,
-                lineHeight = 14.sp,
-                color = palette.muted,
+                style = RoomType.micro,
+                color = room.muted,
             )
         }
-        EditorialSwitch(wanted, onChange, palette)
+        Spacer(Modifier.width(12.dp))
+        EditorialSwitch(
+            checked = wanted,
+            onCheckedChange = onChange,
+            palette = palette,
+            modifier = Modifier.testTag("eq_bit_perfect_switch"),
+        )
     }
 }
 
 @Composable
-private fun SectionTitle(title: String, detail: String, palette: EditorialPalette) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.Bottom) {
-        Text(title, fontSize = 19.sp, lineHeight = 23.sp, fontWeight = FontWeight.Bold, color = palette.ink, modifier = Modifier.weight(1f))
-        Text(detail, fontSize = 12.sp, lineHeight = 16.sp, color = palette.muted)
-    }
-}
-
-@Composable
-private fun SignalTile(label: String, value: String, detail: String, palette: EditorialPalette, modifier: Modifier) {
+private fun SignalTile(label: String, value: String, detail: String, room: RoomColors, modifier: Modifier) {
     Column(
         modifier
             .clip(RoundedCornerShape(16.dp))
-            .background(palette.accent.copy(alpha = 0.07f))
-            .border(1.dp, palette.line, RoundedCornerShape(16.dp))
+            .background(room.raised)
+            .border(1.dp, room.line, RoundedCornerShape(16.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        Text(label.uppercase(Locale.ROOT), fontSize = 10.sp, lineHeight = 13.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.SemiBold, color = palette.muted)
+        Text(
+            label.uppercase(Locale.ROOT),
+            style = RoomType.micro,
+            letterSpacing = 0.8.sp,
+            color = room.muted,
+            maxLines = 1,
+        )
         Text(
             value,
-            fontSize = 20.sp,
-            lineHeight = 25.sp,
-            fontWeight = FontWeight.Bold,
-            color = palette.ink,
+            style = RoomType.nameM.copy(fontFeatureSettings = "tnum"),
+            color = room.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 2.dp),
         )
-        Text(detail, fontSize = 11.sp, lineHeight = 14.sp, color = palette.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            detail,
+            style = RoomType.micro,
+            color = room.muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

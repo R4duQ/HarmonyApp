@@ -1,6 +1,11 @@
 package com.harmony.desktop.engine
 
 import com.harmony.desktop.dsp.ClaritySettings
+import com.harmony.core.model.ClarityStudio
+import com.harmony.core.model.StudioProcessor
+import com.harmony.core.model.StudioWave
+import com.harmony.core.model.StudioSession
+import com.harmony.desktop.dsp.WindowsClarity
 import com.harmony.desktop.dsp.WinampEqDesign
 import com.harmony.desktop.dsp.ClarityLayer
 import com.harmony.desktop.dsp.WinampFilterBank
@@ -46,6 +51,7 @@ data class EqConfig(
     val headroomDb: Float = 0f,
     /** Crossfeed for headphones: 0 off, 1 light, 2 medium, 3 strong. */
     val crossfeed: Int = 0,
+    val studio: ClarityStudio = ClarityStudio(),
 )
 
 /** The song to go straight on to when this one ends; [tag] comes back in [AudioEngine.onAdvanced]. */
@@ -75,6 +81,7 @@ class AudioEngine(
     val sampleRate: Int = 48_000,
 ) {
     val channels = 2
+    init { require(channels in 1..2) { "Unsupported channel count: $channels" } }
     // 32-bit samples inside, so a 24-bit file reaches the sound card whole.
     private val frameBytes = 4 * channels
 
@@ -112,6 +119,15 @@ class AudioEngine(
 
     @Volatile var eq: EqConfig = EqConfig()
         set(value) {
+            if (value.enabled && value.clarity && !value.studio.classic && studio == null &&
+                sampleRate in 8000..384000 && WindowsClarity.available
+            ) synchronized(dspLock) {
+                if (studio == null) {
+                    studio = StudioProcessor(sampleRate, channels, FRAMES_PER_CHUNK).also {
+                        it.reference.source = referenceWave
+                    }
+                }
+            }
             field = value
             winamp.setGains(value.winampGainsDb)
             tone.bassDb = value.bassDb
@@ -147,6 +163,28 @@ class AudioEngine(
     private val tone = ToneStage(sampleRate)
     private val parametric = ParametricStage(sampleRate)
     private var clarity: ClarityLayer? = null
+    @Volatile private var studio: StudioProcessor? = null
+    private var studioFrame = 0L
+    // Keep the original integers alongside the lookahead FIFO. Once the
+    // transition to Off has settled, a float round-trip would lose the low
+    // bits of 32-bit PCM, and buf itself already holds *newer* input.
+    private val originalLeft = IntArray(FRAMES_PER_CHUNK + (sampleRate * 0.021).toInt() + 4)
+    private val originalRight = IntArray(originalLeft.size)
+    private val originalIdle = BooleanArray(originalLeft.size)
+    private var tapWrite = 0
+    private var tapRead = 0
+    private var referenceWave: StudioWave? = null
+    @Volatile var referenceStatus: String = ""
+        private set
+    val referenceEnded: Boolean get() = studio?.reference?.ended == true
+
+    fun setReference(wave: StudioWave?, status: String) = synchronized(dspLock) {
+        referenceWave = wave
+        studio?.reference?.source = wave
+        referenceStatus = status
+    }
+
+    fun studioTelemetry(out: FloatArray): Boolean = studio?.poll(out) == true
     private val leveler = Leveler(sampleRate)
     private val spectrumTap = SpectrumTap(sampleRate)
     private var preamp = 1f
@@ -220,7 +258,7 @@ class AudioEngine(
             paused = !play
             basePositionMs = start
             trackStarted = false
-            synchronized(dspLock) { spectrumTap.clear() }
+            synchronized(dspLock) { spectrumTap.clear(); startClarity(start) }
             _state.value = EngineState(EngineStatus.LOADING, source, durationMs)
             pre = preload?.takeIf { it.upcoming.source == source && startMs <= 0 }
             if (pre != null) preload = null
@@ -283,6 +321,11 @@ class AudioEngine(
     /** Stops everything and lets go of the sound card (the app is closing). */
     fun shutdown() {
         stop()
+        synchronized(dspLock) {
+            studio?.close()
+            studio = null
+            referenceWave = null
+        }
         synchronized(lock) {
             sink?.close()
             sink = null
@@ -393,8 +436,8 @@ class AudioEngine(
                     }
                     val frames = nb / frameBytes
                     mix(buf, na / frameBytes, bufNext, frames, f)
-                    if (!process(gen, bufNext, frames)) return
-                    if (!writeAll(gen, out, bufNext, frames * frameBytes)) return
+                    val ready = process(gen, bufNext, frames)
+                    if (ready < 0 || !writeAll(gen, out, bufNext, ready * frameBytes)) return
                     decodedFrames += frames
                     f.doneFrames += frames
                     if (f.doneFrames >= f.totalFrames) {
@@ -426,6 +469,7 @@ class AudioEngine(
                         fail(gen, src, duration, error ?: "The song stopped coming")
                         return
                     }
+                    if (!drainClarity(gen, out, buf)) return
                     // Straight on to the next song, if there is one.
                     val next = nextStream(gen)
                     if (next != null) {
@@ -438,6 +482,7 @@ class AudioEngine(
                             current = nextStream
                             src = up.source
                             duration = up.durationMs
+                            synchronized(dspLock) { startClarity(0) }
                             // Its first frame is heard once the old song's tail has played out.
                             basePositionMs = 0
                             trackStartFrame = out.framesPlayed() + out.queuedFrames()
@@ -477,7 +522,8 @@ class AudioEngine(
                 // A length learned while playing (see setDuration).
                 if (duration <= 0) _state.value.takeIf { it.source == src }?.let { duration = it.durationMs }
                 val frames = n / frameBytes
-                if (!process(gen, buf, frames)) return
+                val readyFrames = process(gen, buf, frames)
+                if (readyFrames < 0) return
                 if (boundaryPending) {
                     synchronized(lock) {
                         if (gen != generation) return
@@ -491,7 +537,7 @@ class AudioEngine(
                     }
                     boundaryPending = false
                 }
-                if (!writeAll(gen, out, buf, frames * frameBytes)) return
+                if (!writeAll(gen, out, buf, readyFrames * frameBytes)) return
                 decodedFrames += frames
                 val decodedMs = startOffsetMs + decodedFrames * 1000L / sampleRate
                 if (!asked && duration > 0 && decodedMs >= duration - PRELOAD_AHEAD_MS) {
@@ -515,9 +561,12 @@ class AudioEngine(
                             }
                             src = up.source
                             duration = up.durationMs
-                            // The next song is heard from the first frame of the fade.
+                            // Previously buffered frames still belong to the outgoing song.
                             basePositionMs = 0
-                            trackStartFrame = out.framesPlayed() + out.queuedFrames()
+                            trackStartFrame = out.framesPlayed() + out.queuedFrames() + synchronized(dspLock) {
+                                startClarity(0, overlap = true)
+                                studio?.pending ?: 0
+                            }
                             _state.value = EngineState(if (paused) EngineStatus.PAUSED else EngineStatus.PLAYING, src, duration)
                         }
                         startOffsetMs = 0
@@ -700,38 +749,39 @@ class AudioEngine(
 
     // ---- The sound shaping ----------------------------------------------------------
 
-    /** Equalizer, tone, Clarity, even volume, volume and the soft limiter, in place on 32-bit PCM. */
-    private fun process(gen: Long, buf: ByteArray, frames: Int): Boolean = synchronized(dspLock) {
-        if (gen != generation) return false
+    /** Two passes allow one JNI call per buffer, after tone and before
+     * leveling. The returned count, not the decode count, clocks the sink. */
+    private fun process(gen: Long, buf: ByteArray, frames: Int): Int = synchronized(dspLock) {
+        if (gen != generation) return -1
         val cfg = eq
         val on = cfg.enabled && !bypass
         val targetPreamp = if (on) 10f.pow(cfg.winampPreampDb.coerceIn(-WinampEqDesign.MAX_DB, WinampEqDesign.MAX_DB) / 20f) else 1f
-        val cl = if (on && cfg.clarity) {
+        val cl = if (on && cfg.clarity && cfg.studio.classic && !StudioSession.bypassed) {
             (clarity ?: ClarityLayer(sampleRate, channels).also { clarity = it }).also { it.settings = cfg.claritySettings }
         } else {
-            if (!cfg.clarity) clarity = null
+            if (!cfg.clarity || !cfg.studio.classic) clarity = null
             null
         }
-        // The equalizer fades in and out over ~20 ms rather than switching.
+        val wanted = on && cfg.clarity && !cfg.studio.classic
+        val stage = studio?.takeIf { wanted || it.latency > 0 }
+        if (stage != null && stage.latency == 0) stage.startFrame(studioFrame)
         val targetShaping = if (on) 1f else 0f
         val paramActive = !bypass
         val paramIdle = parametric.idle(paramActive)
         val toneIdle = tone.idle(on)
         val level = on && cfg.leveling
-        val targetGain = volume * volume // a gentler curve for the slider
+        val targetGain = volume * volume
         if (!volumeInit) {
             volumeGain = targetGain
             volumeInit = true
         }
-        var i = 0
         var allUntouched = true
         for (f in 0 until frames) {
+            val i = f * frameBytes
             winamp.glide(EASE)
             preamp += (targetPreamp - preamp) * EASE
             shaping += (targetShaping - shaping) * EASE
-            volumeGain += (targetGain - volumeGain) * EASE
             var monoIn = 0f
-            var monoOut = 0f
             for (ch in 0 until channels) {
                 frameLr[ch] = Pcm32.get(buf, i + ch * 4) / FULL_SCALE
                 monoIn += frameLr[ch]
@@ -751,22 +801,81 @@ class AudioEngine(
                 }
                 cl.analyze(m / channels)
             }
-            val targetLevel = if (level) leveler.next((frameLr[0] + frameLr[1]) * 0.5f) else 1f
-            levelGain += (targetLevel - levelGain) * EASE
-            // Nothing shaping and full volume: the samples are left exactly as decoded.
-            val same = shaping < IDLE && abs(preamp - 1f) < IDLE && abs(levelGain - 1f) < IDLE && volumeGain > 1f - IDLE &&
-                paramIdle && toneIdle && cl == null
-            if (!same) allUntouched = false
-            for (ch in 0 until channels) {
-                val x = frameLr[ch] * levelGain
-                monoOut += x
-                if (!same) Pcm32.put(buf, i, (softLimit(x * volumeGain) * FULL_SCALE.toDouble()).toLong().coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt())
-                i += 4
+            val idle = shaping < IDLE && abs(preamp - 1f) < IDLE && paramIdle && toneIdle && cl == null
+            if (stage != null) {
+                for (ch in 0 until channels) stage.pcm.putFloat(i + ch * 4, frameLr[ch])
+                originalLeft[tapWrite] = Pcm32.get(buf, i)
+                originalRight[tapWrite] = if (channels > 1) Pcm32.get(buf, i + 4) else 0
+                originalIdle[tapWrite] = idle && !wanted
+                tapWrite = (tapWrite + 1) % originalLeft.size
+            } else {
+                if (!post(buf, f, monoIn / channels, level, targetGain, idle)) allUntouched = false
             }
-            spectrumTap.push(monoIn / channels, monoOut / channels, writtenTotal + f)
+        }
+        studioFrame += frames
+        if (stage != null) {
+            val count = stage.process(frames, cfg.studio, wanted, StudioSession.bypassed)
+            postStudio(stage, buf, count, level, targetGain)
+            count
+        } else {
+            untouched = allUntouched
+            frames
+        }
+    }
+
+    private fun post(buf: ByteArray, frame: Int, mono: Float, level: Boolean, targetGain: Float, idle: Boolean): Boolean {
+        volumeGain += (targetGain - volumeGain) * EASE
+        val targetLevel = if (level) leveler.next((frameLr[0] + frameLr[1]) * 0.5f) else 1f
+        levelGain += (targetLevel - levelGain) * EASE
+        val same = idle && abs(levelGain - 1f) < IDLE && volumeGain > 1f - IDLE
+        var monoOut = 0f
+        for (ch in 0 until channels) {
+            val x = frameLr[ch] * levelGain
+            monoOut += x
+            if (!same) Pcm32.put(buf, frame * frameBytes + ch * 4,
+                (softLimit(x * volumeGain) * FULL_SCALE.toDouble()).toLong().coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt())
+        }
+        spectrumTap.push(mono, monoOut / channels, writtenTotal + frame)
+        return same
+    }
+
+    private fun postStudio(stage: StudioProcessor, buf: ByteArray, frames: Int, level: Boolean, targetGain: Float) {
+        var allUntouched = frames > 0
+        for (i in 0 until frames) {
+            for (ch in 0 until channels) frameLr[ch] = stage.pcm.getFloat(i * frameBytes + ch * 4)
+            val l = originalLeft[tapRead]
+            val r = originalRight[tapRead]
+            val matchRight = channels < 2 || frameLr[1] == r / FULL_SCALE
+            val idle = originalIdle[tapRead] && frameLr[0] == l / FULL_SCALE && matchRight
+            val mono = if (channels > 1) (l / FULL_SCALE + r / FULL_SCALE) * 0.5f else l / FULL_SCALE
+            if (post(buf, i, mono, level, targetGain, idle)) {
+                Pcm32.put(buf, i * frameBytes, l)
+                if (channels > 1) Pcm32.put(buf, i * frameBytes + 4, r)
+            } else allUntouched = false
+            tapRead = (tapRead + 1) % originalLeft.size
         }
         untouched = allUntouched
-        true
+    }
+
+    private fun startClarity(ms: Long, overlap: Boolean = false) {
+        clarity = null
+        studioFrame = ms * sampleRate / 1000
+        if (!overlap) { tapRead = 0; tapWrite = 0 }
+        studio?.startFrame(studioFrame, overlap)
+    }
+
+    private fun drainClarity(gen: Long, out: PcmSink, buf: ByteArray): Boolean {
+        while (true) {
+            val n = synchronized(dspLock) {
+                if (gen != generation) return false
+                val stage = studio ?: return true
+                val count = stage.drain()
+                if (count == 0) return true
+                postStudio(stage, buf, count, eq.enabled && eq.leveling && !bypass, volume * volume)
+                count
+            }
+            if (!writeAll(gen, out, buf, n * frameBytes)) return false
+        }
     }
 
     private fun softLimit(x: Float): Float {

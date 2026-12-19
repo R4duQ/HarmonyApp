@@ -165,7 +165,7 @@ private fun valueOf(cell: EqCell, eq: EqConfig): String = when (cell) {
     EqCell.TONE -> "${dbText(eq.bassDb)} / ${dbText(eq.trebleDb)} dB"
     EqCell.WIDTH -> widthText(eq.width)
     EqCell.LEVEL -> if (eq.leveling) "On" else "Off"
-    EqCell.CLARITY -> if (!eq.clarity) "Off" else ClarityPreset.matching(eq.claritySettings)?.label ?: "Custom"
+    EqCell.CLARITY -> if (!eq.clarity) "Off" else if (eq.studio.classic) "Classic" else eq.studio.mode.name
 }
 
 /** PRESET / Rock, with the line under it: a click opens its controls. */
@@ -326,6 +326,9 @@ internal fun PresetEditor(app: DesktopApp, eq: EqConfig) {
 internal fun ClarityEditor(app: DesktopApp, eq: EqConfig) {
     val c = LocalHarmonyColors.current
     val s = eq.claritySettings
+    var open by remember { mutableStateOf(false) }
+    val available = com.harmony.desktop.dsp.WindowsClarity.available
+    val session = com.harmony.clarity.rememberSessionBypassed()
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             "A model of human hearing brings out what's covered up and holds back what pushes forward.",
@@ -334,6 +337,34 @@ internal fun ClarityEditor(app: DesktopApp, eq: EqConfig) {
         HarmonySwitch(eq.clarity, { app.setEq(eq.copy(enabled = eq.enabled || it, clarity = it)) }, Modifier.padding(start = 16.dp).testTag("clarity_on"))
     }
     if (!eq.clarity) return
+    FlowRow(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (session) PillButton("Session Bypassed · Restore", {
+            if (com.harmony.core.model.StudioSession.bypassed) com.harmony.core.model.StudioSession.toggle()
+        }, kind = PillKind.Primary, height = 38.dp, tag = "clarity_restore_session")
+        if (available) {
+            PillButton(if (eq.studio.classic) "Use Clarity Studio" else "Open Clarity Studio", {
+                if (eq.studio.classic) app.setEq(eq.copy(studio = eq.studio.copy(classic = false)))
+                open = true
+            }, kind = PillKind.Primary, height = 38.dp, tag = "clarity_open")
+        } else Text("Studio DLL unavailable · use Classic", color = c.muted, fontSize = 13.sp)
+        if (!eq.studio.classic) {
+            PillButton("Use Classic", { app.setEq(eq.copy(studio = eq.studio.copy(classic = true))) },
+                kind = PillKind.Surface, height = 38.dp, tag = "clarity_classic")
+        }
+    }
+    if (!eq.studio.classic) {
+        val studio = eq.studio
+        val mode = when {
+            session -> "Session Bypassed"
+            studio.bypass -> "Bypass"
+            !studio.hasCorrection -> "Neutral"
+            else -> studio.mode.name
+        }
+        Text("$mode  ·  Recover ${studio.recover.roundToInt()}%  ·  Tame ${studio.tame.roundToInt()}%  ·  Boost ${studio.boostDb} dB",
+            fontSize = 13.sp, color = c.muted, modifier = Modifier.padding(top = 10.dp))
+        if (open) StudioWindow(app, studio, c.dark) { open = false }
+        return
+    }
     val current = ClarityPreset.matching(s)
     FlowRow(Modifier.padding(top = 16.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         ClarityPreset.entries.forEach { p ->
@@ -344,7 +375,7 @@ internal fun ClarityEditor(app: DesktopApp, eq: EqConfig) {
     ToneRow("Tame", "${(s.tame * 100).roundToInt()}%", s.tame, 0f..1f, "clarity_tame") { app.setEq(eq.copy(claritySettings = s.copy(tame = (it * 100).roundToInt() / 100f))) }
     ToneRow("Bias", lean(s.bias, "Even", "Tame", "Recover"), s.bias, -1f..1f, "clarity_bias") { app.setEq(eq.copy(claritySettings = s.copy(bias = (it * 100).roundToInt() / 100f))) }
     ToneRow("Brighten", lean(s.brighten, "Neutral", "Darker", "Brighter"), s.brighten, -1f..1f, "clarity_brighten") { app.setEq(eq.copy(claritySettings = s.copy(brighten = (it * 100).roundToInt() / 100f))) }
-    ToneRow("Boost", "%+.1f dB".format(s.boostDb), s.boostDb, -ClaritySettings.MAX_BOOST_DB..ClaritySettings.MAX_BOOST_DB, "clarity_boost") { v ->
+    ToneRow("Gain", "%+.1f dB".format(s.boostDb), s.boostDb, -ClaritySettings.MAX_BOOST_DB..ClaritySettings.MAX_BOOST_DB, "clarity_boost") { v ->
         app.setEq(eq.copy(claritySettings = s.copy(boostDb = (v * 2).roundToInt() / 2f)))
     }
 }

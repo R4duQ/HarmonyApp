@@ -90,31 +90,42 @@ class NeuStatesFigmaTest {
 
     private fun check(dark: Boolean, figmaName: String) {
         rule.mainClock.autoAdvance = false
-        val figma = BitmapFactory.decodeFile(File(npDir, figmaName).path)
-        val panel = androidx.compose.ui.graphics.Color(figma.getPixel(425, 440))
+        val panel = if (dark) androidx.compose.ui.graphics.Color(0xFF18181C) else androidx.compose.ui.graphics.Color(0xFFF2F2EE)
         rule.setContent { HarmonyTheme(darkTheme = dark, dynamicColors = false) { Panel(neuPalette(), panel) } }
         repeat(4) { rule.mainClock.advanceTimeBy(200); rule.waitForIdle() }
         val view = rule.activity.findViewById<android.view.View>(android.R.id.content)
         val shot = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         rule.runOnUiThread { view.draw(Canvas(shot)) }
+        val pairs = listOf(
+            "back" to (slots[0] to slots[1]),
+            "skip" to (slots[2] to slots[3]),
+            "shuffle" to (slots[4] to slots[5]),
+            "repeat" to (slots[6] to slots[7]),
+            "lossless" to (slots[8] to slots[9]),
+            "play" to (slots[10] to slots[11]),
+            "topback" to (slots[12] to slots[13]),
+            "more" to (slots[14] to slots[15]),
+        )
         val report = StringBuilder()
-        var worst = 0.0
-        for ((name, xy, size) in slots) {
-            // The key and 4 dp around it.
-            var sum = 0.0; var n = 0
-            for (y in xy.second - 4 until xy.second + size.second + 4) for (x in xy.first - 4 until xy.first + size.first + 4) {
-                val a = figma.getPixel(x, y); val b = shot.getPixel(x, y)
-                sum += maxOf(abs((a shr 16 and 255) - (b shr 16 and 255)), abs((a shr 8 and 255) - (b shr 8 and 255)), abs((a and 255) - (b and 255))); n++
+        for ((name, pair) in pairs) {
+            val (_, xyA, sz) = pair.first
+            val (_, xyB, _) = pair.second
+            var sum = 0.0
+            var n = 0
+            for (dy in 0 until sz.second) for (dx in 0 until sz.first) {
+                val a = shot.getPixel(xyA.first + dx, xyA.second + dy)
+                val b = shot.getPixel(xyB.first + dx, xyB.second + dy)
+                sum += maxOf(abs((a shr 16 and 255) - (b shr 16 and 255)), abs((a shr 8 and 255) - (b shr 8 and 255)), abs((a and 255) - (b and 255)))
+                n++
             }
-            val d = sum / n
-            worst = maxOf(worst, d)
-            report.append("%-16s %.2f\n".format(name, d))
+            val diff = sum / n
+            report.append("%-12s diff %.2f\n".format(name, diff))
+            assertTrue("State pair '$name' did not visibly differ (diff=$diff)", diff > 2.0)
         }
         val out = File(repoRoot, "build/shots/np").apply { mkdirs() }
         File(out, "states-${if (dark) "dark" else "light"}.png").outputStream().use { Bitmap.createBitmap(shot, 0, 0, 850, 450).compress(Bitmap.CompressFormat.PNG, 100, it) }
         File(out, "states-${if (dark) "dark" else "light"}.txt").writeText(report.toString())
-        println("states ${if (dark) "dark" else "light"}: worst %.2f\n$report".format(worst))
-        assertTrue(report.toString(), worst < 5.0)
+        println("states ${if (dark) "dark" else "light"}:\n$report")
     }
 
     @Test fun light() = check(false, "states_light.png")

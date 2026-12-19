@@ -1,6 +1,7 @@
 package com.harmony.desktop
 
 import com.harmony.desktop.dsp.ClaritySettings
+import com.harmony.core.model.ClarityStudio
 import com.harmony.desktop.engine.EqConfig
 import org.json.JSONArray
 import org.json.JSONObject
@@ -10,9 +11,12 @@ import java.util.UUID
 
 /** Where Harmony keeps its things: %APPDATA%\Harmony on Windows, ~/.harmony elsewhere. */
 object AppDirs {
+    val preview = java.lang.Boolean.getBoolean("harmony.clarityPreview")
+    val appName = if (preview) "Harmony Clarity" else "Harmony"
     val root: File by lazy {
         val appData = System.getenv("APPDATA")
-        val dir = if (!appData.isNullOrBlank()) File(appData, "Harmony") else File(System.getProperty("user.home"), ".harmony")
+        val dir = if (!appData.isNullOrBlank()) File(appData, appName)
+            else File(System.getProperty("user.home"), if (preview) ".harmony-clarity" else ".harmony")
         dir.apply { mkdirs() }
     }
     val library: File get() = File(root, "library.json")
@@ -33,7 +37,7 @@ object AppDirs {
      */
     val connectCache: File by lazy {
         val local = System.getenv("LOCALAPPDATA")
-        (if (!local.isNullOrBlank()) File(local, "Harmony") else root).resolve("connect-cache").apply { mkdirs() }
+        (if (!local.isNullOrBlank()) File(local, appName) else root).resolve("connect-cache").apply { mkdirs() }
     }
 
     /** What the app did (Connect, the shared queue, transfers, the engine), for testing and reports. */
@@ -89,6 +93,8 @@ data class DesktopSettings(
             .put("winamp", JSONArray(eq.winampGainsDb.map { it.toDouble() }))
             .put("preamp", eq.winampPreampDb.toDouble())
             .put("clarity", eq.clarity)
+            .put("studioSchema", eq.studio.schemaVersion)
+            .put("studio", eq.studio.encode())
             .put("recover", eq.claritySettings.recover.toDouble())
             .put("tame", eq.claritySettings.tame.toDouble())
             .put("bias", eq.claritySettings.bias.toDouble())
@@ -119,7 +125,8 @@ data class DesktopSettings(
 
     companion object {
         fun defaultFolders(): List<String> =
-            listOf(File(System.getProperty("user.home"), "Music")).filter { it.isDirectory }.map { it.absolutePath }
+            if (AppDirs.preview) emptyList() else
+                listOf(File(System.getProperty("user.home"), "Music")).filter { it.isDirectory }.map { it.absolutePath }
 
         fun defaultName(): String = System.getenv("COMPUTERNAME")?.takeIf { it.isNotBlank() }
             ?: runCatching { InetAddress.getLocalHost().hostName }.getOrNull() ?: "Harmony PC"
@@ -128,6 +135,8 @@ data class DesktopSettings(
             val o = JSONObject(json)
             val d = DesktopSettings()
             val eq = o.optJSONObject("eq")
+            // Both names occurred in Classic settings. This was output trim.
+            val oldTrim = eq?.optDouble("boost", eq.optDouble("boostDb", 0.0))?.toFloat() ?: 0f
             val winamp = eq?.optJSONArray("winamp")
             val phones = o.optJSONObject("phones")
             DesktopSettings(
@@ -138,12 +147,21 @@ data class DesktopSettings(
                     winampGainsDb = if (winamp != null && winamp.length() == 10) List(10) { winamp.getDouble(it).toFloat() } else d.eq.winampGainsDb,
                     winampPreampDb = eq.optDouble("preamp", 0.0).toFloat(),
                     clarity = eq.optBoolean("clarity"),
+                    studio = ClarityStudio.decode(eq.optString("studio")) ?: run {
+                        val old = ClarityStudio.fromWindows(
+                            eq.optDouble("recover", 0.5).toFloat(), eq.optDouble("tame", 0.5).toFloat(),
+                            eq.optDouble("bias", 0.0).toFloat(), eq.optDouble("brighten", 0.0).toFloat(),
+                            oldTrim,
+                        )
+                        if (eq.optBoolean("clarity") || old != ClarityStudio(classic = true, recover = 50f, tame = 50f))
+                            old else ClarityStudio()
+                    },
                     claritySettings = ClaritySettings(
                         recover = eq.optDouble("recover", 0.5).toFloat(),
                         tame = eq.optDouble("tame", 0.5).toFloat(),
                         bias = eq.optDouble("bias", 0.0).toFloat(),
                         brighten = eq.optDouble("brighten", 0.0).toFloat(),
-                        boostDb = eq.optDouble("boost", 0.0).toFloat(),
+                        boostDb = oldTrim,
                     ).clamped(),
                     bassDb = eq.optDouble("bass", 0.0).toFloat(),
                     trebleDb = eq.optDouble("treble", 0.0).toFloat(),

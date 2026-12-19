@@ -12,6 +12,7 @@ on:
       - 'data/**'
       - 'domain/**'
       - 'feature/**'
+      - 'shared/clarity/**'
       - 'playback/**'
       - 'build-logic/**'
       - 'gradle/**'

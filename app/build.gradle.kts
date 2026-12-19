@@ -14,6 +14,7 @@ android {
         applicationId = "com.harmony.app"
         versionCode = 219
         versionName = "1.0"
+        manifestPlaceholders["harmonyLabel"] = "@string/app_name"
 
         // Optional single-ABI build: -PharmonyAbi=arm64-v8a
         //
@@ -116,6 +117,13 @@ android {
 
     buildTypes {
         debug {
+            // Optional side-by-side listening build. Never replace a signed install
+            // or open its preferences, private music cache or Room database.
+            if (providers.gradleProperty("harmonyPreview").orNull == "true") {
+                applicationIdSuffix = ".clarity"
+                versionNameSuffix = "-clarity"
+                manifestPlaceholders["harmonyLabel"] = "Harmony Clarity"
+            }
             ndk {
                 // Native debug symbols are a large share of a debug APK and
                 // are only useful for native crash symbolication, which

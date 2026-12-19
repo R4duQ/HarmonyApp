@@ -69,15 +69,19 @@ class RollingTimeShots {
             if (change == "0:59") { rule.mainClock.advanceTimeBy(400); frames += grab(); continue }
             repeat(6) { rule.mainClock.advanceTimeBy(48); frames += grab() }
         }
-        // While 0:41 rolls to 0:42, the "0:4" stays exactly as it was.
+        // While 0:41 rolls to 0:42, the "0:4" (2 digits * 26.4dp + colon 16dp) stays exactly as it was.
         val mid = frames[2]
         var moved = 0
-        for (y in 20 until 90) for (x in 24 until 24 + 3 * 33) if (before.getPixel(x, y) != mid.getPixel(x, y)) moved++
+        for (y in 36 until 86) for (x in 24 until 24 + 68) if (before.getPixel(x, y) != mid.getPixel(x, y)) moved++
+        // Verify the top lip above the digits ("ELAPSED" band is y=20..32) is completely unaffected mid-roll.
+        var labelDisturbed = 0
+        for (y in 20 until 33) for (x in 24 until 180) if (before.getPixel(x, y) != mid.getPixel(x, y)) labelDisturbed++
         val strip = Bitmap.createBitmap(200 * frames.size, 90, Bitmap.Config.ARGB_8888)
         val c = Canvas(strip)
         frames.forEachIndexed { i, f -> c.drawBitmap(f, (i * 200).toFloat(), 0f, null) }
         File(repoRoot, "build/shots/np").mkdirs()
         File(repoRoot, "build/shots/np/time-roll.png").outputStream().use { strip.compress(Bitmap.CompressFormat.PNG, 100, it) }
         assertTrue("$moved pixels of the steady digits changed mid-roll", moved == 0)
+        assertTrue("$labelDisturbed pixels in the ELAPSED label band changed mid-roll", labelDisturbed == 0)
     }
 }

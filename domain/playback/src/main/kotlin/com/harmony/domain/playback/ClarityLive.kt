@@ -16,6 +16,9 @@ fun interface ClarityTelemetrySource {
  * The engine publishes these through atomics, so any thread may poll.
  */
 object ClarityLive {
+    @Volatile var studio: ((FloatArray) -> Boolean)? = null
+    @Volatile var referenceStatus: String = ""
+    @Volatile var referenceEnded: (() -> Boolean)? = null
     @Volatile
     var source: ClarityTelemetrySource? = null
 

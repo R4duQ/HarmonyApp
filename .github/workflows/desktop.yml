@@ -12,6 +12,8 @@ on:
       - 'docs/DESKTOP-v1.0.md'
       - 'desktop/msix/**'
       - 'native/harmonywindow/**'
+      - 'native/harmonyeq/**'
+      - 'shared/clarity/**'
       - 'native/Cargo.toml'
       - 'native/Cargo.lock'
 
@@ -67,20 +69,22 @@ jobs:
           cp pt-x/platform-tools/NOTICE.txt desktop/resources/windows/ADB-NOTICE.txt
           ls -la desktop/resources/windows
 
-      - name: Native window frame (Rust)
+      - name: Native window frame and Clarity audio engine (Rust)
         # native/harmonywindow: rounded corners, Windows' animations and Snap for
         # the custom title bar. Its tests make real windows, so they run here.
         working-directory: native
         run: |
           set -euo pipefail
           cargo test -p harmonywindow --locked
-          cargo build -p harmonywindow --release --locked
+          cargo test --release --locked -p harmonyeq --features testing --test studio
+          cargo build -p harmonywindow -p harmonyeq --release --locked
           cp target/release/harmonywindow.dll ../desktop/resources/windows/
+          cp target/release/harmonyeq.dll ../desktop/resources/windows/
           ls -la ../desktop/resources/windows
 
       - name: Test
         # The engine and Connect tests, and the phone session's (the screenshot renders are for development).
-        run: ./gradlew -p desktop test --tests 'com.harmony.desktop.EngineAndConnectTest' --tests 'com.harmony.desktop.connect.ConnectLinkTest' --tests 'com.harmony.desktop.connect.SharedQueueDisplayTest' --tests 'com.harmony.desktop.connect.PcMediaTest' "-PffmpegDir=$(cygpath -w "$(pwd)/desktop/resources/windows")" --no-daemon --stacktrace
+        run: ./gradlew -p desktop test --tests '*Clarity*' --tests 'com.harmony.desktop.EngineAndConnectTest' --tests 'com.harmony.desktop.connect.ConnectLinkTest' --tests 'com.harmony.desktop.connect.SharedQueueDisplayTest' --tests 'com.harmony.desktop.connect.PcMediaTest' "-PffmpegDir=$(cygpath -w "$(pwd)/desktop/resources/windows")" --no-daemon --stacktrace
 
       - name: Build installers
         run: ./gradlew -p desktop createDistributable packageMsi packageExe "-PdesktopVersion=1.0.${{ github.run_number }}" --no-daemon --stacktrace

@@ -10,6 +10,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,6 +24,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -114,13 +116,26 @@ internal fun RollingText(
     forward: Boolean,
     durationMs: Int,
     modifier: Modifier = Modifier,
+    colonCell: Dp = cell * 0.62f,
+    cellHeight: Dp? = null,
 ) {
-    Row(modifier) {
+    val cleanStyle = style.copy(
+        letterSpacing = TextUnit.Unspecified,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+    )
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         val n = text.length
         for (fromRight in n - 1 downTo 0) {
             val ch = text[n - 1 - fromRight]
+            val w = if (ch == ':') colonCell else cell
             androidx.compose.runtime.key(fromRight) {
-                Box(Modifier.width(cell).clipToBounds(), contentAlignment = Alignment.TopStart) {
+                Box(
+                    Modifier
+                        .width(w)
+                        .then(if (cellHeight != null) Modifier.height(cellHeight) else Modifier)
+                        .clipToBounds(),
+                    contentAlignment = Alignment.Center,
+                ) {
                     AnimatedContent(
                         targetState = ch,
                         transitionSpec = {
@@ -128,16 +143,16 @@ internal fun RollingText(
                                 fadeIn(tween(0)) togetherWith fadeOut(tween(0))
                             } else {
                                 val dir = if (forward) 1 else -1
-                                val enter = slideInVertically(tween(durationMs, easing = FigmaEaseOut)) { h -> dir * h * 3 / 5 } +
+                                val enter = slideInVertically(tween(durationMs, easing = FigmaEaseOut)) { h -> dir * (h * 0.72f).toInt() } +
                                     fadeIn(tween(durationMs * 2 / 3, easing = FigmaEaseOut))
-                                val exit = slideOutVertically(tween(durationMs, easing = FigmaEaseOut)) { h -> -dir * h * 3 / 5 } +
+                                val exit = slideOutVertically(tween(durationMs, easing = FigmaEaseOut)) { h -> -dir * (h * 0.72f).toInt() } +
                                     fadeOut(tween(durationMs / 2, easing = FigmaEaseOut))
-                                enter togetherWith exit using SizeTransform(clip = true)
+                                enter togetherWith exit using SizeTransform(clip = false)
                             }
                         },
                         label = "time-digit",
                     ) { c ->
-                        Text(c.toString(), style = style.copy(letterSpacing = TextUnit.Unspecified), maxLines = 1, softWrap = false)
+                        Text(c.toString(), style = cleanStyle, maxLines = 1, softWrap = false)
                     }
                 }
             }

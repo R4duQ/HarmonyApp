@@ -86,7 +86,7 @@ fun main() {
         // animations, Snap. Without it, the window moves, resizes and maximizes itself.
         Window(
             onCloseRequest = { app.close(); exitApplication() },
-            title = "Harmony",
+            title = AppDirs.appName,
             state = state,
             visible = visible,
             undecorated = true,

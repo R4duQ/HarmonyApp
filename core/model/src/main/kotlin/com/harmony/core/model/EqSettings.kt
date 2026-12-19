@@ -26,16 +26,16 @@ data class EqSettings(
      */
     val bitPerfectUsb: Boolean = false,
     /**
-     * Clarity Live: 24 perceptual bands that each set themselves, live, from
-     * what the music sounds like at that moment (a model of hearing: what is
-     * covered up comes forward, what pushes forward is held back, loudness
-     * kept). Works while [enabled], in place of [auto]; the sliders apply on top.
+     * Enables one adaptive stage, either Studio or the original 24-band
+     * Classic profile. While enabled it suspends Auto without changing the
+     * stored preference. The ten manual bands still follow it.
      */
     val clarity: Boolean = false,
     /** Clarity's intensity, 0..1; 0.5 is the model's default. */
     val clarityIntensity: Float = EqClarity.DEFAULT_INTENSITY,
     /** −1 holds back more of what pushes forward, +1 brings out more of what is covered up. */
     val clarityBalance: Float = 0f,
+    val studio: ClarityStudio = ClarityStudio(),
 ) {
     companion object {
         const val BAND_COUNT = 10

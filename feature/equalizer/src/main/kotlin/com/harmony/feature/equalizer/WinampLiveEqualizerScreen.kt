@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -34,7 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -48,14 +48,16 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.ui.semantics.isTraversalGroup
-import androidx.compose.ui.semantics.setProgress
-import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -69,6 +71,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.harmony.core.model.EqSettings
+import com.harmony.core.ui.theme.Figtree
+import com.harmony.core.ui.theme.Room
+import com.harmony.core.ui.theme.RoomColors
+import com.harmony.core.ui.theme.RoomType
 import com.harmony.domain.playback.AudioLevels
 import com.harmony.domain.playback.EqOutput
 import com.harmony.domain.playback.EqStatus
@@ -77,24 +83,13 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * The live equalizer: one Canvas, redrawn at 60 fps from the native engine's
- * telemetry, with Winamp's buttons above it.
+ * The live 10-band equalizer, styled for Harmony's Listening Room.
  *
  * Each display frame (Choreographer.FrameCallback) polls the engine once
  * (AudioLevels.pollTelemetry: the effective band gains, the 32-bar FFT and
  * the live preamp) into arrays allocated once, then bumps [LiveDspTelemetry.frameTick].
  * Only DrawScope reads that tick, so the 60 fps loop redraws without ever
- * recomposing. The Canvas draws, back to front:
- *
- *  1. the 32-bar FFT spectrum with falling peak-hold dots;
- *  2. a smooth dashed curve through the listener's sliders and a glowing
- *     neon curve through what the engine actually plays (sliders plus Auto's
- *     live offsets, tamers included);
- *  3. ten sliders, each with the listener's thumb and a glowing "ghost" thumb
- *     at the live gain, joined by a delta bar (amber where Auto lifts, cyan
- *     where it cuts) that moves on its own as the engine calibrates the song.
- *
- * Drag a column to set its slider, tap to jump, double-tap to centre.
+ * recomposing.
  */
 @Composable
 fun WinampLiveEqualizerScreen(
@@ -107,41 +102,97 @@ fun WinampLiveEqualizerScreen(
     modifier: Modifier = Modifier,
 ) {
     val telemetry = rememberLiveDspTelemetry()
+    LiveEqualizerPanel(
+        eq = eq,
+        status = status,
+        telemetry = telemetry,
+        onToggleEq = onToggleEq,
+        onToggleAuto = onToggleAuto,
+        onBand = onBand,
+        onFlat = onFlat,
+        showEqToggle = true,
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun LiveEqualizerPanel(
+    eq: EqSettings,
+    status: EqStatus,
+    telemetry: LiveDspTelemetry,
+    onToggleEq: () -> Unit,
+    onToggleAuto: () -> Unit,
+    onBand: (index: Int, gainDb: Float) -> Unit,
+    onFlat: () -> Unit,
+    showEqToggle: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val room = Room
     val on = eq.enabled && !status.bitPerfect
-    val auto = on && eq.auto && !eq.clarity // Auto rests while Clarity Live runs
-    Column(modifier.skinWindow()) {
-        // Top bar: EQ ON, AUTO LIVE, the live preamp, FLAT.
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            LedButton("EQ ON", on, onToggleEq, if (on) "Equalizer on" else "Equalizer off")
-            LedButton("AUTO LIVE", auto, onToggleAuto, if (auto) "Auto live on" else "Auto live off")
-            PreampReadout(telemetry, Modifier.weight(1f).height(26.dp))
-            SkinButton("FLAT", onClick = onFlat)
+    val auto = on && eq.auto && !eq.clarity
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Console utility bar: optional EQ toggle, AUTO pill, live preamp readout, FLAT action.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (showEqToggle) {
+                ConsoleChip(
+                    label = "EQ",
+                    active = on,
+                    dotColor = if (on) room.amber else room.faint,
+                    onClick = onToggleEq,
+                    description = if (on) "Equalizer on" else "Equalizer off",
+                    modifier = Modifier.testTag("eq_console_toggle"),
+                )
+            }
+            ConsoleChip(
+                label = if (auto) "Auto on" else "Auto",
+                active = auto,
+                dotColor = if (auto) room.slate else room.faint,
+                onClick = onToggleAuto,
+                description = if (auto) "Auto live on" else "Auto live off",
+                modifier = Modifier.testTag("eq_console_auto"),
+            )
+            PreampReadout(
+                telemetry = telemetry,
+                room = room,
+                modifier = Modifier.weight(1f).height(34.dp),
+            )
+            ConsoleChip(
+                label = "Flat",
+                active = false,
+                dotColor = null,
+                onClick = onFlat,
+                description = "Reset all bands to zero",
+                modifier = Modifier.testTag("eq_flat_btn"),
+            )
         }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            hardwareBadge(status),
-            fontSize = 10.sp,
-            lineHeight = 13.sp,
-            letterSpacing = 1.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace,
-            color = Skin.Lcd,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .clip(RoundedCornerShape(5.dp))
-                .background(Skin.Display)
-                .border(1.dp, Skin.BevelDark, RoundedCornerShape(5.dp))
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-        )
-        Spacer(Modifier.height(10.dp))
+
+        // Hardware path readout pill inside the console when shown standalone.
+        if (showEqToggle) {
+            Text(
+                text = hardwareBadge(status),
+                style = RoomType.micro.copy(letterSpacing = 0.4.sp, fontFeatureSettings = "tnum"),
+                color = room.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(room.raised)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+
         LiveCanvas(
             userGains = eq.bandGainsDb,
             on = on,
             auto = auto,
             telemetry = telemetry,
+            room = room,
             onBand = onBand,
-            modifier = Modifier.fillMaxWidth().height(300.dp),
+            modifier = Modifier.fillMaxWidth().height(268.dp),
         )
     }
 }
@@ -246,22 +297,29 @@ private class PreampTextCache {
     var layout: TextLayoutResult? = null
 }
 
-/** The live preamp, drawn (not composed) so it follows the engine at 60 fps. */
+/** The live preamp readout pill, drawn (not composed) so it updates smoothly at 60 fps. */
 @Composable
-private fun PreampReadout(telemetry: LiveDspTelemetry, modifier: Modifier) {
+private fun PreampReadout(telemetry: LiveDspTelemetry, room: RoomColors, modifier: Modifier) {
     val measurer = rememberTextMeasurer()
-    val style = remember {
-        TextStyle(fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = Skin.Lcd)
+    val style = remember(room.ink, room.muted) {
+        TextStyle(
+            fontSize = 12.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.SemiBold,
+            fontFeatureSettings = "tnum",
+            color = room.ink,
+        )
     }
     val cache = remember(measurer, style) { PreampTextCache() }
+    val shape = remember { RoundedCornerShape(10.dp) }
     Canvas(
         modifier
-            .clip(RoundedCornerShape(5.dp))
-            .background(Skin.Display)
-            .border(1.dp, Skin.BevelDark, RoundedCornerShape(5.dp))
+            .clip(shape)
+            .background(room.raised)
+            .border(1.dp, room.line, shape)
             .semantics { contentDescription = "Live preamp" },
     ) {
-        telemetry.frameTick.longValue // redraw every frame
+        telemetry.frameTick.longValue
         val live = telemetry.live
         val tenths = if (live && telemetry.preampDb.isFinite()) (telemetry.preampDb * 10f).roundToInt() else Int.MIN_VALUE
         val layout = if (cache.layout == null || cache.lastLive != live || (live && cache.lastTenths != tenths)) {
@@ -272,7 +330,59 @@ private fun PreampReadout(telemetry: LiveDspTelemetry, modifier: Modifier) {
         } else {
             cache.layout!!
         }
-        drawText(layout, topLeft = Offset(8.dp.toPx(), (size.height - layout.size.height) / 2f))
+        drawText(
+            layout,
+            topLeft = Offset(
+                ((size.width - layout.size.width) / 2f).coerceAtLeast(8.dp.toPx()),
+                (size.height - layout.size.height) / 2f,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun ConsoleChip(
+    label: String,
+    active: Boolean,
+    dotColor: Color?,
+    onClick: () -> Unit,
+    description: String,
+    modifier: Modifier = Modifier,
+) {
+    val room = Room
+    val shape = RoundedCornerShape(10.dp)
+    val bg = if (active) room.amberSoft else room.raised
+    val fg = if (active) room.onAmberSoft else room.ink
+    val borderColor = if (active) room.amber.copy(alpha = 0.55f) else room.line
+    Row(
+        modifier = modifier
+            .height(34.dp)
+            .clip(shape)
+            .background(bg)
+            .border(1.dp, borderColor, shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description }
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (dotColor != null) {
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+        }
+        Text(
+            text = label,
+            fontFamily = Figtree,
+            fontSize = 12.sp,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = fg,
+            maxLines = 1,
+        )
     }
 }
 
@@ -288,14 +398,28 @@ private fun LiveCanvas(
     on: Boolean,
     auto: Boolean,
     telemetry: LiveDspTelemetry,
+    room: RoomColors,
     onBand: (Int, Float) -> Unit,
     modifier: Modifier,
 ) {
     val measurer = rememberTextMeasurer()
-    val labelStyle = remember {
-        TextStyle(fontSize = 9.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = Skin.Text)
+    val labelStyle = remember(room.onRecordMuted) {
+        TextStyle(
+            fontSize = 10.sp,
+            fontFamily = Figtree,
+            fontWeight = FontWeight.SemiBold,
+            fontFeatureSettings = "tnum",
+            color = room.onRecordMuted,
+        )
     }
-    val scaleStyle = remember { TextStyle(fontSize = 8.sp, fontFamily = FontFamily.Monospace, color = Skin.GridText) }
+    val scaleStyle = remember(room.onRecordMuted) {
+        TextStyle(
+            fontSize = 9.sp,
+            fontFamily = FontFamily.Monospace,
+            fontFeatureSettings = "tnum",
+            color = room.onRecordMuted.copy(alpha = 0.72f),
+        )
+    }
     val gridLayouts = remember(measurer, scaleStyle) {
         List(GRID_DBS.size) { idx ->
             val db = GRID_DBS[idx]
@@ -313,131 +437,145 @@ private fun LiveCanvas(
     val liveGains = remember { FloatArray(EqSettings.BAND_COUNT) }
     val curveYs = remember { FloatArray(EqSettings.BAND_COUNT) }
     val curvePath = remember { Path() }
-    val shape = remember { RoundedCornerShape(10.dp) }
+    val shape = remember { RoundedCornerShape(18.dp) }
+
+    val activeCurveColor = if (auto) Color(0xFF9DBDF0) else room.recordLive
+    val liftColor = room.recordLive
+    val cutColor = Color(0xFF9DBDF0)
+    val recordInk = room.onRecord
+    val grooveColor = room.onRecord.copy(alpha = 0.14f)
+    val gridColor = room.onRecord.copy(alpha = 0.08f)
+    val zeroLineColor = room.onRecord.copy(alpha = 0.18f)
+    val peakDotColor = room.onRecord.copy(alpha = 0.7f)
+
     Box(modifier) {
-    Spacer(
-        Modifier
-            .matchParentSize()
-            .clip(shape)
-            .background(Skin.Display)
-            .border(BorderStroke(1.dp, Skin.BevelDark), shape)
-            .clearAndSetSemantics {}
-            .pointerInput(Unit) { sliderGestures { band, db -> change(band, db) } }
-            .drawWithCache {
-                val geometry = Geometry(size.width, size.height, density)
-                val columnXs = FloatArray(EqSettings.BAND_COUNT) { geometry.columnX(it) }
-                val spectrumBrush = Brush.verticalGradient(
-                    listOf(Skin.Red.copy(alpha = 0.55f), Skin.Yellow.copy(alpha = 0.45f), Skin.Green.copy(alpha = 0.40f)),
-                    startY = geometry.top,
-                    endY = geometry.bottom,
-                )
-                val thumbBrush = Brush.verticalGradient(
-                    listOf(Skin.ThumbTop, Skin.ThumbBottom),
-                    startY = 0f,
-                    endY = geometry.thumbHalf * 2f,
-                )
-                val dashedStroke = Stroke(
-                    width = 1.5f * density,
-                    cap = StrokeCap.Round,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f * density, 5f * density)),
-                )
-                val solidStroke = Stroke(width = 2.6f * density, cap = StrokeCap.Round)
-                val glowOuterStroke = Stroke(width = 14f * density, cap = StrokeCap.Round)
-                val glowInnerStroke = Stroke(width = 8f * density, cap = StrokeCap.Round)
-                onDrawBehind {
-                    telemetry.frameTick.longValue // the only state read: a new frame redraws, nothing recomposes
-                    val isOn = currentOn
-                    val isAuto = currentAuto
-                    val u = currentUser
-                    drawGrid(geometry, gridLayouts)
-                    drawSpectrum(geometry, telemetry, spectrumBrush)
-                    // What plays: the engine's live gains when it answers, else the sliders as set.
-                    for (i in 0 until EqSettings.BAND_COUNT) {
-                        liveGains[i] = when {
-                            telemetry.live -> telemetry.effectiveGains[i]
-                            isOn -> u[i]
-                            else -> 0f
+        Spacer(
+            Modifier
+                .matchParentSize()
+                .clip(shape)
+                .background(room.record)
+                .border(BorderStroke(1.dp, room.line.copy(alpha = 0.55f)), shape)
+                .clearAndSetSemantics {}
+                .pointerInput(Unit) { sliderGestures { band, db -> change(band, db) } }
+                .drawWithCache {
+                    val geometry = Geometry(size.width, size.height, density)
+                    val columnXs = FloatArray(EqSettings.BAND_COUNT) { geometry.columnX(it) }
+                    val spectrumBrush = Brush.verticalGradient(
+                        listOf(
+                            room.recordLive.copy(alpha = 0.52f),
+                            room.recordLive.copy(alpha = 0.24f),
+                            room.moss.copy(alpha = 0.12f),
+                        ),
+                        startY = geometry.top,
+                        endY = geometry.bottom,
+                    )
+                    val thumbBrush = Brush.verticalGradient(
+                        listOf(Color(0xFFFBF6EE), Color(0xFFD5C8B8)),
+                        startY = 0f,
+                        endY = geometry.thumbHalf * 2f,
+                    )
+                    val dashedStroke = Stroke(
+                        width = 1.4f * density,
+                        cap = StrokeCap.Round,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f * density, 5f * density)),
+                    )
+                    val solidStroke = Stroke(width = 2.4f * density, cap = StrokeCap.Round)
+                    val glowOuterStroke = Stroke(width = 13f * density, cap = StrokeCap.Round)
+                    val glowInnerStroke = Stroke(width = 7f * density, cap = StrokeCap.Round)
+                    onDrawBehind {
+                        telemetry.frameTick.longValue
+                        val isOn = currentOn
+                        val u = currentUser
+                        drawGrid(geometry, gridLayouts, gridColor, zeroLineColor)
+                        drawSpectrum(geometry, telemetry, spectrumBrush, peakDotColor)
+                        for (i in 0 until EqSettings.BAND_COUNT) {
+                            liveGains[i] = when {
+                                telemetry.live -> telemetry.effectiveGains[i]
+                                isOn -> u[i]
+                                else -> 0f
+                            }
+                        }
+                        drawCurve(
+                            g = geometry,
+                            xs = columnXs,
+                            ys = curveYs,
+                            path = curvePath,
+                            gains = u,
+                            color = recordInk.copy(alpha = if (isOn) 0.56f else 0.25f),
+                            stroke = dashedStroke,
+                            glow = false,
+                            glowOuterStroke = glowOuterStroke,
+                            glowInnerStroke = glowInnerStroke,
+                        )
+                        drawCurve(
+                            g = geometry,
+                            xs = columnXs,
+                            ys = curveYs,
+                            path = curvePath,
+                            gains = liveGains,
+                            color = if (isOn) activeCurveColor else recordInk.copy(alpha = 0.25f),
+                            stroke = solidStroke,
+                            glow = isOn,
+                            glowOuterStroke = glowOuterStroke,
+                            glowInnerStroke = glowInnerStroke,
+                        )
+                        for (i in 0 until EqSettings.BAND_COUNT) {
+                            drawSlider(
+                                g = geometry,
+                                i = i,
+                                user = u[i],
+                                live = liveGains[i],
+                                on = isOn,
+                                grooveColor = grooveColor,
+                                liftColor = liftColor,
+                                cutColor = cutColor,
+                                thumbBrush = thumbBrush,
+                                notchColor = room.record.copy(alpha = 0.55f),
+                            )
+                        }
+                        val labelTop = size.height - geometry.labelHeight + 2f
+                        for (i in 0 until EqSettings.BAND_COUNT) {
+                            val layout = bandLayouts[i]
+                            drawText(
+                                layout,
+                                topLeft = Offset(columnXs[i] - layout.size.width / 2f, labelTop),
+                            )
                         }
                     }
-                    drawCurve(
-                        g = geometry,
-                        xs = columnXs,
-                        ys = curveYs,
-                        path = curvePath,
-                        gains = u,
-                        color = Skin.Text.copy(alpha = if (isOn) 0.75f else 0.3f),
-                        stroke = dashedStroke,
-                        glow = false,
-                        glowOuterStroke = glowOuterStroke,
-                        glowInnerStroke = glowInnerStroke,
-                    )
-                    drawCurve(
-                        g = geometry,
-                        xs = columnXs,
-                        ys = curveYs,
-                        path = curvePath,
-                        gains = liveGains,
-                        color = if (isAuto) Neon.Cyan else Neon.Amber,
-                        stroke = solidStroke,
-                        glow = isOn,
-                        glowOuterStroke = glowOuterStroke,
-                        glowInnerStroke = glowInnerStroke,
-                    )
-                    for (i in 0 until EqSettings.BAND_COUNT) {
-                        drawSlider(geometry, i, u[i], liveGains[i], isOn, thumbBrush)
-                    }
-                    val labelTop = size.height - geometry.labelHeight + 2f
-                    for (i in 0 until EqSettings.BAND_COUNT) {
-                        val layout = bandLayouts[i]
-                        drawText(
-                            layout,
-                            topLeft = Offset(columnXs[i] - layout.size.width / 2f, labelTop),
-                        )
-                    }
-                }
-            },
-    )
-    // The sliders are drawn, so TalkBack gets ten real ones laid over the
-    // same columns (accessibility A21): each is named by its frequency, says
-    // its gain, and moves one decibel per step. Invisible, and they take no
-    // touches, so the screen looks and works exactly as before.
-    Row(
-        Modifier.matchParentSize().padding(start = 26.dp, end = 6.dp).semantics { isTraversalGroup = true },
-    ) {
-        for (i in 0 until EqSettings.BAND_COUNT) {
-            val db = user[i]
-            Box(
-                Modifier.weight(1f).fillMaxHeight().semantics {
-                    contentDescription = bandName(EqSettings.BAND_LABELS[i])
-                    stateDescription = "${if (db > 0f) "plus " else if (db < 0f) "minus " else ""}${"%.0f".format(Locale.US, abs(db))} decibels"
-                    progressBarRangeInfo = androidx.compose.ui.semantics.ProgressBarRangeInfo(db, -MAX_DB..MAX_DB, steps = (2 * MAX_DB).toInt() - 1)
-                    setProgress { target ->
-                        change(i, kotlin.math.round(target).coerceIn(-MAX_DB, MAX_DB))
-                        true
-                    }
                 },
-            )
+        )
+        // Accessible slider overlay for TalkBack.
+        Row(
+            Modifier.matchParentSize().padding(start = 30.dp, end = 8.dp).semantics { isTraversalGroup = true },
+        ) {
+            for (i in 0 until EqSettings.BAND_COUNT) {
+                val db = user[i]
+                Box(
+                    Modifier.weight(1f).fillMaxHeight().semantics {
+                        contentDescription = bandName(EqSettings.BAND_LABELS[i])
+                        stateDescription = "${if (db > 0f) "plus " else if (db < 0f) "minus " else ""}${"%.0f".format(Locale.US, abs(db))} decibels"
+                        progressBarRangeInfo = ProgressBarRangeInfo(db, -MAX_DB..MAX_DB, steps = (2 * MAX_DB).toInt() - 1)
+                        setProgress { target ->
+                            change(i, kotlin.math.round(target).coerceIn(-MAX_DB, MAX_DB))
+                            true
+                        }
+                    },
+                )
+            }
         }
-    }
     }
 }
 
-/** "1K" read as "1 kilohertz", "62" as "62 hertz". */
 private fun bandName(label: String): String =
     if (label.endsWith("K")) "${label.dropLast(1)} kilohertz" else "$label hertz"
 
-private object Neon {
-    val Cyan = Color(0xFF00E5FF)
-    val Amber = Color(0xFFFFB300)
-}
-
 /** Where things go on the canvas. */
 private class Geometry(val width: Float, val height: Float, density: Float) {
-    val left = 26f * density
-    val right = 6f * density
-    val labelHeight = 16f * density
-    val top = 10f * density
-    val bottom = height - labelHeight - 8f * density
+    val left = 30f * density
+    val right = 8f * density
+    val labelHeight = 18f * density
+    val top = 14f * density
+    val bottom = height - labelHeight - 10f * density
     val columnWidth = (width - left - right) / EqSettings.BAND_COUNT
     val thumbHalf = 6f * density
 
@@ -447,41 +585,55 @@ private class Geometry(val width: Float, val height: Float, density: Float) {
     fun columnAt(x: Float) = ((x - left) / columnWidth).toInt().coerceIn(0, EqSettings.BAND_COUNT - 1)
 }
 
-private fun DrawScope.drawGrid(g: Geometry, gridLayouts: List<TextLayoutResult>) {
+private fun DrawScope.drawGrid(
+    g: Geometry,
+    gridLayouts: List<TextLayoutResult>,
+    gridColor: Color,
+    zeroLineColor: Color,
+) {
     for (idx in GRID_DBS.indices) {
         val db = GRID_DBS[idx]
         val y = g.yFor(db)
         drawLine(
-            if (db == 0f) Skin.Grid else Skin.Grid.copy(alpha = 0.55f),
-            Offset(g.left, y), Offset(g.width - g.right, y),
+            color = if (db == 0f) zeroLineColor else gridColor,
+            start = Offset(g.left, y),
+            end = Offset(g.width - g.right, y),
             strokeWidth = if (db == 0f) 1.5f else 1f,
         )
         val label = gridLayouts[idx]
-        drawText(label, topLeft = Offset(2f, y - label.size.height / 2f))
+        drawText(label, topLeft = Offset(5.dp.toPx(), y - label.size.height / 2f))
     }
 }
 
-/** The 32-bar spectrum in the background, green to red by height, with peak-hold dots. */
-private fun DrawScope.drawSpectrum(g: Geometry, t: LiveDspTelemetry, brush: Brush) {
+private fun DrawScope.drawSpectrum(
+    g: Geometry,
+    t: LiveDspTelemetry,
+    brush: Brush,
+    peakDotColor: Color,
+) {
     val bars = t.bars.size
-    val gap = 1.5f * density
+    val gap = 2f * density
     val w = (g.width - g.left - g.right - gap * (bars - 1)) / bars
     val span = g.bottom - g.top
+    val corner = CornerRadius(w * 0.35f)
     for (i in 0 until bars) {
         val x = g.left + i * (w + gap)
         val h = t.bars[i].coerceIn(0f, 1f) * span
-        if (h > 0.5f) drawRect(brush, Offset(x, g.bottom - h), Size(w, h))
+        if (h > 0.5f) {
+            drawRoundRect(brush, Offset(x, g.bottom - h), Size(w, h), cornerRadius = corner)
+        }
         val peak = t.peaks[i].coerceIn(0f, 1f)
         if (peak > 0.01f) {
-            drawRect(Color(0xFFD8D8E8).copy(alpha = 0.8f), Offset(x, g.bottom - peak * span - 2f * density), Size(w, 1.5f * density))
+            drawRoundRect(
+                peakDotColor,
+                Offset(x, g.bottom - peak * span - 2f * density),
+                Size(w, 1.5f * density),
+                cornerRadius = CornerRadius(density),
+            )
         }
     }
 }
 
-/**
- * A smooth curve through the ten band points: Catmull-Rom turned into cubic
- * Béziers, so it passes through every point without overshooting corners.
- */
 private fun DrawScope.drawCurve(
     g: Geometry,
     xs: FloatArray,
@@ -509,19 +661,28 @@ private fun DrawScope.drawCurve(
         )
     }
     if (glow) {
-        // Neon: wide soft strokes under a bright core, cyan into amber.
-        drawPath(path, Neon.Amber.copy(alpha = 0.10f), style = glowOuterStroke)
-        drawPath(path, color.copy(alpha = 0.22f), style = glowInnerStroke)
+        drawPath(path, color.copy(alpha = 0.12f), style = glowOuterStroke)
+        drawPath(path, color.copy(alpha = 0.24f), style = glowInnerStroke)
     }
     drawPath(path, color, style = stroke)
 }
 
-/** One slider: groove, the delta bar, the listener's thumb and the glowing ghost thumb at the live gain. */
-private fun DrawScope.drawSlider(g: Geometry, i: Int, user: Float, live: Float, on: Boolean, thumbBrush: Brush) {
+private fun DrawScope.drawSlider(
+    g: Geometry,
+    i: Int,
+    user: Float,
+    live: Float,
+    on: Boolean,
+    grooveColor: Color,
+    liftColor: Color,
+    cutColor: Color,
+    thumbBrush: Brush,
+    notchColor: Color,
+) {
     val cx = g.columnX(i)
-    val groove = (g.columnWidth * 0.16f).coerceIn(3f * density, 6f * density)
+    val groove = (g.columnWidth * 0.14f).coerceIn(3f * density, 5f * density)
     drawRoundRect(
-        Skin.Groove.copy(alpha = 0.85f),
+        grooveColor,
         topLeft = Offset(cx - groove / 2, g.top - 2f),
         size = Size(groove, g.bottom - g.top + 4f),
         cornerRadius = CornerRadius(groove / 2),
@@ -529,48 +690,45 @@ private fun DrawScope.drawSlider(g: Geometry, i: Int, user: Float, live: Float, 
     val userY = g.yFor(user)
     val liveY = g.yFor(live)
     val delta = live - user
-    // Delta bar: amber where the engine lifts above the slider, cyan where it cuts below.
     if (on && abs(delta) > 0.05f) {
-        val color = if (delta > 0) Neon.Amber else Neon.Cyan
-        drawLine(color.copy(alpha = 0.35f), Offset(cx, userY), Offset(cx, liveY), strokeWidth = groove * 2.2f, cap = StrokeCap.Round)
-        drawLine(color, Offset(cx, userY), Offset(cx, liveY), strokeWidth = groove * 0.8f, cap = StrokeCap.Round)
+        val color = if (delta > 0) liftColor else cutColor
+        drawLine(color.copy(alpha = 0.30f), Offset(cx, userY), Offset(cx, liveY), strokeWidth = groove * 2.1f, cap = StrokeCap.Round)
+        drawLine(color, Offset(cx, userY), Offset(cx, liveY), strokeWidth = groove * 0.85f, cap = StrokeCap.Round)
     }
-    val thumbW = (g.columnWidth * 0.62f).coerceAtMost(24f * density)
-    // Ghost thumb: where the engine actually is, glowing.
-    if (on) {
-        val ghost = if (delta >= 0f) Neon.Amber else Neon.Cyan
-        val c = if (abs(delta) > 0.05f) ghost else Neon.Cyan
+    val thumbW = (g.columnWidth * 0.58f).coerceAtMost(22f * density)
+    if (on && abs(delta) > 0.05f) {
+        val ghost = if (delta >= 0f) liftColor else cutColor
         drawRoundRect(
-            c.copy(alpha = 0.25f),
-            topLeft = Offset(cx - thumbW / 2 - 4f, liveY - g.thumbHalf - 4f),
-            size = Size(thumbW + 8f, g.thumbHalf * 2 + 8f),
+            ghost.copy(alpha = 0.28f),
+            topLeft = Offset(cx - thumbW / 2 - 3f, liveY - g.thumbHalf - 2f),
+            size = Size(thumbW + 6f, g.thumbHalf * 2 + 4f),
             cornerRadius = CornerRadius(6f * density),
         )
         drawRoundRect(
-            c.copy(alpha = 0.9f),
+            ghost,
             topLeft = Offset(cx - thumbW / 2, liveY - 1.5f * density),
             size = Size(thumbW, 3f * density),
             cornerRadius = CornerRadius(1.5f * density),
         )
     }
-    // The listener's thumb: bevelled metal.
     translate(left = cx - thumbW / 2, top = userY - g.thumbHalf) {
         drawRoundRect(
             thumbBrush,
             topLeft = Offset.Zero,
             size = Size(thumbW, g.thumbHalf * 2),
-            cornerRadius = CornerRadius(3f * density),
-            alpha = if (on) 1f else 0.45f,
+            cornerRadius = CornerRadius(6f * density),
+            alpha = if (on) 1f else 0.42f,
         )
     }
-    drawLine(Color.Black.copy(alpha = 0.45f), Offset(cx - thumbW / 2 + 3f, userY), Offset(cx + thumbW / 2 - 3f, userY), strokeWidth = 1.5f)
+    drawLine(
+        notchColor,
+        Offset(cx - thumbW / 2 + 5f * density, userY),
+        Offset(cx + thumbW / 2 - 5f * density, userY),
+        strokeWidth = 1.6f * density,
+        cap = StrokeCap.Round,
+    )
 }
 
-/**
- * Tap a column to jump its slider, drag to slide, double-tap for 0. A tap
- * lands on release, so a finger that starts here to scroll the page doesn't
- * move anything; a drag takes over once it passes the touch slop.
- */
 private suspend fun PointerInputScope.sliderGestures(onChange: (band: Int, db: Float) -> Unit) {
     var lastTapUp: Long? = null
     var lastTap = Offset.Zero
@@ -589,7 +747,7 @@ private suspend fun PointerInputScope.sliderGestures(onChange: (band: Int, db: F
             return@awaitEachGesture
         }
         val up = currentEvent.changes.firstOrNull { it.id == down.id }
-        if (up == null || up.pressed || up.isConsumed) return@awaitEachGesture // taken by the page scroll
+        if (up == null || up.pressed || up.isConsumed) return@awaitEachGesture
         up.consume()
         val again = lastTapUp?.let { up.uptimeMillis - it < viewConfiguration.doubleTapTimeoutMillis } == true
         if (again && (down.position - lastTap).getDistance() < 32.dp.toPx()) {
@@ -603,7 +761,6 @@ private suspend fun PointerInputScope.sliderGestures(onChange: (band: Int, db: F
     }
 }
 
-/** To the nearest 0.5 dB. */
 private fun snap(db: Float): Float =
     ((db / 0.5f).roundToInt() * 0.5f).let { if (abs(it) < 0.25f) 0f else it }.coerceIn(-MAX_DB, MAX_DB)
 
@@ -614,82 +771,3 @@ private fun fmtDb(v: Float): String = when {
 }
 
 private const val MAX_DB = EqSettings.MAX_GAIN_DB
-
-// ---------------------------------------------------------------------------
-// Winamp skin
-// ---------------------------------------------------------------------------
-
-internal object Skin {
-    val PanelTop = Color(0xFF3E3E58)
-    val PanelMid = Color(0xFF2A2A3D)
-    val PanelBottom = Color(0xFF16161F)
-    val BevelLight = Color(0xFF7474A0)
-    val BevelDark = Color(0xFF07070B)
-    val Display = Color(0xFF000000)
-    val Grid = Color(0xFF123A1C)
-    val GridText = Color(0xFF2E8C46)
-    val Lcd = Color(0xFF00E05A)
-    val Red = Color(0xFFFF3B1F)
-    val Yellow = Color(0xFFF2D21B)
-    val Green = Color(0xFF2FD12F)
-    val Gold = Color(0xFFE2B451)
-    val Text = Color(0xFFE6E4D8)
-    val Dim = Color(0xFF8E8EA6)
-    val Led = Color(0xFF3CFF3C)
-    val LedOff = Color(0xFF1C2E1C)
-    val Groove = Color(0xFF0B0B11)
-    val ThumbTop = Color(0xFFEDEDF5)
-    val ThumbBottom = Color(0xFF8C8C9E)
-}
-
-/** A Winamp window: brushed gunmetal with a bevelled rim. */
-private fun Modifier.skinWindow(): Modifier {
-    val shape = RoundedCornerShape(18.dp)
-    return this
-        .shadow(18.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
-        .clip(shape)
-        .background(Brush.verticalGradient(listOf(Skin.PanelTop, Skin.PanelMid, Skin.PanelBottom)))
-        .border(BorderStroke(1.dp, Brush.verticalGradient(listOf(Skin.BevelLight, Skin.BevelDark))), shape)
-        .padding(12.dp)
-}
-
-/** A bevelled Winamp button with a little light in it. */
-@Composable
-private fun LedButton(text: String, lit: Boolean, onClick: () -> Unit, description: String) {
-    SkinButton(text, onClick = onClick, modifier = Modifier.semantics { contentDescription = description }, leading = {
-        Box(
-            Modifier
-                .padding(end = 6.dp)
-                .size(9.dp)
-                .shadow(if (lit) 6.dp else 0.dp, CircleShape, ambientColor = Skin.Led, spotColor = Skin.Led)
-                .clip(CircleShape)
-                .background(if (lit) Skin.Led else Skin.LedOff),
-        )
-    })
-}
-
-/** A small bevelled Winamp button: light top edge, dark bottom edge. */
-@Composable
-private fun SkinButton(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    leading: (@Composable () -> Unit)? = null,
-) {
-    val shape = RoundedCornerShape(6.dp)
-    Row(
-        modifier
-            .clip(shape)
-            .background(Brush.verticalGradient(listOf(Color(0xFF55557A), Color(0xFF26263A))))
-            .border(BorderStroke(1.dp, Brush.verticalGradient(listOf(Skin.BevelLight, Skin.BevelDark))), shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        leading?.invoke()
-        Text(
-            text, fontSize = 10.sp, lineHeight = 12.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace, color = Skin.Text, maxLines = 1,
-        )
-    }
-}

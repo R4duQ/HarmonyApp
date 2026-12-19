@@ -140,18 +140,18 @@ impl Default for Bands {
 }
 
 /// Terhardt's threshold of hearing in quiet, dB SPL.
-fn quiet_db(hz: f32) -> f32 {
+pub(crate) fn quiet_db(hz: f32) -> f32 {
     let f = (hz / 1000.0).max(0.02);
     3.64 * f.powf(-0.8) - 6.5 * (-0.6 * (f - 3.3) * (f - 3.3)).exp() + 1e-3 * f.powi(4)
 }
 
 /// Outer- and middle-ear weighting, dB, 0 at 1 kHz.
-fn ear_db(hz: f32) -> f32 {
+pub(crate) fn ear_db(hz: f32) -> f32 {
     (-0.5 * (quiet_db(hz) - quiet_db(1000.0))).clamp(-20.0, 6.0)
 }
 
 /// How fast masking falls above a sound at `hz` that is `spl_db` loud, dB per Bark.
-fn upper_slope(hz: f32, spl_db: f32) -> f32 {
+pub(crate) fn upper_slope(hz: f32, spl_db: f32) -> f32 {
     (24.0 + 230.0 / hz.max(20.0) - 0.2 * spl_db).clamp(5.0, 40.0)
 }
 

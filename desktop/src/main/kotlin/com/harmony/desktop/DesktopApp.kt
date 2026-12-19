@@ -78,6 +78,7 @@ class DesktopApp(
 
     private val scanLock = Any()
     private var scanJob: Job? = null
+    private var referenceJob: Job? = null
     private var pendingRescan = false
 
     private val _muted = MutableStateFlow(false)
@@ -111,6 +112,7 @@ class DesktopApp(
             postVolumeNotice("Volum $phoneName: $pct% · schimbat pe telefon")
         }
         engine.eq = settings.current.eq
+        loadReference(settings.current.eq.studio.sideFile)
         countPlays()
         recordHistory()
     }
@@ -246,8 +248,26 @@ class DesktopApp(
     }
 
     fun setEq(eq: EqConfig) {
+        val previous = engine.eq.studio.sideFile
         engine.eq = eq
         update { it.copy(eq = eq) }
+        if (eq.studio.sideFile != previous) loadReference(eq.studio.sideFile)
+    }
+
+    private fun loadReference(path: String) {
+        referenceJob?.cancel()
+        engine.setReference(null, if (path.isEmpty()) "" else "Loading WAV…")
+        if (path.isEmpty()) return
+        referenceJob = scope.launch(Dispatchers.IO) {
+            val wave = runCatching {
+                val file = java.io.File(path)
+                require(file.isAbsolute && !path.startsWith("\\\\") && file.isFile)
+                file.inputStream().use { com.harmony.core.model.StudioWave.read(it) }
+            }.getOrNull()
+            if (engine.eq.studio.sideFile != path || !coroutineContext[kotlinx.coroutines.Job]!!.isActive) return@launch
+            engine.setReference(wave, if (wave != null) "WAV · ${wave.rate} Hz · ${"%.1f".format(java.util.Locale.US, wave.durationMs / 1000.0)} s"
+                else "Reference unavailable · using Main. Select a readable, shorter PCM WAV.")
+        }
     }
 
     fun setVolume(v: Float) {

@@ -43,6 +43,7 @@ use crate::design::{
 };
 use crate::fft::Fft;
 use crate::ring::{self, SpscRing};
+use crate::studio::{self, Exchange, Studio, PATCH, SNAPSHOT};
 use crate::{
     OutputDevice, SampleFormat, BAND_FREQUENCIES, FFT_SIZE, MAX_BARS, MAX_CHANNELS, MAX_GAIN_DB, MAX_SAMPLE_RATE,
     MIN_BARS, MIN_GAIN_DB, MIN_SAMPLE_RATE, NUM_BANDS,
@@ -269,13 +270,17 @@ struct AudioState {
     release_gain: f32,
     release_alpha: f32,
     frame_index: i64,
-    prime_frames: usize, // outputs still to skip after a reset (the lookahead filling up)
+    prime_frames: usize,    // outputs still to skip after a reset (the lookahead filling up)
     drain_remaining: usize, // lookahead frames still left to flush on drain()
     analyzer_decimation: usize,
     analyzer_decimation_sum: f32,
     analyzer_decimation_count: usize,
 
     // Clarity Live: 24 perceptual bands that set themselves (clarity.rs).
+    studio: Studio,
+    studio_stamp: u32,
+    studio_eq: bool,
+    studio_enabled: bool,
     clarity: Box<ClarityStage>,
     seen_clarity_track: u32,
 }
@@ -333,6 +338,8 @@ pub struct Engine {
     heal_count: AtomicU32,
     sanitized_samples: AtomicU32,
     // Clarity Live controls and telemetry.
+    studio_in: Exchange<PATCH>,
+    studio_out: Exchange<SNAPSHOT>,
     clarity_enabled: AtomicBool,
     clarity_intensity: AtomicF32,
     clarity_balance: AtomicF32,
@@ -435,6 +442,10 @@ impl Engine {
             analyzer_decimation: 1,
             analyzer_decimation_sum: 0.0,
             analyzer_decimation_count: 0,
+            studio: Studio::new(48000, 2),
+            studio_stamp: u32::MAX,
+            studio_eq: false,
+            studio_enabled: false,
             clarity: Box::new(ClarityStage::new()),
             seen_clarity_track: 0,
         };
@@ -483,6 +494,8 @@ impl Engine {
             frozen_out: AtomicBool::new(true),
             heal_count: AtomicU32::new(0),
             sanitized_samples: AtomicU32::new(0),
+            studio_in: Exchange::new(studio::OFF),
+            studio_out: Exchange::new([0.; SNAPSHOT]),
             clarity_enabled: AtomicBool::new(false),
             clarity_intensity: AtomicF32::new(0.5),
             clarity_balance: AtomicF32::new(0.0),
@@ -508,8 +521,8 @@ impl Engine {
 
     /// Prepares for interleaved audio at `sample_rate` with `channels`.
     /// Recomputes every coefficient, time constant and the lookahead length
-    /// for the new rate and clears all state. Allocation-free (buffers are
-    /// sized for 384 kHz). Returns false for an unsupported format.
+    /// for the new rate and clears all state. Allocates the Studio bank here,
+    /// never when processing, resetting or draining. Returns false for an unsupported format.
     pub fn configure(&self, sample_rate: i32, channels: i32) -> bool {
         if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate) {
             return false;
@@ -548,6 +561,8 @@ impl Engine {
         a.analysis_state = [[0.0; 2]; NUM_BANDS];
         a.block_power = [0.0; NUM_BANDS];
         a.clarity.configure(sample_rate, channels as usize);
+        a.studio = Studio::new(sample_rate as u32, channels as usize);
+        a.studio_stamp = u32::MAX;
 
         // Every coefficient depends on the rate: redesign all of them now, at
         // full precision, and start from them directly (the state is cleared anyway).
@@ -574,7 +589,7 @@ impl Engine {
         a.reset();
         self.sample_rate_out.store(sample_rate, Ordering::Relaxed);
         self.channels_out.store(channels, Ordering::Relaxed);
-        self.latency_out.store(a.lookahead_delay as i32, Ordering::Relaxed);
+        self.publish_studio(&mut a);
         drop(a);
         self.bass_duck_db.store(0.0, Ordering::Relaxed);
         true
@@ -582,11 +597,14 @@ impl Engine {
 
     /// Clears filter, envelope and limiter state, as after a seek.
     pub fn reset(&self) {
-        lock(&self.audio).reset();
+        let mut a = lock(&self.audio);
+        a.reset();
+        self.sync_studio(&mut a, self.eq_enabled.load(Ordering::Acquire));
+        self.publish_studio(&mut a);
         self.bass_duck_db.store(0.0, Ordering::Relaxed);
     }
 
-    /// Frames the lookahead holds back (2 ms at the current rate, minus one).
+    /// Frames held by Studio and the protection limiter together.
     pub fn latency_frames(&self) -> i32 {
         self.latency_out.load(Ordering::Relaxed)
     }
@@ -609,18 +627,34 @@ impl Engine {
     /// `input` must hold `frames * channels` samples of `format`, `output`
     /// room for as many floats.
     pub fn process(&self, input: &[u8], format: SampleFormat, frames: usize, output: &mut [f32]) -> usize {
-        self.process_with(frames, output, |a, out| a.convert(input, format, out))
+        self.process_aux(input, format, frames, output, &[])
+    }
+
+    pub fn process_aux(
+        &self,
+        input: &[u8],
+        format: SampleFormat,
+        frames: usize,
+        output: &mut [f32],
+        side: &[f32],
+    ) -> usize {
+        self.process_with(frames, output, side, |a, out| a.convert(input, format, out))
     }
 
     /// process() for float audio already in `io` (the C++ engine's in-place call).
     pub fn process_in_place(&self, io: &mut [f32], frames: usize) -> usize {
-        self.process_with(frames, io, |a, out| a.sanitize_in_place(out))
+        self.process_in_place_aux(io, frames, &[])
+    }
+
+    pub fn process_in_place_aux(&self, io: &mut [f32], frames: usize, side: &[f32]) -> usize {
+        self.process_with(frames, io, side, |a, out| a.sanitize_in_place(out))
     }
 
     fn process_with(
         &self,
         frames: usize,
         output: &mut [f32],
+        side: &[f32],
         convert: impl FnOnce(&AudioState, &mut [f32]) -> u32,
     ) -> usize {
         if frames == 0 {
@@ -647,7 +681,9 @@ impl Engine {
             a.clarity.advance(count);
             self.publish_clarity(&mut a);
             let block = start * channels;
-            let written = self.process_block(&mut a, &mut output[block..block + count * channels], count);
+            let aux = side.get(start * 2..(start + count) * 2).unwrap_or_default();
+            let written = self.process_block(&mut a, &mut output[block..block + count * channels], count, aux);
+            self.publish_studio(&mut a);
             if written > 0 && start != produced {
                 output.copy_within(block..block + written * channels, produced * channels);
             }
@@ -670,6 +706,21 @@ impl Engine {
         let silence = [0.0f32; MAX_CHANNELS];
         let mut out = [0.0f32; MAX_CHANNELS];
         let mut produced = 0usize;
+        // Process the buffered pre-EQ frames through exactly the same remaining
+        // signal path. Only after Studio is empty may the limiter release its tail.
+        let mut staged = [0.; MAX_CHANNELS];
+        let mut frame = [0.; MAX_CHANNELS];
+        while produced < max_frames && a.studio.drain_frame(&mut staged) {
+            a.shape_frame(&staged, &mut frame);
+            a.limit_frame(&frame, &mut out);
+            if a.prime_frames > 0 {
+                a.prime_frames -= 1;
+                continue;
+            }
+            output[produced * channels..(produced + 1) * channels].copy_from_slice(&out[..channels]);
+            produced += 1;
+        }
+        self.publish_studio(&mut a);
         // Push silence through the limiter until the real audio it still holds is out.
         // The delay line holds lookahead_delay frames; after a short stream some of
         // those are the initial zeros, which the prime counter skips.
@@ -689,7 +740,7 @@ impl Engine {
             self.push_analyzer(&mut a, &output[start * channels..(start + count) * channels], count);
             start += BLOCK;
         }
-        let finished = a.drain_remaining == 0;
+        let finished = a.drain_remaining == 0 && a.studio.pending() == 0;
         if finished {
             // The stream has ended: start the next one from a clean, primed state.
             a.reset();
@@ -716,18 +767,22 @@ impl Engine {
         let eq_on = self.eq_enabled.load(Ordering::Relaxed);
         // Clarity Live sets its bands from the music itself; Auto's live offsets
         // would chase another target on top of it, so they rest while it runs.
-        let clarity_on = eq_on && self.clarity_enabled.load(Ordering::Relaxed);
+        self.sync_studio(a, eq_on);
+        let clarity_on = eq_on && !a.studio_enabled && self.clarity_enabled.load(Ordering::Relaxed);
         let (recover, tame) = clarity::weights(
             self.clarity_intensity.load(Ordering::Relaxed),
             self.clarity_balance.load(Ordering::Relaxed),
         );
-        a.clarity.set_controls(clarity_on, recover, tame);
+        // Classic remains selected during a session A/B. It must not be
+        // replaced by Auto, even on a second engine in the same crossfade.
+        a.clarity.set_controls(clarity_on && !a.studio.session_bypassed(), recover, tame);
         let track = self.clarity_track.load(Ordering::Acquire);
         if track != a.seen_clarity_track {
             a.seen_clarity_track = track;
             a.clarity.new_song();
+            a.studio.clear_memory();
         }
-        let auto_on = eq_on && self.auto_mode.load(Ordering::Relaxed) && !clarity_on;
+        let auto_on = eq_on && self.auto_mode.load(Ordering::Relaxed) && !clarity_on && !a.studio_enabled;
 
         // Stage 2a: the slow tonal envelope (about 1.2 s), frozen below -42 dBFS
         // so silence and quiet intros never teach it anything.
@@ -839,14 +894,12 @@ impl Engine {
     /// Runs `frames` frames of `io` (interleaved, `channels` wide) through the
     /// chain. Output is compacted in place (it never overtakes the input) while
     /// the lookahead primes. Returns the frames written.
-    fn process_block(&self, a: &mut AudioState, io: &mut [f32], frames: usize) -> usize {
+    fn process_block(&self, a: &mut AudioState, io: &mut [f32], frames: usize, side: &[f32]) -> usize {
         let channels = a.channels;
         let mut written = 0usize;
         let mut frame = [0.0f32; MAX_CHANNELS];
         let mut out = [0.0f32; MAX_CHANNELS];
         let mut input = [0.0f32; MAX_CHANNELS];
-        let knee = a.saturator_knee;
-        let headroom = 1.0f32 - knee;
         let clarity_engaged = a.clarity.engaged();
         let clarity_listening = a.clarity.enabled();
         let mut staged = [0.0f64; MAX_CHANNELS];
@@ -901,24 +954,10 @@ impl Engine {
             if clarity_listening {
                 a.clarity.listen((clarity_in / channels as f64) as f32);
             }
-            for c in 0..channels {
-                let mut y = staged[c];
-                if clarity_engaged {
-                    y = a.clarity.process(c, y);
+            if clarity_engaged {
+                for c in 0..channels {
+                    staged[c] = a.clarity.process(c, staged[c]);
                 }
-                // Stage 2: ten cascaded biquads.
-                for b in 0..NUM_BANDS {
-                    let filter = a.bands[b].current;
-                    y = filter.run(&mut a.band_state[b][c], y);
-                }
-                let mut x = y as f32;
-                // Stage 4a: soft-knee saturation above -1.8 dBFS (Padé tanh on the excess).
-                let magnitude = x.abs();
-                if magnitude > knee {
-                    let shaped = knee + headroom * pade_tanh((magnitude - knee) / headroom);
-                    x = if x < 0.0 { -shaped } else { shaped };
-                }
-                frame[c] = x;
             }
 
             // Stage 3 detector: sub-bass (below 80 Hz) of what comes in, after the high-pass.
@@ -927,6 +966,10 @@ impl Engine {
             let rate = if sub_bass > a.sub_bass_envelope { a.env_attack } else { a.env_release };
             a.sub_bass_envelope += (sub_bass - a.sub_bass_envelope) * rate;
 
+            if a.studio.running() && !a.studio.push(&mut staged, side.get(i * 2..i * 2 + 2).unwrap_or_default()) {
+                continue;
+            }
+            a.shape_frame(&staged, &mut frame);
             // Stage 4b: lookahead limiter.
             a.limit_frame(&frame, &mut out);
             if a.prime_frames > 0 {
@@ -1065,6 +1108,38 @@ impl Engine {
     /// The output: switches the high-pass, the limiter ceiling and Auto's target curve.
     pub fn set_output_device_type(&self, device: OutputDevice) {
         self.device.store(device as i32, Ordering::Release);
+    }
+
+    /// Writers are UI/service threads. The audio thread never waits for a patch.
+    pub fn set_studio(&self, values: &[f32; PATCH]) {
+        while !self.studio_in.write(values) {
+            std::hint::spin_loop();
+        }
+    }
+    pub fn studio_readout(&self) -> Option<[f32; SNAPSHOT]> {
+        self.studio_out.read().map(|(_, x)| x)
+    }
+    fn sync_studio(&self, a: &mut AudioState, eq_on: bool) {
+        if a.studio_stamp == self.studio_in.version() && a.studio_eq == eq_on {
+            return;
+        }
+        if let Some((stamp, mut p)) = self.studio_in.read() {
+            if !eq_on {
+                p[0] = 0.;
+            }
+            a.studio_enabled = p[0].is_finite() && p[0] > 0.5;
+            a.studio.set(&p);
+            a.studio_stamp = stamp;
+            a.studio_eq = eq_on;
+        }
+    }
+    fn publish_studio(&self, a: &mut AudioState) {
+        if a.studio.dirty {
+            self.latency_out.store((a.studio.latency() + a.lookahead_delay) as i32, Ordering::Relaxed);
+            if self.studio_out.write(a.studio.snapshot()) {
+                a.studio.dirty = false;
+            }
+        }
     }
 
     /// Clarity Live: 24 perceptual bands that set themselves, live, from what
@@ -1489,6 +1564,26 @@ impl AudioState {
         self.analyzer_decimation_sum = 0.0;
         self.analyzer_decimation_count = 0;
         self.clarity.reset();
+        self.studio.reset();
+    }
+
+    #[inline]
+    fn shape_frame(&mut self, staged: &[f64; MAX_CHANNELS], frame: &mut [f32; MAX_CHANNELS]) {
+        let knee = self.saturator_knee;
+        let headroom = 1. - knee;
+        for c in 0..self.channels {
+            let mut y = staged[c];
+            for b in 0..NUM_BANDS {
+                y = self.bands[b].current.run(&mut self.band_state[b][c], y);
+            }
+            let mut x = y as f32;
+            let magnitude = x.abs();
+            if magnitude > knee {
+                let shaped = knee + headroom * pade_tanh((magnitude - knee) / headroom);
+                x = if x < 0. { -shaped } else { shaped };
+            }
+            frame[c] = x;
+        }
     }
 
     /// The limiter's delay line and gain (shared by reset and heal).

@@ -823,6 +823,7 @@ class PlaybackConnection @Inject constructor(
                 putBoolean(HarmonyMediaLibraryCallback.ARG_EQ_CLARITY, settings.clarity)
                 putFloat(HarmonyMediaLibraryCallback.ARG_EQ_CLARITY_INTENSITY, settings.clarityIntensity)
                 putFloat(HarmonyMediaLibraryCallback.ARG_EQ_CLARITY_BALANCE, settings.clarityBalance)
+                putString(HarmonyMediaLibraryCallback.ARG_EQ_STUDIO, settings.studio.encode())
             },
         )
     }

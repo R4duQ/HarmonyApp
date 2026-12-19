@@ -5,6 +5,9 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import androidx.media3.common.audio.BaseAudioProcessor
+import com.harmony.core.model.ClarityStudio
+import com.harmony.core.model.StudioMode
+import com.harmony.core.model.StudioQuality
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -97,6 +100,48 @@ class EqSinkStageTest {
 
     private fun stage(eq: ToFloat, sink: FakeSink, passthrough: Boolean = false) =
         EqSinkStage(eq, supports = { true }, passthrough = { passthrough }, downstream = sink)
+
+    @Test
+    fun studioChangesModeAndQualityAtGaplessBoundariesWithoutDiscardingTheQueue() {
+        org.junit.Assume.assumeTrue(runCatching { System.loadLibrary("harmonyeq") }.isSuccess)
+        val eq = CustomEqAudioProcessor()
+        val sink = FakeSink(Random(27))
+        val stage = EqSinkStage(eq, eq::supports, { eq.bitPerfectPassthrough }, sink)
+        val t = FloatArray(ClarityStudio.READOUT)
+        val cfg = ClarityStudio(recover = 44f, tame = 55f)
+        try {
+            eq.setEqEnabled(true)
+            eq.setStudio(cfg,true)
+            stage.configure(pcm16(48000),0,null)
+            play(stage,0,4800,0,48000)
+            assertTrue(eq.studioTelemetry(t))
+            assertEquals(1008f,t[2],0f)
+            assertTrue(!eq.studioNeedsRestart())
+            eq.setStudio(cfg.copy(realtime = StudioQuality.Best),true)
+            assertTrue(eq.studioNeedsRestart())
+            stage.configure(pcm16(48000),0,null)
+            play(stage,4800,4800,100000,48000)
+            assertTrue(eq.studioTelemetry(t))
+            assertEquals(2f,t[4],0f)
+            assertEquals(1008f,t[2],0f)
+            eq.setStudio(cfg.copy(mode = StudioMode.Live),true)
+            stage.configure(pcm16(48000),0,null)
+            play(stage,9600,4800,200000,48000)
+            assertTrue(eq.studioTelemetry(t))
+            assertEquals(96f,t[2],0f)
+            eq.setStudio(cfg,false)
+            stage.configure(pcm16(48000),0,null)
+            play(stage,14400,4800,300000,48000)
+            assertTrue(eq.studioTelemetry(t))
+            assertEquals(0f,t[2],0f)
+            finish(stage)
+            assertEquals(19200,sink.samples.size)
+            for ((us, index) in sink.timestamps) assertEquals(index * 1000000L / 48000,us)
+        } finally {
+            stage.reset()
+            eq.release()
+        }
+    }
 
     @Test
     fun `gapless items of one format run through without a flush or a gap`() {

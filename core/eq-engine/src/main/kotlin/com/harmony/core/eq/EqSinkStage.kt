@@ -57,6 +57,8 @@ internal class EqSinkStage(
     private var output: ByteBuffer = EMPTY
     private var outputTimeUs = 0L
     private var baseTimeUs = C.TIME_UNSET
+    var streamOffsetUs: Long = 0L
+    private var referenceStart = true
     private var framesOut = 0L
     private var draining = false
     private var endOfStreamDrained = false
@@ -72,7 +74,8 @@ internal class EqSinkStage(
         val wanted = processingFormatOf(format)
         when {
             !configured || !processing -> apply(pending)  // nothing of ours in flight
-            wanted != null && wanted == inputFormat -> {
+            wanted != null && wanted == inputFormat &&
+                (equalizer as? CustomEqAudioProcessor)?.studioNeedsRestart() != true -> {
                 // Gapless, same format: keep the EQ running through the boundary.
                 trimmer.startNextItem(format.encoderDelay, format.encoderPadding)
                 softPending = pending
@@ -87,6 +90,7 @@ internal class EqSinkStage(
 
         softPending?.let {
             softPending = null
+            referenceStart = true
             downstream.configure(floatFormatOf(it.format), it.specifiedBufferSize, it.outputChannels)
         }
         hardPending?.let {
@@ -96,6 +100,10 @@ internal class EqSinkStage(
             if (!processing) return downstream.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
         }
 
+        if (referenceStart || baseTimeUs == C.TIME_UNSET) {
+            (equalizer as? CustomEqAudioProcessor)?.alignReference((presentationTimeUs - streamOffsetUs).coerceAtLeast(0))
+            referenceStart = false
+        }
         if (baseTimeUs == C.TIME_UNSET) baseTimeUs = presentationTimeUs
         val framesBefore = framesOut
         var consumed = false

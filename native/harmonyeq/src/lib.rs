@@ -22,6 +22,7 @@ pub mod design;
 pub mod engine;
 pub mod fft;
 pub mod ring;
+pub mod studio;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -246,9 +247,9 @@ jni_fn!(Java_com_harmony_core_eq_MobileEqNative_nativeLatencyFrames(env, handle:
 
 // ---- Audio thread ---------------------------------------------------------------------------
 
-jni_fn!(Java_com_harmony_core_eq_MobileEqNative_nativeProcess(
+jni_fn!(Java_com_harmony_core_eq_MobileEqNative_nativeProcessStudio(
     env, handle: jlong, input: JByteBuffer, input_offset: jint, frames: jint, format: jint,
-    output: JByteBuffer, output_offset: jint
+    output: JByteBuffer, output_offset: jint, auxiliary: JByteBuffer
 ) -> jint = 0; {
     let e = engine_or!(handle, 0);
     let Some(format) = SampleFormat::try_from_i32(format) else {
@@ -270,13 +271,16 @@ jni_fn!(Java_com_harmony_core_eq_MobileEqNative_nativeProcess(
         return 0;
     }
     let frames = frames as usize;
+    let Some((aux,n))=side_range(env,&auxiliary,frames,out_ptr,out_len) else {return 0;};
+    // SAFETY: side_range checked length and alignment and excluded overlap with output.
+    let side=unsafe{std::slice::from_raw_parts(aux,n)};
     // SAFETY: both ranges were checked against their buffers' capacity above,
     // and the output is float-aligned. They are only used as two slices when
     // they do not overlap; float audio processed in place uses one slice.
     unsafe {
         let output = std::slice::from_raw_parts_mut(out_ptr as *mut f32, out_len / 4);
         if in_ptr == out_ptr && format == SampleFormat::Float {
-            return e.process_in_place(output, frames) as jint;
+            return e.process_in_place_aux(output, frames, side) as jint;
         }
         let (in_start, out_start) = (in_ptr as usize, out_ptr as usize);
         if in_start < out_start + out_len && out_start < in_start + in_len {
@@ -284,7 +288,7 @@ jni_fn!(Java_com_harmony_core_eq_MobileEqNative_nativeProcess(
             return 0;
         }
         let input = std::slice::from_raw_parts(in_ptr as *const u8, in_len);
-        e.process(input, format, frames, output) as jint
+        e.process_aux(input, format, frames, output,side) as jint
     }
 });
 
@@ -485,4 +489,106 @@ jni_fn!(Java_com_harmony_core_eq_MobileEqNative_nativePollSpectrum(env, handle: 
     write_floats(env, &bars, &bar_values[..count]);
     write_floats(env, &peaks, &peak_values[..count]);
     count as jint
+});
+
+// ---- Studio. Desktop uses only this stage, leaving its existing output chain in place. ----
+jni_fn!(Java_com_harmony_core_eq_MobileEqNative_nativeSetStudio(env, handle:jlong, patch:JFloatArray)->()=();{
+    let mut p=studio::OFF;
+    if read_floats(env,&patch,&mut p,"invalid Studio patch"){ engine_or!(handle,()).set_studio(&p); }
+});
+
+jni_fn!(Java_com_harmony_core_eq_MobileEqNative_nativeReadStudio(env, handle:jlong, out:JFloatArray)->jboolean=JNI_FALSE;{
+    if out.is_null() || env.get_array_length(&out).map_or(true, |n| (n as usize) < studio::SNAPSHOT) {
+        throw_illegal_argument(env, "invalid Studio telemetry array");
+        return JNI_FALSE;
+    }
+    let Some(s)=engine_or!(handle,JNI_FALSE).studio_readout() else { return JNI_FALSE; };
+    write_floats(env,&out,&s);
+    JNI_TRUE
+});
+
+/// A standalone handle is owned by a single Kotlin processing thread. The UI
+/// polls a published copy; it never dereferences or frees this pointer.
+struct Standalone {
+    stage: studio::Studio,
+    channels: usize,
+}
+jni_fn!(Java_com_harmony_core_model_ClarityNative_create(env, rate:jint, channels:jint)->jlong=0;{
+    let _=env;
+    if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&rate) || !(1..=MAX_CHANNELS as i32).contains(&channels) {return 0;}
+    let channels=channels as usize;
+    Box::into_raw(Box::new(Standalone{stage:studio::Studio::new(rate as u32,channels),channels})) as jlong
+});
+jni_fn!(Java_com_harmony_core_model_ClarityNative_destroy(env, handle:jlong)->()=();{
+    let _=env;
+    if handle!=0 {
+        // SAFETY: the owner clears its handle and calls destroy exactly once.
+        drop(unsafe{Box::from_raw(handle as *mut Standalone)});
+    }
+});
+jni_fn!(Java_com_harmony_core_model_ClarityNative_update(env, handle:jlong, patch:JFloatArray, reset:jint)->jint=-1;{
+    // SAFETY: only the owner thread calls into this handle.
+    let Some(s)=(unsafe{(handle as *mut Standalone).as_mut()}) else {return -1;};
+    let mut p=studio::OFF;
+    if !read_floats(env,&patch,&mut p,"invalid Studio patch"){return -1;}
+    if reset==1 {s.stage.reset();} else if reset==2 {s.stage.clear_memory();}
+    s.stage.set(&p);
+    s.stage.latency() as jint
+});
+
+/// Both PCM buffers are little-endian direct native floats. A non-null
+/// auxiliary input always contains two channels, even for mono sources.
+fn side_range(
+    env: &mut JNIEnv,
+    aux: &JByteBuffer,
+    frames: usize,
+    out: *mut u8,
+    len: usize,
+) -> Option<(*const f32, usize)> {
+    if aux.is_null() || frames == 0 {
+        return Some((std::ptr::NonNull::<f32>::dangling().as_ptr(), 0));
+    }
+    let (ptr, bytes) = direct_range(env, aux, 0, frames as i64 * 8)?;
+    let start = ptr as usize;
+    if start % 4 != 0 || (start < out as usize + len && (out as usize) < start + bytes) {
+        throw_illegal_argument(env, "auxiliary audio misaligned or overlaps output");
+        return None;
+    }
+    Some((ptr.cast::<f32>(), bytes / 4))
+}
+
+jni_fn!(Java_com_harmony_core_model_ClarityNative_process(env, handle:jlong, buffer:JByteBuffer, count:jint,
+    auxiliary:JByteBuffer, drain:jboolean, report:JFloatArray)->jint=-1;{
+    // SAFETY: the owner thread serializes processing, control updates and destruction.
+    let Some(s)=(unsafe{(handle as *mut Standalone).as_mut()}) else {return -1;};
+    if count<=0 {return 0;}
+    if !report.is_null() && env.get_array_length(&report).map_or(true, |n| (n as usize) < studio::SNAPSHOT) {
+        throw_illegal_argument(env, "invalid Studio telemetry array");
+        return -1;
+    }
+    let frames=count as usize;
+    let Some((ptr,len))=direct_range(env,&buffer,0,count as i64*s.channels as i64*4) else {return -1;};
+    if (ptr as usize)%4!=0 {throw_illegal_argument(env,"Studio needs float alignment");return -1;}
+    let Some((aux,n))=side_range(env,&auxiliary,frames,ptr,len) else {return -1;};
+    // SAFETY: ranges and alignment were checked above. Auxiliary is disjoint.
+    let pcm=unsafe{std::slice::from_raw_parts_mut(ptr.cast::<f32>(),len/4)};
+    let side=unsafe{std::slice::from_raw_parts(aux,n)};
+    let mut f=[0.;MAX_CHANNELS];
+    let mut written=0;
+    let _flush=denormals::FlushDenormals::new();
+    for i in 0..frames {
+        if drain==JNI_TRUE {
+            if !s.stage.drain_frame(&mut f){break;}
+        } else {
+            for c in 0..s.channels {f[c]=pcm[i*s.channels+c] as f64;}
+            if !s.stage.push(&mut f,side.get(i*2..i*2+2).unwrap_or_default()){continue;}
+        }
+        for c in 0..s.channels {pcm[written*s.channels+c]=f[c] as f32;}
+        written+=1;
+    }
+    if s.stage.dirty && !report.is_null() {
+        write_floats(env,&report,s.stage.snapshot());
+        s.stage.dirty=false;
+    }
+    written as jint
 });

@@ -10,6 +10,7 @@ group = "com.harmony"
 
 /** The installer's version; CI passes 1.0.<run number> so every build installs over the last. */
 val desktopVersion = (findProperty("desktopVersion") as String?) ?: "1.0.0"
+val clarityPreview = providers.gradleProperty("harmonyPreview").orNull == "true"
 version = desktopVersion
 
 // Built with whichever JDK runs Gradle (17 in CI, which also packages the installer); bytecode for 17.
@@ -19,12 +20,14 @@ java {
 }
 
 kotlin {
+    sourceSets.named("test") { kotlin.srcDir("../shared/clarity/probe") }
     compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
     sourceSets.named("main") {
         kotlin.srcDirs(
             "src/main/kotlin",
             "../core/model/src/main/kotlin",
             "../core/remote/src/main/kotlin",
+            "../shared/clarity/src/main/kotlin",
         )
     }
 }
@@ -40,6 +43,17 @@ dependencies {
 }
 
 tasks.test {
+    providers.gradleProperty("clarityLab").orNull?.let { path ->
+        inputs.dir(file(path))
+        systemProperty("clarity.lab", file(path).absolutePath)
+        systemProperty("clarity.output", layout.buildDirectory.dir("clarity-renders").get().asFile.absolutePath)
+        outputs.upToDateWhen { false }
+    }
+    val studioDir = file("resources/windows")
+    if (studioDir.resolve("harmonyeq.dll").isFile) {
+        environment("HARMONY_EQ_HOST_LIB_DIR", studioDir.absolutePath)
+        inputs.file(studioDir.resolve("harmonyeq.dll"))
+    }
     systemProperty("java.awt.headless", "true")
     (findProperty("ffmpegDir") as String?)?.let { systemProperty("harmony.ffmpeg.dir", it) }
     // The ten-minute Connect fault simulation (ConnectSoakTest) runs only when asked: -PconnectSoak=true.
@@ -57,10 +71,11 @@ tasks.test {
 compose.desktop {
     application {
         mainClass = "com.harmony.desktop.MainKt"
-        jvmArgs += listOf("-Dfile.encoding=UTF-8")
+        jvmArgs += listOf("-Dfile.encoding=UTF-8", "-Dharmony.desktop.version=$desktopVersion")
+        if (clarityPreview) jvmArgs += "-Dharmony.clarityPreview=true"
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
-            packageName = "Harmony"
+            packageName = if (clarityPreview) "Harmony Clarity" else "Harmony"
             packageVersion = desktopVersion
             description = "Harmony for Windows"
             vendor = "Harmony"
@@ -80,9 +95,21 @@ compose.desktop {
                 dirChooser = false
                 perUserInstall = true
                 // Fixed for good: lets each new installer replace the old one.
-                upgradeUuid = "6f3d6a7e-6b1e-4c86-9d5e-6a3f4f0e8c21"
+                upgradeUuid = if (clarityPreview) "db815124-b1c8-4f3e-b9bc-e1adeecbacac" else "6f3d6a7e-6b1e-4c86-9d5e-6a3f4f0e8c21"
                 project.layout.projectDirectory.file("icon.ico").asFile.takeIf { it.exists() }?.let { iconFile.set(it) }
             }
         }
     }
 }
+
+// Keep local JVM development usable without native binaries, but never ship a
+// Windows application image with a disabled Studio caused by a missing DLL.
+tasks.matching { it.name == "createDistributable" && System.getProperty("os.name").startsWith("Windows") }
+    .configureEach {
+        doFirst {
+            check(project.file("resources/windows/harmonyeq.dll").isFile) {
+                "Build harmonyeq in native/ with cargo build --locked --release -p harmonyeq and copy " +
+                    "target/release/harmonyeq.dll into desktop/resources/windows before packaging."
+            }
+        }
+    }

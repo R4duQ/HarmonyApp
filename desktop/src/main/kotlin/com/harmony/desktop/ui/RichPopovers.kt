@@ -163,7 +163,7 @@ private fun SignalPathPanel(app: DesktopApp, t: Float, onClose: () -> Unit, onOp
     val stages = buildList {
         val where = when {
             np?.onPhone == true -> "${np?.fromPhone ?: "Phone"} · plays there"
-            np?.fromPhone != null -> "${np?.fromPhone} · streamed over Wi-Fi"
+            np?.fromPhone != null -> "${np?.fromPhone} · Harmony Connect"
             track != null -> "This computer · " + (settings.folders.firstOrNull { track.path.startsWith(it) } ?: File(track.path).parent ?: "")
             else -> "Nothing playing"
         }
@@ -181,7 +181,18 @@ private fun SignalPathPanel(app: DesktopApp, t: Float, onClose: () -> Unit, onOp
         }
         if (eq.enabled && eq.winampGainsDb.any { it != 0f }) add(Stage(RichIcons.Eq, "Graphic EQ", "10 bands · preamp ${db(eq.winampPreampDb)}", "Harmony Sound studio", SignalQuality.ENHANCED))
         if (eq.enabled && (eq.bassDb != 0f || eq.trebleDb != 0f)) add(Stage(RichIcons.Sparkles, "Tone", "Bass ${db(eq.bassDb)} · treble ${db(eq.trebleDb)}", "Harmony Sound studio", SignalQuality.ENHANCED))
-        if (eq.enabled && eq.clarity) add(Stage(RichIcons.Sparkles, "Clarity", "Detail and space restored", "Harmony Sound studio", SignalQuality.ENHANCED))
+        if (eq.enabled && eq.clarity && np?.onPhone != true) {
+            val label = when {
+                engine.bypass || com.harmony.core.model.StudioSession.bypassed -> "Session bypassed"
+                eq.studio.classic -> "Classic"
+                !com.harmony.desktop.dsp.WindowsClarity.available -> "Unavailable"
+                eq.studio.bypass -> "Matched bypass"
+                !eq.studio.hasCorrection -> "Neutral"
+                else -> eq.studio.mode.name + " · 40 linked bands"
+            }
+            add(Stage(RichIcons.Sparkles, "Clarity", label, "Harmony Sound studio",
+                if (engine.untouched) sourceQ else SignalQuality.ENHANCED))
+        }
         if (eq.enabled && eq.crossfeed > 0) add(Stage(RichIcons.Headphones, "Crossfeed", listOf("", "Light", "Medium", "Strong")[eq.crossfeed.coerceIn(0, 3)] + " · for headphones", "Harmony Sound studio", SignalQuality.ENHANCED))
         if (eq.enabled && (eq.headroomDb != 0f || eq.peqOn)) {
             val peak = (if (eq.peqOn) Parametric.peakDb(eq.peq) + eq.peqPreampDb else 0f) + eq.headroomDb

@@ -5,6 +5,11 @@ import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import androidx.media3.common.audio.AudioProcessor.UnhandledAudioFormatException
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import com.harmony.core.model.ClarityStudio
+import com.harmony.core.model.StudioMode
+import com.harmony.core.model.StudioFeed
+import com.harmony.core.model.StudioSession
+import com.harmony.core.model.StudioWave
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicLong
@@ -58,6 +63,52 @@ class CustomEqAudioProcessor : BaseAudioProcessor() {
     private var configuredChannels = 0
     private var tailWritten = false
     private var heapInputCopy: ByteBuffer = EMPTY_DIRECT
+
+    private class Requested(val config: ClarityStudio, val on: Boolean)
+    @Volatile private var requested = Requested(ClarityStudio(), false)
+    private var applied: Requested? = null
+    private var session = false
+    private var peakSequence = -1
+    private val controls = FloatArray(ClarityStudio.PATCH)
+    private val boundaryState = FloatArray(ClarityStudio.READOUT)
+    private val reference = StudioFeed(4096)
+
+    fun setStudio(studio: ClarityStudio, enabled: Boolean) {
+        requested = Requested(studio.safe(), enabled)
+    }
+
+    fun setReference(wave: StudioWave?) { reference.source = wave }
+    val referenceEnded get() = reference.ended
+    fun studioTelemetry(out: FloatArray): Boolean =
+        withHandle(false) { MobileEqNative.nativeReadStudio(it, out) }
+
+    internal fun alignReference(timeUs: Long) = reference.seek(timeUs, configuredRate)
+
+    /** A same-rate gapless transition normally keeps the filters and FIFO.
+     * Drain first if the next item requires a different Studio configuration. */
+    internal fun studioNeedsRestart(): Boolean {
+        if (!studioTelemetry(boundaryState) || boundaryState[2] == 0f) return false
+        val next = requested
+        return !next.on || next.config.classic ||
+            next.config.mode.ordinal != boundaryState[3].toInt() ||
+            (next.config.mode == StudioMode.Standard && next.config.realtime.ordinal != boundaryState[4].toInt())
+    }
+
+    // Called on the processing thread. Both crossfade engines observe the
+    // same volatile session command without writing it into their presets.
+    private fun applyStudio(engine: Long): Requested {
+        val target = requested
+        val bypassed = StudioSession.bypassed
+        val seq = StudioSession.clearPeaks.get()
+        if (target !== applied || session != bypassed || peakSequence != seq) {
+            target.config.patch(controls, target.on, session = bypassed, clear = seq)
+            MobileEqNative.nativeSetStudio(engine, controls)
+            applied = target
+            session = bypassed
+            peakSequence = seq
+        }
+        return target
+    }
 
     /** A trailing partial frame, completed by the next buffer (8 channels of 32-bit at most). */
     private val carry = ByteArray(MAX_CHANNELS * 4)
@@ -220,6 +271,7 @@ class CustomEqAudioProcessor : BaseAudioProcessor() {
         // channel count reconfigures it; the same format only clears state.
         if (!isActive) return
         val format = inputAudioFormat
+        withHandleUnit { applyStudio(it) }
         formatCode = engineFormatOf(format.encoding)
         if (format.channelCount != configuredChannels) {
             withHandleUnit { engine ->
@@ -244,6 +296,7 @@ class CustomEqAudioProcessor : BaseAudioProcessor() {
             }
         }
         tailWritten = false
+        reference.seek(0, configuredRate)
         carryLength = 0  // a partial frame from before a seek belongs nowhere
         framesIn = 0
     }
@@ -304,9 +357,19 @@ class CustomEqAudioProcessor : BaseAudioProcessor() {
 
         val output = replaceOutputBuffer(frames * outputAudioFormat.bytesPerFrame)
         val produced = withHandle(0) { engine ->
-            MobileEqNative.nativeProcess(
-                engine, source, sourceOffset, frames, formatCode, output, 0,
-            )
+            val cfg = applyStudio(engine)
+            var start = 0
+            var written = 0
+            while (start < frames) {
+                val count = minOf(frames - start, 4096)
+                val aux = reference.next(count, configuredRate, cfg.config, cfg.on)
+                written += MobileEqNative.nativeProcessStudio(
+                    engine, source, sourceOffset + start * frameBytes, count, formatCode,
+                    output, written * outputAudioFormat.bytesPerFrame, aux,
+                )
+                start += count
+            }
+            written
         }
         // Consume what was processed, then carry the rest (less than one frame).
         inputBuffer.position(inputBuffer.position() + fromInput)
@@ -339,7 +402,7 @@ class CustomEqAudioProcessor : BaseAudioProcessor() {
 
     override fun getOutput(): ByteBuffer {
         // Once all input is in and the last output taken, release what the
-        // limiter's lookahead still holds: the stream's final 2 ms.
+        // Studio and the protection limiter still hold, including short streams.
         if (super.isEnded() && !tailWritten) {
             tailWritten = true
             withHandleUnit { engine ->

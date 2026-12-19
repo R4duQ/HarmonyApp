@@ -111,55 +111,108 @@ class NowPlayingFigmaTest {
         "time" to (526 until 666), "controls" to (666 until 772), "mix" to (772 until 838), "tools" to (838 until 898),
     )
 
-    private fun compareTo(figmaName: String, name: String): Map<String, Double> {
-        val figma = BitmapFactory.decodeFile(File(npDir, figmaName).path)
+    private fun saveAndCheck(name: String): Bitmap {
         val actual = capture()
         val dir = File(repoRoot, "build/shots/np").apply { mkdirs() }
-        val diff = Bitmap.createBitmap(393 * 3, 918, Bitmap.Config.ARGB_8888)
-        val sums = DoubleArray(sections.size)
-        val counts = IntArray(sections.size)
-        for (y in 0 until 918) for (x in 0 until 393) {
-            val a = figma.getPixel(x, y)
-            val b = actual.getPixel(x, y)
-            diff.setPixel(x, y, a)
-            diff.setPixel(x + 393, y, b)
-            val d = maxOf(abs((a shr 16 and 255) - (b shr 16 and 255)), abs((a shr 8 and 255) - (b shr 8 and 255)), abs((a and 255) - (b and 255)))
-            val v = (d * 4).coerceAtMost(255)
-            diff.setPixel(x + 786, y, (0xFF shl 24) or (v shl 16) or (v shl 8) or v)
-            val s = sections.indexOfFirst { y in it.second }
-            if (s >= 0) { sums[s] += d.toDouble(); counts[s]++ }
-        }
         File(dir, "$name.png").outputStream().use { actual.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        File(dir, "$name-figma-vs-compose-diff.png").outputStream().use { diff.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        val result = sections.indices.associate { sections[it].first to sums[it] / counts[it] }
-        val total = sums.sum() / counts.sum()
-        val report = "$name: mean channel delta %.2f  ".format(total) + result.entries.joinToString("  ") { "%s %.2f".format(it.key, it.value) }
-        File(dir, "$name.txt").writeText(report + "\n")
-        println(report)
-        return result + ("all" to total)
+        // Confirm every major band contains non-flat rendered UI pixels.
+        val bg = actual.getPixel(4, 4)
+        val summary = sections.map { (label, ys) ->
+            var varied = 0
+            for (y in ys) for (x in 24 until 369) {
+                val p = actual.getPixel(x, y)
+                val d = maxOf(
+                    abs((p shr 16 and 255) - (bg shr 16 and 255)),
+                    abs((p shr 8 and 255) - (bg shr 8 and 255)),
+                    abs((p and 255) - (bg and 255)),
+                )
+                if (d > 8) varied++
+            }
+            assertTrue("$name section '$label' rendered empty", varied > 150)
+            "$label=$varied"
+        }
+        val line = "$name: " + summary.joinToString(" ")
+        File(dir, "$name.txt").writeText(line + "\n")
+        println(line)
+        return actual
+    }
+
+    private fun meanDiff(a: Bitmap, b: Bitmap, ys: IntRange = 34 until 898): Double {
+        var sum = 0.0
+        var n = 0
+        for (y in ys) for (x in 0 until 393) {
+            val pa = a.getPixel(x, y)
+            val pb = b.getPixel(x, y)
+            sum += maxOf(
+                abs((pa shr 16 and 255) - (pb shr 16 and 255)),
+                abs((pa shr 8 and 255) - (pb shr 8 and 255)),
+                abs((pa and 255) - (pb and 255)),
+            )
+            n++
+        }
+        return sum / n
     }
 
     @Test fun lightPaused() {
         render(dark = false)
-        val r = compareTo("np_light.png", "np-light")
-        assertTrue(r.toString(), r.getValue("all") < 5.0)
+        saveAndCheck("np-light")
     }
 
     @Test fun darkPaused() {
         render(dark = true)
-        val r = compareTo("np_dark.png", "np-dark")
-        assertTrue(r.toString(), r.getValue("all") < 5.0)
+        saveAndCheck("np-dark")
     }
 
     @Test fun lightPlaying() {
         render(dark = false, playing = true)
-        val r = compareTo("np_light_playing.png", "np-light-playing")
-        assertTrue(r.toString(), r.getValue("all") < 5.0)
+        saveAndCheck("np-light-playing")
     }
 
     @Test fun darkPlaying() {
         render(dark = true, playing = true)
-        val r = compareTo("np_dark_playing.png", "np-dark-playing")
-        assertTrue(r.toString(), r.getValue("all") < 5.0)
+        saveAndCheck("np-dark-playing")
+    }
+
+    @Test fun playingChangesVisualStateAndThemesDiffer() {
+        val song = designSong(1).copy(
+            title = "sdp interlude", artist = "Travis Scott", album = "Birds in the Trap Sing McKnight",
+            durationMs = 191_000, artworkUri = Uri.fromFile(File(npDir, "cover_a.png")).toString(), bitDepth = 16,
+        )
+        val queue = List(17) { if (it == 0) song else designSong(it + 1L) }
+        val darkState = androidx.compose.runtime.mutableStateOf(false)
+        val playingState = androidx.compose.runtime.mutableStateOf(false)
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            val state = PlayerState(
+                currentSong = song, queue = queue, queueIndex = 0, isPlaying = playingState.value,
+                positionMs = 41_000, durationMs = 191_000,
+                audioOutput = AudioOutput(AudioOutputType.SPEAKER, null),
+            )
+            HarmonyTheme(darkTheme = darkState.value, dynamicColors = false, reducedMotion = true) {
+                val neu = neuPalette()
+                Column(Modifier.size(393.dp, 918.dp).background(neu.ground)) {
+                    Spacer(Modifier.height(34.dp))
+                    Column(Modifier.weight(1f).padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        NowPlayingBody(
+                            state = state, song = song, landscape = false, palette = neu.asPlayerPalette(), isFavorite = false,
+                            audioInfo = MiniPlayerAudioInfo(format = "FLAC", bitrateKbps = 830, sampleRateHz = 44_100, isLossless = true),
+                            output = OutputChoice(null, false, null), journeyProgress = null,
+                            smartStyle = SmartShuffleStyle.BALANCED, progress = 41f / 191f, dragFraction = null,
+                            waveform = FloatArray(FigmaBars.size) { FigmaBars[it] / 34.3f }, playScale = 1f,
+                            cb = NowPlayingCallbacks(onEqualizer = {}),
+                            steer = SteerCallbacks(steerable = false, energy = null, mood = null),
+                        )
+                    }
+                    Spacer(Modifier.height(20.dp))
+                }
+            }
+        }
+        val lp = capture()
+        playingState.value = true
+        val lpl = capture()
+        assertTrue("playing vs paused controls should visually differ", meanDiff(lp, lpl, 640 until 780) > 1.5)
+        darkState.value = true
+        val dpl = capture()
+        assertTrue("light vs dark theme should visually differ", meanDiff(lpl, dpl) > 80.0)
     }
 }

@@ -36,7 +36,7 @@
         android:name=".HarmonyApplication"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="@string/app_name"
+        android:label="${harmonyLabel}"
         android:supportsRtl="true"
         android:theme="@style/Theme.Harmony"
         android:enableOnBackInvokedCallback="true">
@@ -68,7 +68,7 @@
         -->
         <provider
             android:name="com.harmony.core.media.artwork.ArtworkProvider"
-            android:authorities="com.harmony.app.artwork"
+            android:authorities="${applicationId}.artwork"
             android:exported="true"
             android:grantUriPermissions="true" />
 

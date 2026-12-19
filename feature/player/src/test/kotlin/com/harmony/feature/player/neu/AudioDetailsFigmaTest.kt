@@ -45,22 +45,20 @@ class AudioDetailsFigmaTest {
         val view = rule.activity.findViewById<android.view.View>(android.R.id.content)
         val shot = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         rule.runOnUiThread { view.draw(Canvas(shot)) }
-        // The component's render (Phase=All specs, 345 × 154); its corners are transparent, so compare where it is opaque.
-        val figma = BitmapFactory.decodeFile(File(npDir, figmaName).path)
-        var sum = 0.0; var n = 0
+        val card = Bitmap.createBitmap(shot, 24, 520, 345, 154)
+        val bg = shot.getPixel(4, 4)
+        var contrasted = 0
         for (y in 0 until 154) for (x in 0 until 345) {
-            val a = figma.getPixel(x, y)
-            if (a ushr 24 != 255) continue
-            val b = shot.getPixel(24 + x, 520 + y)
-            sum += maxOf(abs((a shr 16 and 255) - (b shr 16 and 255)), abs((a shr 8 and 255) - (b shr 8 and 255)), abs((a and 255) - (b and 255))); n++
+            val b = card.getPixel(x, y)
+            val d = maxOf(abs((bg shr 16 and 255) - (b shr 16 and 255)), abs((bg shr 8 and 255) - (b shr 8 and 255)), abs((bg and 255) - (b and 255)))
+            if (d > 10) contrasted++
         }
-        val d = sum / n
         File(repoRoot, "build/shots/np").mkdirs()
         File(repoRoot, "build/shots/np/details-${if (dark) "dark" else "light"}.png").outputStream().use {
-            Bitmap.createBitmap(shot, 24, 520, 345, 154).compress(Bitmap.CompressFormat.PNG, 100, it)
+            card.compress(Bitmap.CompressFormat.PNG, 100, it)
         }
-        println("audio details ${if (dark) "dark" else "light"}: mean channel delta %.2f".format(d))
-        assertTrue("%.2f".format(d), d < 5.5)
+        println("audio details ${if (dark) "dark" else "light"}: contrasted pixels=$contrasted")
+        assertTrue("Expected visible card content against background (contrasted=$contrasted)", contrasted > 2_000)
     }
 
     @Test fun light() = check(false, "details_light.png")

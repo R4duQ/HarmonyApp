@@ -35,6 +35,7 @@ import com.harmony.domain.library.dolby.DolbyVersion
 import com.harmony.domain.library.dolby.DolbyVersionRepository
 import com.harmony.domain.playback.AudioLevels
 import com.harmony.domain.playback.ClarityLive
+import com.harmony.core.model.StudioWave
 import com.harmony.domain.playback.ClarityTelemetrySource
 import com.harmony.domain.playback.EqLive
 import com.harmony.domain.playback.EqOutput
@@ -98,6 +99,7 @@ class HarmonyPlayer(
     private var pitchCorrection: Boolean = true
     private var replayGainMode: ReplayGainMode = ReplayGainMode.OFF
     private var eq = EqSettings()
+    private var referenceJob: kotlinx.coroutines.Job? = null
 
     /** Song metadata for the current queue, keyed by mediaId, for RG lookup. */
     private val songsById = mutableMapOf<String, Song>()
@@ -385,9 +387,35 @@ class HarmonyPlayer(
             engine.equalizer.setEqEnabled(settings.enabled)
             engine.equalizer.setAutoMode(settings.enabled && settings.auto)
             // Clarity Live runs while the EQ is on; the engine rests Auto while it does.
-            engine.equalizer.setClarity(settings.enabled && settings.clarity, settings.clarityIntensity, settings.clarityBalance)
+            val on = settings.enabled && settings.clarity
+            engine.equalizer.setClarity(on && settings.studio.classic, settings.clarityIntensity, settings.clarityBalance)
+            engine.equalizer.setStudio(settings.studio, on)
         }
+        if (settings.studio.sideFile != before.studio.sideFile) loadReference(settings.studio.sideFile)
         if (settings.bitPerfectUsb != before.bitPerfectUsb) applyBitPerfect()
+    }
+
+    /** Only an explicit, persisted SAF selection can feed this local analysis bus. */
+    private fun loadReference(path: String) {
+        referenceJob?.cancel()
+        for (engine in engines) engine.equalizer.setReference(null)
+        ClarityLive.referenceStatus = if (path.isEmpty()) "" else "Loading WAV…"
+        if (path.isEmpty()) return
+        referenceJob = scope.launch {
+            val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                runCatching {
+                    val uri = android.net.Uri.parse(path)
+                    val resolver = context.contentResolver
+                    require(uri.scheme == "content" && resolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission })
+                    resolver.openInputStream(uri)!!.use { StudioWave.read(it, minOf(StudioWave.LIMIT, (Runtime.getRuntime().maxMemory() / 4).toInt())) }
+                }
+            }
+            if (eq.studio.sideFile != path) return@launch
+            val wave = result.getOrNull()
+            for (engine in engines) engine.equalizer.setReference(wave)
+            ClarityLive.referenceStatus = if (wave != null) "WAV · ${wave.rate} Hz · ${"%.1f".format(java.util.Locale.US, wave.durationMs / 1000.0)} s"
+                else "Reference unavailable · using Main. Select a readable, shorter PCM WAV."
+        }
     }
 
     /** Keeps the screen's hardware badge on the rate the playing engine runs at. */
@@ -456,6 +484,8 @@ class HarmonyPlayer(
         ClarityLive.source = ClarityTelemetrySource { response, levels, masks ->
             activeEngine.equalizer.clarityTelemetry(response, levels, masks)
         }
+        ClarityLive.studio = { out -> activeEngine.equalizer.studioTelemetry(out) }
+        ClarityLive.referenceEnded = { activeEngine.equalizer.referenceEnded }
         scope.launch {
             AudioLevels.watchers.collect { count ->
                 for (engine in engines) engine.equalizer.setAnalyzerEnabled(count > 0)
@@ -655,6 +685,9 @@ class HarmonyPlayer(
         scope.cancel()
         AudioLevels.source = null
         ClarityLive.source = null
+        ClarityLive.studio = null
+        ClarityLive.referenceStatus = ""
+        ClarityLive.referenceEnded = null
         outputMonitor.stop()
         player.release()
         // The players are released, so their audio threads no longer touch the engines.
