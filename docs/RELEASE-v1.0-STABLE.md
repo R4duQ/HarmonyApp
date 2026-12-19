@@ -4,6 +4,13 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 221 — Mornye 5.5.5
+
+Everything from build 220, plus:
+
+- **Mornye 5.5.5**: the download runtime moves to its new home and latest release, with Harmony's
+  faster transfers (metadata during the download, one file over several connections) carried over.
+
 ## Build 220 — Clarity Studio
 
 Everything from build 219, plus:
