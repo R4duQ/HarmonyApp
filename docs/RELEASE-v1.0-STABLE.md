@@ -4,6 +4,22 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 220 — Clarity Studio
+
+Everything from build 219, plus:
+
+- **Clarity Studio**: an adaptive equalizer that rebalances the sound as the song plays, across 40
+  bands, with Standard, Live and Master modes, an A–B range, Recover, Tame, Bias, Brighten and
+  Boost, and a loudness-matched bypass for fair comparisons. The same engine runs on the phone and
+  in Harmony for Windows.
+- **On Windows too, and over Connect**: music sent from the phone to the computer, over Wi-Fi or
+  USB, goes through Clarity Studio on the computer.
+- **Your old Clarity sound is kept**: existing Clarity settings carry over as Classic; switching to
+  Studio is your choice.
+- **A new equalizer screen** on the phone: Graphic EQ, Clarity, Auto live and Output as four tiles
+  that open to tune.
+- **Reworked Now Playing controls.**
+
 ## Build 219 — Fuller sound on Windows
 
 Everything from build 218, plus, in Harmony for Windows:
