@@ -60,15 +60,15 @@ Bundled in desktop/src/main/resources/fonts, each with its license text next to 
 
 ## Mornye downloads on Android
 
-- Mornye 5.5.0 (GNU LGPL, version 3 only: LGPL-3.0-only), copyright 2026 zarzet.
-  Source: https://github.com/spotiflacapp/SpotiFLAC-Mobile/tree/80b0232ee36a709fcf6a1e8ca4d8182321f319ee
+- Mornye 5.5.5 (GNU LGPL, version 3 only: LGPL-3.0-only), copyright 2026 zarzet.
+  Source: https://github.com/mornyeapp/Mornye/tree/e01686b8fe5e2bb1d50d3710b1934c5474de58a0
   (LICENSE and COPYING there hold the full terms). Harmony loads it as a separate
   shared library (libmornye_mobile.so), which can be replaced by one built from that
   source or a modified version of it.
   The Rust runtime (rust_backend) and its Kotlin bindings are built from source by
   scripts/ci/build-mornye-backend.sh and are not committed as binaries.
   Harmony modifies it before building: the changes are the patches in
-  scripts/ci/mornye-patches/80b0232ee36a709fcf6a1e8ca4d8182321f319ee/, under the
+  scripts/ci/mornye-patches/e01686b8fe5e2bb1d50d3710b1934c5474de58a0/, under the
   same license (metadata lookups during the transfer; one file over several
   connections).
 

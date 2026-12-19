@@ -10,7 +10,7 @@ read from.
 | APK | Runtime | Source pin | Where it is set |
 |---|---|---|---|
 | Stable | SpotiFLAC 4.9.6, Go (GoMobile, `libgojni.so`) | tag `v4.9.6` **must be** commit `c0f6a60706607151d278a4d22ea2fd874b191cb1`, or the build stops (stage 1) | `scripts/ci/build-spotiflac-backend.sh`, `feature/downloads/src/stable/.../GoSpotiFlacBackend.kt` |
-| Mornye | Mornye 5.5.0, Rust (UniFFI/JNA, `libmornye_mobile.so`) | tag `v5.5.0` **must be** commit `80b0232ee36a709fcf6a1e8ca4d8182321f319ee`, or the build stops (stage 1) | `scripts/ci/build-mornye-backend.sh`, `feature/downloads/src/mornye/.../MornyeSpotiFlacBackend.kt` |
+| Mornye | Mornye 5.5.5, Rust (UniFFI/JNA, `libmornye_mobile.so`) | tag `v5.5.5` **must be** commit `e01686b8fe5e2bb1d50d3710b1934c5474de58a0`, or the build stops (stage 1) | `scripts/ci/build-mornye-backend.sh`, `feature/downloads/src/mornye/.../MornyeSpotiFlacBackend.kt` |
 
 Both run the same four provider packages (Tidal, Qobuz, Deezer, Amazon) from the
 Mornye-Extension registry; pinned fallback packages are at

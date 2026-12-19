@@ -12,13 +12,13 @@ set -euo pipefail
 # (scripts/ci/mornye-patches/<commit>/, applied by apply-mornye-patches.sh).
 # Intended for GitHub-hosted Ubuntu runners and local Linux builds.
 
-MORNYE_TAG="${MORNYE_TAG:-v5.5.0}"
+MORNYE_TAG="${MORNYE_TAG:-v5.5.5}"
 # The commit the tag must point at. A tag can be moved; a commit cannot. When
 # MORNYE_TAG changes, this changes with it (and THIRD_PARTY_NOTICES.md).
 MORNYE_COMMIT="${MORNYE_COMMIT:-}"
 if [[ -z "$MORNYE_COMMIT" ]]; then
   case "$MORNYE_TAG" in
-    v5.5.0) MORNYE_COMMIT="80b0232ee36a709fcf6a1e8ca4d8182321f319ee" ;;
+    v5.5.5) MORNYE_COMMIT="e01686b8fe5e2bb1d50d3710b1934c5474de58a0" ;;
     *)
       echo "ERROR: no pinned commit for Mornye $MORNYE_TAG; set MORNYE_COMMIT to the reviewed commit" >&2
       exit 17
@@ -46,7 +46,7 @@ fi
 rm -rf "$WORK_DIR" "$STAGE_DIR"
 mkdir -p "$WORK_DIR"
 git clone --quiet --depth 1 --branch "$MORNYE_TAG" \
-  https://github.com/spotiflacapp/SpotiFLAC-Mobile.git "$SOURCE_DIR"
+  https://github.com/mornyeapp/Mornye.git "$SOURCE_DIR"
 ACTUAL_COMMIT="$(git -C "$SOURCE_DIR" rev-parse HEAD)"
 if [[ "$ACTUAL_COMMIT" != "$MORNYE_COMMIT" ]]; then
   echo "ERROR: Mornye $MORNYE_TAG is at $ACTUAL_COMMIT, not the pinned $MORNYE_COMMIT." >&2

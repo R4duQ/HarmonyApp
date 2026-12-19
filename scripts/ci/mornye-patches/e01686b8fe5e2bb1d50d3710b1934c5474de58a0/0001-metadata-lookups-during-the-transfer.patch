@@ -1,8 +1,8 @@
 diff --git a/rust_backend/crates/extensions/src/backend/downloads.rs b/rust_backend/crates/extensions/src/backend/downloads.rs
-index fb1ffee..3550d38 100644
+index c140712..4e0b390 100644
 --- a/rust_backend/crates/extensions/src/backend/downloads.rs
 +++ b/rust_backend/crates/extensions/src/backend/downloads.rs
-@@ -755,18 +755,40 @@ impl Backend {
+@@ -819,18 +819,40 @@ impl Backend {
                  .progress
                  .preparing(&request.item_id, "resolving_stream");
          }
@@ -55,7 +55,7 @@ index fb1ffee..3550d38 100644
          check()?;
          let mut result: Value = match response {
              Ok(raw) => serde_json::from_str(&raw).map_err(|error| error.to_string())?,
-@@ -852,10 +874,16 @@ impl Backend {
+@@ -918,10 +940,16 @@ impl Backend {
              )));
          }
          result["file_path"] = returned.clone().into();
