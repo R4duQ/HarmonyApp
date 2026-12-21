@@ -89,7 +89,11 @@ private object MornyeSpotiFlacBackend : SpotiFlacBackend {
 
     override fun setExtensionEnabled(extensionId: String, enabled: Boolean) = owner().setEnabled(extensionId, enabled)
 
-    override fun setProviderPriority(idsJson: String) = owner().setProviderPriority("download", ids(idsJson))
+    override fun setProviderPriority(idsJson: String) {
+        val priority = ids(idsJson)
+        owner().setProviderPriority("download", priority)
+        runCatching { owner().setProviderPriority("metadata", priority) }
+    }
 
     override fun setFallbackProviders(idsJson: String) {
         val raw = idsJson.trim()
@@ -111,6 +115,8 @@ private object MornyeSpotiFlacBackend : SpotiFlacBackend {
 
     private inline fun <T> downloads(block: (com.mornye.backend.DownloadState) -> T): T =
         environment { environment -> environment.downloadState().use(block) }
+
+    override fun resolveCallbackState(state: String): String = environment { it.resolveCallbackState(state) }
 
     override fun consumeCallbackState(state: String): String = environment { it.consumeCallbackState(state) }
 

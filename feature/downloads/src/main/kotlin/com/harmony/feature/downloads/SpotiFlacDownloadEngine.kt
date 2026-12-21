@@ -775,69 +775,80 @@ class SpotiFlacDownloadEngine @Inject constructor(
             ) {
                 return@withLock cached
             }
-            // Never return an empty list while a download is running: return the cached
-            // snapshot only when it is non-empty, or synthesize from persisted 30-min active
-            // keys if at least one provider is confirmed active; otherwise run the check.
-            if (!forceRefresh && activeTransfers.isNotEmpty()) {
-                if (lastAutoVerifyElapsedMs > 0L && cached.isNotEmpty() && cached.map { it.providerId } == providers) {
-                    return@withLock cached
-                }
-                val hasActiveKey = providers.any { hasActiveKey(activeKeys, it, nowWall) }
-                if (hasActiveKey) {
-                    return@withLock providers.map { providerId ->
-                        if (hasActiveKey(activeKeys, providerId, nowWall)) {
-                            SpotiFlacVerificationChallenge(
-                                providerId = providerId,
-                                authenticated = true,
-                                pending = false,
-                            )
-                        } else {
-                            SpotiFlacVerificationChallenge(
-                                providerId = providerId,
-                                authenticated = false,
-                                pending = false,
-                                checkFailed = true,
-                            )
+            // If we are not forcing a full refresh and at least one provider already has a
+            // live 30-minute active key, avoid hammering the remaining providers' /v2/bootstrap
+            // endpoints on screen open or while a download is running.
+            val anyActiveKey = providers.any { hasActiveKey(activeKeys, it, nowWall) }
+            if (!forceRefresh && anyActiveKey) {
+                return@withLock providers.map { providerId ->
+                    if (hasActiveKey(activeKeys, providerId, nowWall)) {
+                        SpotiFlacVerificationChallenge(
+                            providerId = providerId,
+                            authenticated = true,
+                            pending = false,
+                        )
+                    } else {
+                        val cachedPending = cached.firstOrNull {
+                            it.providerId.equals(providerId, ignoreCase = true) && it.pending && !it.authenticated
                         }
+                        cachedPending ?: SpotiFlacVerificationChallenge(
+                            providerId = providerId,
+                            authenticated = false,
+                            pending = false,
+                            checkFailed = true,
+                        )
                     }
                 }
             }
             // Acquire provider state per provider so a new foreground download does not
             // have to wait behind all four sequential native verification calls. When not
-            // forcing a refresh, providers with a live 30-minute active key skip the native
-            // check altogether.
-            val results = providers.map { providerId ->
+            // forcing a refresh, stop issuing native preflight calls as soon as one primary
+            // provider is confirmed usable so fallback gateways are not hammered needlessly.
+            val results = mutableListOf<SpotiFlacVerificationChallenge>()
+            for (providerId in providers) {
                 if (!forceRefresh && hasActiveKey(activeKeys, providerId, nowWall)) {
-                    SpotiFlacVerificationChallenge(
+                    results += SpotiFlacVerificationChallenge(
                         providerId = providerId,
                         authenticated = true,
                         pending = false,
                     )
-                } else {
-                    withProviderStateExclusive {
-                        try {
-                            readVerificationChallengeNative(providerId).also { challenge ->
-                                if (challenge.usable) {
-                                    clearSetAsideVerification(providerId)
-                                } else if (challenge.pending) {
-                                    invalidateActiveKey(providerId)
-                                }
+                    continue
+                }
+                if (!forceRefresh && results.any { it.usable }) {
+                    val cachedPending = cached.firstOrNull {
+                        it.providerId.equals(providerId, ignoreCase = true) && it.pending && !it.authenticated
+                    }
+                    results += cachedPending ?: SpotiFlacVerificationChallenge(
+                        providerId = providerId,
+                        authenticated = false,
+                        pending = false,
+                        checkFailed = true,
+                    )
+                    continue
+                }
+                results += withProviderStateExclusive {
+                    try {
+                        readVerificationChallengeNative(providerId).also { challenge ->
+                            if (challenge.usable) {
+                                clearSetAsideVerification(providerId)
+                            } else if (challenge.pending) {
+                                invalidateActiveKey(providerId)
                             }
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            DiagnosticsLog.line(
-                                "DOWNLOAD",
-                                "auto-verify skipped provider=$providerId ${failure.javaClass.simpleName}: " +
-                                    SpotiFlacRedaction.redact(failure.message.orEmpty()).take(140),
-                            )
-                            SpotiFlacVerificationChallenge(
-                                providerId = providerId,
-                                authenticated = false,
-                                pending = false,
-                                checkFailed = true,
-                            )
                         }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        DiagnosticsLog.line(
+                            "DOWNLOAD",
+                            "auto-verify skipped provider=$providerId ${failure.javaClass.simpleName}: " +
+                                SpotiFlacRedaction.redact(failure.message.orEmpty()).take(140),
+                        )
+                        SpotiFlacVerificationChallenge(
+                            providerId = providerId,
+                            authenticated = false,
+                            pending = false,
+                            checkFailed = true,
+                        )
                     }
                 }
             }
@@ -931,23 +942,34 @@ class SpotiFlacDownloadEngine @Inject constructor(
             return emitVerificationEvent(result)
         }
 
+        val callbackHost = parsed?.host.orEmpty().lowercase(Locale.ROOT)
+        val grantParam = parsed?.let {
+            firstCallbackParameter(it, "grant") ?: firstNestedCallbackParameter(it, "grant")
+        }
+        val isSignedSessionCallback = callbackHost == SPOTIFLAC_SESSION_GRANT_HOST || !grantParam.isNullOrBlank()
+
         val result = withProviderStateExclusive {
             // SpotiFLAC does not return the extension id in `state`. It returns a
-            // one-time nonce which must first be consumed by the runtime. The old
-            // Harmony bridge used that nonce as an extension id, so completeGrant
-            // ran against a nonexistent provider and Tidal remained pending.
+            // one-time nonce which must first be resolved by the runtime. For signed-session
+            // grants, resolve without consuming so a transient network failure during
+            // completeGrant right after app resume does not destroy the nonce and force a
+            // second browser verification prompt on the same source.
             //
             // Android may kill the app while the browser challenge is open. The
             // pending-state map is process-local, so retain only a SHA-256 digest of
             // the nonce in SharedPreferences and use it as a narrowly-scoped fallback
             // after process recreation. The raw nonce and signed grant are never
             // persisted by Harmony.
-            val consumedProviderId = runCatching {
-                nativeControl { backend.consumeCallbackState(callbackState) }
-                    .orEmpty()
-                    .trim()
+            val runtimeProviderId = runCatching {
+                nativeControl {
+                    if (isSignedSessionCallback) {
+                        backend.resolveCallbackState(callbackState)
+                    } else {
+                        backend.consumeCallbackState(callbackState)
+                    }
+                }.orEmpty().trim()
             }.getOrNull()
-            val providerId = consumedProviderId
+            val providerId = runtimeProviderId
                 ?.takeIf(String::isNotBlank)
                 ?: resolvePersistedCallbackProvider(callbackState)
             if (providerId.isNullOrBlank()) {
@@ -963,6 +985,9 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 ).also { outcome ->
                     if (outcome.accepted) {
                         val completedProvider = outcome.providerId.ifBlank { providerId }
+                        if (isSignedSessionCallback) {
+                            runCatching { nativeControl { backend.consumeCallbackState(callbackState) } }
+                        }
                         runCatching { nativeControl { backend.clearPendingAuth(completedProvider) } }
                         verificationTracker.recordCompleted(
                             providerId = completedProvider,
@@ -1081,37 +1106,62 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 )
             }
 
-            val completionRaw = try {
-                nativeControl { backend.setSessionGrant(normalized, sessionGrant) }
-                nativeWork {
-                    backend.invokeAction(normalized, SPOTIFLAC_COMPLETE_GRANT_ACTION)
-                }.orEmpty().trim()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (t: Throwable) {
-                return SpotiFlacVerificationCallbackResult(
-                    accepted = false,
-                    providerId = normalized,
-                    credentialKind = "session_grant",
-                    message = "SpotiFLAC could not complete the signed-session verification: ${t.message?.take(160) ?: "native completion failed"}",
-                )
-            }
-            val verdict = SpotiFlacVerificationTracker.parseGrantCompletion(completionRaw)
-            if (!verdict.completed) {
-                return SpotiFlacVerificationCallbackResult(
+            var lastFailureResult: SpotiFlacVerificationCallbackResult? = null
+            for (attempt in 0..1) {
+                val completionRaw = try {
+                    nativeControl { backend.setSessionGrant(normalized, sessionGrant) }
+                    nativeWork {
+                        backend.invokeAction(normalized, SPOTIFLAC_COMPLETE_GRANT_ACTION)
+                    }.orEmpty().trim()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (t: Throwable) {
+                    if (attempt == 0 && isTransientGrantExchangeFailure(t.message)) {
+                        DiagnosticsLog.line(
+                            "DOWNLOAD",
+                            "completeGrant transient failure provider=$normalized attempt=1; retrying after wakeup delay",
+                        )
+                        delay(750L)
+                        continue
+                    }
+                    return SpotiFlacVerificationCallbackResult(
+                        accepted = false,
+                        providerId = normalized,
+                        credentialKind = "session_grant",
+                        message = "SpotiFLAC could not complete the signed-session verification: ${t.message?.take(160) ?: "native completion failed"}",
+                    )
+                }
+                val verdict = SpotiFlacVerificationTracker.parseGrantCompletion(completionRaw)
+                if (verdict.completed) {
+                    return SpotiFlacVerificationCallbackResult(
+                        accepted = true,
+                        providerId = normalized,
+                        credentialKind = "session_grant",
+                        message = "Provider verification completed. Retrying SpotiFLAC…",
+                    )
+                }
+                lastFailureResult = SpotiFlacVerificationCallbackResult(
                     accepted = false,
                     providerId = normalized,
                     credentialKind = "session_grant",
                     message = verdict.errorMessage?.let { "SpotiFLAC could not complete provider verification: $it" }
                         ?: "SpotiFLAC received the signed-session grant, but completeGrant did not report success.",
                 )
+                if (attempt == 0 && isTransientGrantExchangeFailure(verdict.errorMessage)) {
+                    DiagnosticsLog.line(
+                        "DOWNLOAD",
+                        "completeGrant transient verdict provider=$normalized attempt=1; retrying after wakeup delay",
+                    )
+                    delay(750L)
+                    continue
+                }
+                break
             }
-
-            return SpotiFlacVerificationCallbackResult(
-                accepted = true,
+            return lastFailureResult ?: SpotiFlacVerificationCallbackResult(
+                accepted = false,
                 providerId = normalized,
                 credentialKind = "session_grant",
-                message = "Provider verification completed. Retrying SpotiFLAC…",
+                message = "SpotiFLAC received the signed-session grant, but completeGrant did not report success.",
             )
         }
 
@@ -1311,14 +1361,6 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 SpotiFlacRuntimeLayout.prune(runtimeBase, setOfNotNull(set.fingerprint, rememberedRuntime()?.previous))
             }
             initialized = true
-            // Automatically warm up / renew all loaded provider sessions in the
-            // background so downloads do not require manual per-provider checks,
-            // except when waking directly for an incoming verification callback.
-            if (!isVerificationCallbackInFlight && activeTransfers.isEmpty()) {
-                lookupScope.launch {
-                    runCatching { verifyAllProviders(forceRefresh = false) }
-                }
-            }
         }
     }
 
@@ -1359,6 +1401,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
         // A source whose server said it is busy is asked again after a pause (see BUSY_RETRY_MS).
         val busyRetries = mutableMapOf<String, Int>()
         val delayed = linkedSetOf<String>()
+        val attemptedPastVerification = linkedSetOf<String>()
+        var lastRealProviderFailure: JSONObject? = null
         var checkedTrack = false
         // Amazon's AC-4 (its Atmos) that came but could not be finished here: the stage, for the message.
         var ac4NotFinished: String? = null
@@ -1776,6 +1820,11 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 lastFailure = response
 
                 val errorType = response.optString("error_type").lowercase(Locale.ROOT)
+                val isVerificationError = errorType == "verification_required" || errorType == "provider_reauth_required"
+                if (!isVerificationError) {
+                    attemptedPastVerification += currentProvider
+                    lastRealProviderFailure = response
+                }
 
                 if (newlyDelayed) {
                     lastRateLimitElapsedMs = SystemClock.elapsedRealtime()
@@ -1787,6 +1836,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
                     continue
                 }
                 if (SpotiFlacFailures.kind(errorType) == SpotiFlacFailureKind.NOT_FOUND ||
+                    errorType == "quality_unavailable" ||
+                    errorType == "duration_mismatch" ||
                     response.optString("error").contains("HTTP 404", ignoreCase = true)
                 ) checkedTrack = true
 
@@ -1978,9 +2029,19 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 break
             }
             val busy = sourceBackoff.failure(delayed, checkedTrack, diagnostics.toString())
+            val activeKeysNow = loadPersistedActiveKeyExpiries()
+            val nowWall = System.currentTimeMillis()
+            val verifiedSourceWasDelayed = delayed.any { hasActiveKey(activeKeysNow, it, nowWall) }
             val challenge = deferredVerification
+            val preferBusyOverChallenge = busy != null && (verifiedSourceWasDelayed || !checkedTrack)
+            val preferRealFailureOverChallenge =
+                !preferBusyOverChallenge &&
+                    busy == null &&
+                    attemptedPastVerification.isNotEmpty() &&
+                    !checkedTrack &&
+                    lastRealProviderFailure != null
             if (challenge != null) {
-                if (challenge.verificationUrl != null || busy == null) {
+                if (!preferBusyOverChallenge && !preferRealFailureOverChallenge && (challenge.verificationUrl != null || busy == null)) {
                     throw SpotiFlacException(
                         challenge.message.orEmpty(), challenge.errorType, technicalDetails = challenge.technicalDetails,
                         provider = challenge.provider, verificationUrl = challenge.verificationUrl,
@@ -1991,7 +2052,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 setAside(challenge)
             }
             if (busy != null) throw busy
-            val failure = lastFailure ?: JSONObject().apply {
+            val failure = lastRealProviderFailure ?: lastFailure ?: JSONObject().apply {
                 put("success", false)
                 put("error_type", "not_found")
                 put("error", "No SpotiFLAC provider returned a file.")
@@ -2780,7 +2841,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
             verificationUrlDigest = urlDigest,
             nowElapsedMs = SystemClock.elapsedRealtime(),
         )
-        val effectiveAuthenticated = staleCompleted
+        val effectiveAuthenticated = !rawPending || staleCompleted
         val pending = rawPending && !staleCompleted
 
         if (staleCompleted) {
@@ -2834,6 +2895,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
             safeDetails = safeDetails,
         )
     }
+
 
     private fun extractCallbackState(callbackUrl: String?, verificationUrl: String?): String? =
         sequenceOf(callbackUrl, verificationUrl)
@@ -4279,4 +4341,23 @@ class SpotiFlacDownloadEngine @Inject constructor(
         )
 
     }
+}
+
+internal fun isTransientGrantExchangeFailure(message: String?): Boolean {
+    val text = message?.lowercase(Locale.ROOT).orEmpty()
+    if (text.isBlank()) return false
+    val deterministic = listOf(
+        "invalid", "expired", "already", "used", "mismatch", "denied",
+        "unauthorized", "forbidden", "400", "401", "403",
+    )
+    // Whole words for the final ones: "used" must not match "caused by", nor "400" match "14002".
+    fun has(word: String) = Regex("(?<![a-z0-9])" + Regex.escape(word) + "(?![a-z0-9])").containsMatchIn(text)
+    if (deterministic.any(::has)) return false
+    val transient = listOf(
+        "timeout", "timed out", "network", "connection", "connect", "reset",
+        "eof", "broken pipe", "io error", "dns", "temporary",
+        "502", "503", "504", "unavailable",
+    )
+    // Substrings here, so SocketTimeoutException still counts as a timeout.
+    return transient.any { it in text }
 }

@@ -528,6 +528,7 @@ class DownloadsViewModel @Inject constructor(
         val current = _state.value
         if (current.preferredDownloadSource != DownloadSource.SPOTIFLAC) return
         if (current.isCheckingSpotiFlacVerification) return
+        if (current.isSpotiFlacDownloading || waitingForCheck().isNotEmpty()) return
 
         _state.update { state ->
             state.copy(
@@ -542,11 +543,15 @@ class DownloadsViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val results = spotiFlacEngine.verifyAllProviders(forceRefresh = false)
+                val latest = _state.value
+                if (latest.isSpotiFlacDownloading) {
+                    _state.update { it.copy(isCheckingSpotiFlacVerification = false) }
+                    return@launch
+                }
                 val ready = results.filter { it.usable }
                 val pending = results.filter { it.pending && !it.authenticated }
                     .sortedByDescending { it.verificationUrl != null }
-                val currentPrompt = _state.value.spotiFlacVerificationProvider?.takeIf { _state.value.failureNeedsCheck }
-                    ?: spotiFlacEngine.setAsideVerification.value?.providerId
+                val currentPrompt = latest.spotiFlacVerificationProvider?.takeIf { latest.failureNeedsCheck }
                 val needed = pending.firstOrNull { it.providerId == currentPrompt }
 
                 if (results.isEmpty()) {
@@ -575,7 +580,11 @@ class DownloadsViewModel @Inject constructor(
                         )
                     }
                 } else {
-                    val first = needed ?: pending.first()
+                    val first = needed ?: pending.firstOrNull()
+                    if (first == null) {
+                        _state.update { it.copy(isCheckingSpotiFlacVerification = false, spotiFlacPreflightReady = ready.isNotEmpty()) }
+                        return@launch
+                    }
                     applyVerificationChallenge(first)
                     _state.update { state ->
                         state.copy(
@@ -714,15 +723,24 @@ class DownloadsViewModel @Inject constructor(
         if (!verificationBrowserWasOpened) return
         verificationBrowserWasOpened = false
         verificationResumeCheckJob?.cancel()
+        val eventIdBefore = lastHandledVerificationEventId
         verificationResumeCheckJob = viewModelScope.launch {
-            // Give onNewIntent a moment to register an incoming callback in the engine.
-            delay(350)
+            // Give Custom Tabs / browser redirects up to 1.2 s after ON_RESUME to deliver
+            // onNewIntent and register the incoming callback before falling back to a recheck.
+            repeat(8) {
+                if (spotiFlacEngine.isVerificationCallbackInFlight || lastHandledVerificationEventId != eventIdBefore) {
+                    return@repeat
+                }
+                delay(150)
+            }
             // Wait for any in-flight mornye:// callback (including completeGrant) to finish
             // before deciding whether a manual fallback check is still needed.
             spotiFlacEngine.awaitPendingVerificationCallbacks()
             // Let the verificationEvents collector process the callback result on Main.
-            delay(100)
-            if (!_state.value.isCheckingSpotiFlacVerification &&
+            delay(120)
+            if (lastHandledVerificationEventId == eventIdBefore &&
+                !spotiFlacEngine.isVerificationCallbackInFlight &&
+                !_state.value.isCheckingSpotiFlacVerification &&
                 _state.value.spotiFlacVerificationProvider != null
             ) {
                 checkProviderVerificationAndRetry()
@@ -756,9 +774,14 @@ class DownloadsViewModel @Inject constructor(
 
         verificationResumeCheckJob?.cancel()
         verificationBrowserWasOpened = false
+        val waiting = waitingForCheck()
         val wasManualVerify = manualVerifyQueue.isNotEmpty()
         val completedProvider = result.providerId.ifBlank { _state.value.spotiFlacVerificationProvider.orEmpty() }
-        manualVerifyQueue = manualVerifyQueue.filterNot { it.providerId.equals(completedProvider, ignoreCase = true) }
+        manualVerifyQueue = if (waiting.isNotEmpty()) {
+            emptyList()
+        } else {
+            manualVerifyQueue.filterNot { it.providerId.equals(completedProvider, ignoreCase = true) }
+        }
         val nextManual = manualVerifyQueue.firstOrNull()
 
         if (nextManual != null) {
@@ -771,8 +794,6 @@ class DownloadsViewModel @Inject constructor(
                 )
             }
             applyVerificationChallenge(nextManual)
-            val waiting = waitingForCheck()
-            resumeAfterCheck(waiting)
             return
         }
 
@@ -800,7 +821,6 @@ class DownloadsViewModel @Inject constructor(
 
         // Every queued song that waited for this check carries on (R13), this page's
         // and any other's; a playlist's songs keep their places in their group.
-        val waiting = waitingForCheck()
         resumeAfterCheck(waiting)
         if (waiting.isNotEmpty()) {
             _state.update { current ->
@@ -826,10 +846,14 @@ class DownloadsViewModel @Inject constructor(
             try {
                 val challenge = spotiFlacEngine.getVerificationChallenge(provider)
                 if (challenge.authenticated || !challenge.pending) {
-                    val wasManualVerify = manualVerifyQueue.isNotEmpty()
-                    manualVerifyQueue = manualVerifyQueue.filterNot { it.providerId.equals(provider, ignoreCase = true) }
-                    val nextManual = manualVerifyQueue.firstOrNull()
                     val waiting = waitingForCheck()
+                    val wasManualVerify = manualVerifyQueue.isNotEmpty()
+                    manualVerifyQueue = if (waiting.isNotEmpty()) {
+                        emptyList()
+                    } else {
+                        manualVerifyQueue.filterNot { it.providerId.equals(provider, ignoreCase = true) }
+                    }
+                    val nextManual = manualVerifyQueue.firstOrNull()
                     if (nextManual != null) {
                         _state.update { current ->
                             current.copy(

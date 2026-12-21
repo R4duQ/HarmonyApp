@@ -4,6 +4,20 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 222 — Steadier SpotiFLAC checks
+
+Everything from build 221, plus, for SpotiFLAC downloads:
+
+- **No double check**: the automatic check no longer starts while songs are downloading or waiting
+  for a check, and a check that finishes after a download started is set aside.
+- **No needless jump to another source**: a source that is already verified but slow to answer is
+  waited for instead of asking the next one to verify, and a real failure (quality not available,
+  wrong length) is shown rather than a verification prompt.
+- **The signed session is used once**: it is read first and spent only after it is accepted, with
+  one more try when the exchange fails for a passing network reason.
+- **Fewer checks at startup**: a source with a live key is enough, and the check stops at the first
+  one that works.
+
 ## Build 221 — Mornye 5.5.5
 
 Everything from build 220, plus:

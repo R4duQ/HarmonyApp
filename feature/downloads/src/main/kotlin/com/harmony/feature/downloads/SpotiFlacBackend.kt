@@ -81,6 +81,9 @@ internal interface SpotiFlacBackend {
 
     fun getAllDownloadProgress(): String
 
+    /** Resolves the extension a callback state belongs to without consuming it. */
+    fun resolveCallbackState(state: String): String = consumeCallbackState(state)
+
     /** The extension a one-time browser callback state belongs to, consuming the state. */
     fun consumeCallbackState(state: String): String
 
