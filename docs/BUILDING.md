@@ -91,7 +91,8 @@ device validation.
 
 ## Images on the project page
 
-The pictures in `docs/media/` are screenshots of the real apps on a phone and a
-Windows computer.
+The project page images in `docs/media/` use captures of the current Android
+and Windows interfaces rendered with demo music and playback state. The hero
+arranges those captures in device frames.
 
 Third-party attribution is in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
