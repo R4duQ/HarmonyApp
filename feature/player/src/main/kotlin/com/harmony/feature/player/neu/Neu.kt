@@ -14,8 +14,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import com.harmony.feature.player.R
 import kotlinx.coroutines.Job
@@ -69,69 +72,69 @@ internal class NeuPalette(
     /** Behind the audio details card. */
     val scrim: Color,
     /** 2.5D sculpted surface top / bottom lighting stops. */
-    val surfaceTop: Color = if (dark) Color(0xFF2B2B33) else Color(0xFFFFFFFF),
-    val surfaceBottom: Color = if (dark) Color(0xFF1A1A20) else Color(0xFFEBEBE4),
+    val surfaceTop: Color = if (dark) Color(0xFF242A26) else Color(0xFFFFFFFF),
+    val surfaceBottom: Color = if (dark) Color(0xFF171B18) else Color(0xFFE7ECE5),
     /** Directional 2.5D bezel highlight and lower edge shadow. */
-    val rimHighlight: Color = if (dark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.88f),
-    val rimShadow: Color = if (dark) Color.Black.copy(alpha = 0.52f) else Color(0xFFBDBCB2).copy(alpha = 0.65f),
+    val rimHighlight: Color = if (dark) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.88f),
+    val rimShadow: Color = if (dark) Color.Black.copy(alpha = 0.52f) else Color(0xFFB5BEB2).copy(alpha = 0.65f),
     /** Soft key elevation shadow. */
-    val keyShadow: Color = if (dark) Color.Black.copy(alpha = 0.48f) else Color(0xFF8C8B80).copy(alpha = 0.24f),
+    val keyShadow: Color = if (dark) Color.Black.copy(alpha = 0.48f) else Color(0xFF7C887D).copy(alpha = 0.22f),
     /** Recessed hardware display bay / toggle well. */
-    val wellFill: Color = if (dark) Color(0xFF141418) else Color(0xFFE6E6DF),
+    val wellFill: Color = if (dark) Color(0xFF0E110F) else Color(0xFFE4E9E1),
     /** Ambient glow tint for active / playing states. */
-    val accentGlow: Color = if (dark) Color(0xFFA19DEA).copy(alpha = 0.34f) else Color(0xFF5956C2).copy(alpha = 0.26f),
+    val accentGlow: Color = if (dark) Color(0xFF84C4A2).copy(alpha = 0.34f) else Color(0xFF3D7A5B).copy(alpha = 0.24f),
     /** Sculpted bottom utility dock tray fill. */
-    val dockFill: Color = if (dark) Color(0xFF1C1C22) else Color(0xFFE9E9E2),
+    val dockFill: Color = if (dark) Color(0xFF191D1A) else Color(0xFFE6EAE4),
 )
 
 private fun hex(v: Long, a: Float = 1f) = Color(v).copy(alpha = a)
 
 internal val NeuLight = NeuPalette(
     dark = false,
-    ground = hex(0xFFF2F2EE),
-    surface = hex(0xFFFAFAF7),
-    line = hex(0xFFD4D4CD),
-    pressed = hex(0xFFE8E5F7),
-    ink = hex(0xFF191A1D),
-    muted = hex(0xFF57575E),
-    accent = hex(0xFF5956C2),
-    waveRest = hex(0xFFCBCAD6),
-    repeatDot = hex(0xFF26775B),
-    pill = hex(0xFFFAFAF7),
-    pillLine = hex(0xFFD4D4CD),
-    playPaused = hex(0xFF191A1D),
-    playPlaying = hex(0xFF37364D),
-    playIcon = hex(0xFFF9F8FF),
-    surround = hex(0xFFD4D4CD),
-    record = hex(0xFF15191A),
-    grooveOdd = hex(0xFF343C3E),
-    grooveEven = hex(0xFF252B2D),
-    recordShadow = hex(0xFFB8C4CA, 0.45f),
-    scrim = hex(0xFF15141B, 0.16f),
+    ground = hex(0xFFF2F4F0),
+    surface = hex(0xFFFBFCFA),
+    line = hex(0xFFCFD6CC),
+    pressed = hex(0xFFDCEAE1),
+    ink = hex(0xFF171C19),
+    muted = hex(0xFF505C55),
+    accent = hex(0xFF3D7A5B),
+    waveRest = hex(0xFFCAD4C8),
+    repeatDot = hex(0xFF2B5E44),
+    pill = hex(0xFFFBFCFA),
+    pillLine = hex(0xFFCFD6CC),
+    playPaused = hex(0xFF171C19),
+    playPlaying = hex(0xFF2B5E44),
+    playIcon = hex(0xFFFBFCFA),
+    surround = hex(0xFFCFD6CC),
+    record = hex(0xFF161B18),
+    grooveOdd = hex(0xFF323B35),
+    grooveEven = hex(0xFF222925),
+    recordShadow = hex(0xFFAAB8AE, 0.45f),
+    scrim = hex(0xFF0E1310, 0.16f),
 )
 
 internal val NeuDark = NeuPalette(
     dark = true,
-    ground = hex(0xFF18181C),
-    surface = hex(0xFF212126),
-    line = hex(0xFF393942),
-    pressed = hex(0xFF353249),
-    ink = hex(0xFFF4F3F7),
-    muted = hex(0xFFB4B1BE),
-    accent = hex(0xFFA19DEA),
-    waveRest = hex(0xFF464550),
-    repeatDot = hex(0xFF91D8BA),
-    pill = hex(0xFF23232A),
-    pillLine = hex(0xFF41414B),
-    playPaused = hex(0xFFA19DEA),
-    playPlaying = hex(0xFFB2AEF4),
-    playIcon = hex(0xFF1B1928),
+    ground = hex(0xFF131614),
+    surface = hex(0xFF1C201D),
+    line = hex(0xFF343D37),
+    pressed = hex(0xFF20362B),
+    ink = hex(0xFFF0F3F1),
+    muted = hex(0xFF9FA9A3),
+    accent = hex(0xFF84C4A2),
+    waveRest = hex(0xFF3E4942),
+    repeatDot = hex(0xFFC9B99B),
+    pill = hex(0xFF1E231F),
+    pillLine = hex(0xFF38423B),
+    playPaused = hex(0xFF84C4A2),
+    playPlaying = hex(0xFF9BD4B6),
+    playIcon = hex(0xFF0F1F16),
     surround = null,
-    record = hex(0xFF222229),
-    grooveOdd = hex(0xFF42424C),
-    grooveEven = hex(0xFF34343D),
-    recordShadow = hex(0xFF111416, 0.45f),
-    scrim = hex(0xFF090910, 0.44f),
+    record = hex(0xFF181D1A),
+    grooveOdd = hex(0xFF38423C),
+    grooveEven = hex(0xFF28302B),
+    recordShadow = hex(0xFF090C0A, 0.48f),
+    scrim = hex(0xFF060907, 0.44f),
 )
 
 /** The palette for the app's theme. */
@@ -149,8 +152,40 @@ internal val Inter = FontFamily(
 /** IBM Plex Mono Medium: the small caps labels, the format key, the details card. */
 internal val PlexMono = FontFamily(Font(R.font.ibm_plex_mono_medium, FontWeight.Medium))
 
-/** Bitcount Grid Single SemiBold (CRSV 0, ELSH 0, ELXP 0): the elapsed time. */
+/** Bitcount Grid Single SemiBold (CRSV 0, ELSH 0, ELXP 0): legacy elapsed time helper. */
 internal val Bitcount = FontFamily(Font(R.font.bitcount_grid_single_semibold, FontWeight.SemiBold))
+
+@OptIn(ExperimentalTextApi::class)
+private fun grenzeFont(weight: Int) = Font(
+    R.font.grenze_gotisch,
+    weight = FontWeight(weight),
+    style = FontStyle.Normal,
+    variationSettings = FontVariation.Settings(FontVariation.weight(weight)),
+)
+
+/** Grenze Gotisch (variable, SIL OFL): Now Playing song title and album name. */
+internal val GrenzeGotisch = FontFamily(grenzeFont(400), grenzeFont(600), grenzeFont(700))
+
+@OptIn(ExperimentalTextApi::class)
+private fun spaceGroteskFont(weight: Int) = Font(
+    R.font.space_grotesk,
+    weight = FontWeight(weight),
+    style = FontStyle.Normal,
+    variationSettings = FontVariation.Settings(FontVariation.weight(weight)),
+)
+
+/** Space Grotesk (variable, SIL OFL): artist name and all general Now Playing UI copy. */
+internal val SpaceGrotesk = FontFamily(
+    spaceGroteskFont(400),
+    spaceGroteskFont(500),
+    spaceGroteskFont(600),
+    spaceGroteskFont(700),
+)
+
+/** Edu VIC WA NT Hand Regular 400 (SIL OFL): audio quality pill and spec values. */
+internal val EduHand = FontFamily(
+    Font(R.font.edu_vic_wa_nt_hand, weight = FontWeight.Normal, style = FontStyle.Normal),
+)
 
 /** CSS blur (Figma's number) to Android's blur radius: sigma = blur / 2, Skia's sigma = 0.57735 r + 0.5. */
 internal fun blurRadiusPx(blurDp: Float, density: Float): Float {

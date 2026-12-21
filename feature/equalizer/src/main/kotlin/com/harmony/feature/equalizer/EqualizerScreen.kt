@@ -624,8 +624,8 @@ private fun BentoSquareTile(
         label = "tilePressScale",
     )
     val shape = RoundedCornerShape(24.dp)
-    val surfaceTop = if (room.isDark) Color(0xFF241F1A) else Color(0xFFFFFFFF)
-    val surfaceBottom = if (room.isDark) Color(0xFF1A1612) else Color(0xFFF3EFE8)
+    val surfaceTop = if (room.isDark) Color(0xFF222824) else Color(0xFFFFFFFF)
+    val surfaceBottom = if (room.isDark) Color(0xFF171B18) else Color(0xFFEAEFE9)
     val borderColor = if (active) accent.copy(alpha = 0.55f) else room.line
 
     Column(
@@ -852,7 +852,7 @@ private fun ClarityTile(
             if (classic) (1f - eq.clarityBalance * 0.4f).coerceIn(0.25f, 1f) else (eq.studio.tame / 120f).coerceIn(0.2f, 1f)
         } else 0.18f
         val recoverColor = if (active) room.recordLive else room.onRecordMuted.copy(alpha = 0.35f)
-        val tameColor = if (active) Color(0xFF9DBDF0) else room.onRecordMuted.copy(alpha = 0.22f)
+        val tameColor = if (active) room.slate else room.onRecordMuted.copy(alpha = 0.22f)
         val gridLine = room.onRecord.copy(alpha = 0.14f)
         Canvas(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp)) {
             val mid = size.height / 2f
@@ -916,7 +916,7 @@ private fun AutoLiveTile(
         modifier = modifier,
     ) {
         val isSpeaker = status.output == EqOutput.PHONE_SPEAKER
-        val strokeColor = if (active && !resting) Color(0xFF9DBDF0) else room.onRecordMuted.copy(alpha = 0.42f)
+        val strokeColor = if (active && !resting) room.slate else room.onRecordMuted.copy(alpha = 0.42f)
         val gridLine = room.onRecord.copy(alpha = 0.14f)
         Canvas(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
             val mid = size.height / 2f
@@ -1355,7 +1355,7 @@ private fun AutoModalContent(
                     cubicTo(cx, ys[i], cx, ys[i + 1], xs[i + 1], ys[i + 1])
                 }
             }
-            val color = if (on && !resting) Color(0xFF9DBDF0) else room.onRecordMuted
+            val color = if (on && !resting) room.slate else room.onRecordMuted
             if (on && !resting) {
                 drawPath(path, color.copy(alpha = 0.24f), style = Stroke(8.dp.toPx(), cap = StrokeCap.Round))
             }

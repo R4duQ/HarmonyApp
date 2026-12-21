@@ -167,13 +167,13 @@ fun RecognizeScreen(
  * meant to feel like a show, and white type on it reads the same either way.
  */
 internal object Stage {
-    val Night = Color(0xFF120A2E)
-    val Deep = Color(0xFF2B1166)
-    val Violet = Color(0xFF7C3AED)
-    val Magenta = Color(0xFFEC4899)
-    val Cyan = Color(0xFF22D3EE)
-    val Blue = Color(0xFF3B82F6)
-    val Amber = Color(0xFFFBBF24)
+    val Night = Color(0xFF0E1411)
+    val Deep = Color(0xFF1A2A22)
+    val Violet = Color(0xFF5FA582)
+    val Magenta = Color(0xFFC9B99B)
+    val Cyan = Color(0xFF84C4A2)
+    val Blue = Color(0xFF6B9E94)
+    val Amber = Color(0xFFD6C7A9)
     val Ink = Color.White
     val Soft = Color.White.copy(alpha = 0.76f)
     val Faint = Color.White.copy(alpha = 0.14f)

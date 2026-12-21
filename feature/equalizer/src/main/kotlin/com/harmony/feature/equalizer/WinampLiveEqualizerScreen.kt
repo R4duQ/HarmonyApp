@@ -439,9 +439,9 @@ private fun LiveCanvas(
     val curvePath = remember { Path() }
     val shape = remember { RoundedCornerShape(18.dp) }
 
-    val activeCurveColor = if (auto) Color(0xFF9DBDF0) else room.recordLive
+    val activeCurveColor = if (auto) room.slate else room.recordLive
     val liftColor = room.recordLive
-    val cutColor = Color(0xFF9DBDF0)
+    val cutColor = room.slate
     val recordInk = room.onRecord
     val grooveColor = room.onRecord.copy(alpha = 0.14f)
     val gridColor = room.onRecord.copy(alpha = 0.08f)
@@ -470,7 +470,7 @@ private fun LiveCanvas(
                         endY = geometry.bottom,
                     )
                     val thumbBrush = Brush.verticalGradient(
-                        listOf(Color(0xFFFBF6EE), Color(0xFFD5C8B8)),
+                        listOf(Color(0xFFF4F7F4), Color(0xFFC5CFC8)),
                         startY = 0f,
                         endY = geometry.thumbHalf * 2f,
                     )

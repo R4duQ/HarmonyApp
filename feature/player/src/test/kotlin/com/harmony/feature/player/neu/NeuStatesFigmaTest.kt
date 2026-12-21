@@ -90,7 +90,7 @@ class NeuStatesFigmaTest {
 
     private fun check(dark: Boolean, figmaName: String) {
         rule.mainClock.autoAdvance = false
-        val panel = if (dark) androidx.compose.ui.graphics.Color(0xFF18181C) else androidx.compose.ui.graphics.Color(0xFFF2F2EE)
+        val panel = if (dark) androidx.compose.ui.graphics.Color(0xFF131614) else androidx.compose.ui.graphics.Color(0xFFF2F4F0)
         rule.setContent { HarmonyTheme(darkTheme = dark, dynamicColors = false) { Panel(neuPalette(), panel) } }
         repeat(4) { rule.mainClock.advanceTimeBy(200); rule.waitForIdle() }
         val view = rule.activity.findViewById<android.view.View>(android.R.id.content)

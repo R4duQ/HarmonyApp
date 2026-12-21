@@ -33,6 +33,19 @@ Upstream license files and copyright notices remain authoritative for the respec
   font fixed at SemiBold (CRSV 0, ELSH 0, ELXP 0) and cut to Basic Latin, for Now Playing's
   elapsed time. Source: https://github.com/petrvanblokland/TYPETR-Bitcount; the license text
   is in feature/player/src/main/res/raw/bitcount_ofl.txt.
+- Grenze Gotisch 1.002 (SIL Open Font License 1.1), copyright 2020 The Grenze Gotisch Project
+  Authors, bundled as feature/player/src/main/res/font/grenze_gotisch.ttf (Now Playing's song
+  title and album name). Source: https://github.com/Omnibus-Type/Grenze-Gotisch; the license
+  text is in feature/player/src/main/res/raw/grenze_gotisch_ofl.txt.
+- Space Grotesk 2.000 (SIL Open Font License 1.1), copyright 2020 The Space Grotesk Project
+  Authors, bundled as feature/player/src/main/res/font/space_grotesk.ttf (Now Playing's artist
+  name and other copy). Source: https://github.com/floriankarsten/space-grotesk; the license
+  text is in feature/player/src/main/res/raw/space_grotesk_ofl.txt.
+- Edu VIC WA NT Hand 1.000 (SIL Open Font License 1.1), copyright 2023 The VIC WA NT School Hand
+  Australia Project Authors, bundled as feature/player/src/main/res/font/edu_vic_wa_nt_hand.ttf
+  (Now Playing's audio quality key). Source:
+  https://github.com/SorkinType/VICWANTSchoolHandAustralia; the license text is in
+  feature/player/src/main/res/raw/edu_vic_wa_nt_hand_ofl.txt.
 - Bricolage Grotesque (SIL Open Font License 1.1), copyright 2022 The Bricolage
   Grotesque Project Authors. Source: https://github.com/ateliertriay/bricolage
   The variable font is bundled as core/ui/src/main/res/font/bricolage_grotesque.ttf;

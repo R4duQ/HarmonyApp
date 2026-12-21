@@ -107,8 +107,8 @@ class NowPlayingFigmaTest {
 
     /** The frame's sections (y ranges), named, for the report. */
     private val sections = listOf(
-        "header" to (34 until 110), "record" to (110 until 398), "details" to (398 until 526),
-        "time" to (526 until 666), "controls" to (666 until 772), "mix" to (772 until 838), "tools" to (838 until 898),
+        "header" to (34 until 110), "record" to (110 until 520), "details" to (520 until 645),
+        "controls" to (645 until 765), "mix" to (765 until 835), "tools" to (835 until 898),
     )
 
     private fun saveAndCheck(name: String): Bitmap {

@@ -558,7 +558,7 @@ private fun ClarityLiveView(room: RoomColors, active: Boolean, modifier: Modifie
     val captionCache = remember(measurer, labelStyle) { ClarityCaptionCache() }
 
     val recoverColor = room.recordLive
-    val tameColor = Color(0xFF9DBDF0)
+    val tameColor = room.slate
     val recordInk = room.onRecord
 
     Canvas(

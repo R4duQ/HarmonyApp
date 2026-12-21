@@ -199,20 +199,20 @@ fun AgendaIndexBar(
         label = "agenda-glow-x",
     )
 
-    // Palette: grey resting, emerald green active, vivid mint/emerald neon under finger.
-    val ruleBaseColor = if (isDark) Color(0xFF2B332D) else Color(0xFFD0D8D2)
-    val inactiveFill = if (isDark) Color(0xFF1D221E) else Color(0xFFE9EEEA)
-    val inactiveBorder = if (isDark) Color(0xFF343D36) else Color(0xFFC3CCC5)
-    val inactiveText = if (isDark) Color(0xFF8B968F) else Color(0xFF636F67)
+    // Palette: muted chalk/slate resting, Sage & Chalk active, smooth glowing sage neon under finger.
+    val ruleBaseColor = if (isDark) Color(0xFF2C342F) else Color(0xFFCFD6CC)
+    val inactiveFill = if (isDark) Color(0xFF1C201D) else Color(0xFFE6EAE4)
+    val inactiveBorder = if (isDark) Color(0xFF343D37) else Color(0xFFC2CAC0)
+    val inactiveText = if (isDark) Color(0xFF8D9891) else Color(0xFF5D6861)
 
-    val activeFill = if (isDark) Color(0xFF163D29) else Color(0xFFD0F4DF)
-    val activeBorder = if (isDark) Color(0xFF34D399) else Color(0xFF16A34A)
-    val activeText = if (isDark) Color(0xFF7BFFB5) else Color(0xFF0A6636)
+    val activeFill = if (isDark) Color(0xFF20362B) else Color(0xFFDCEAE1)
+    val activeBorder = if (isDark) Color(0xFF84C4A2) else Color(0xFF3D7A5B)
+    val activeText = if (isDark) Color(0xFF9BD4B6) else Color(0xFF2B5E44)
 
-    val neonOuter = if (isDark) Color(0xFF1EE87D) else Color(0xFF10B981)
-    val neonCore = if (isDark) Color(0xFFA6FFE0) else Color(0xFF16E07B)
-    val neonFill = if (isDark) Color(0xFF1E6642) else Color(0xFFA7F7CB)
-    val neonText = if (isDark) Color(0xFFF0FFF7) else Color(0xFF044422)
+    val neonOuter = if (isDark) Color(0xFF6BBF96) else Color(0xFF3D7A5B)
+    val neonCore = if (isDark) Color(0xFFB5E8CD) else Color(0xFF5BA17E)
+    val neonFill = if (isDark) Color(0xFF294D3B) else Color(0xFFC2E2CE)
+    val neonText = if (isDark) Color(0xFFF0F7F3) else Color(0xFF122C1F)
 
     val auraPaint = remember { Paint().apply { isAntiAlias = true } }
     val cardHaloPaint = remember { Paint().apply { isAntiAlias = true } }
@@ -517,9 +517,9 @@ fun AgendaIndexBar(
 @Composable
 fun CrateDivider(letter: String, modifier: Modifier = Modifier, gutter: Dp = 16.dp) {
     val r = Room
-    val accent = if (r.isDark) Color(0xFF2E6B4B) else Color(0xFF16A34A)
-    val onAccent = if (r.isDark) Color(0xFF8CFFBE) else Color.White
-    val ruleColor = if (r.isDark) Color(0xFF284836) else Color(0xFFA7DFBE)
+    val accent = if (r.isDark) Color(0xFF20362B) else Color(0xFF3D7A5B)
+    val onAccent = if (r.isDark) Color(0xFF9BD4B6) else Color.White
+    val ruleColor = if (r.isDark) Color(0xFF343D37) else Color(0xFFC5D5CB)
     Box(
         modifier
             .fillMaxWidth()

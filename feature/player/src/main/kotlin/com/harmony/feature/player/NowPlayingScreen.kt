@@ -701,7 +701,6 @@ internal fun ColumnScope.NowPlayingBody(
     val motion = rememberNowPlayingMotion(song, state.durationMs, state.isPlaying, state.positionMs, progress)
     // The time runs on the screen's clock between the player's half-second reports (NeuTime.kt).
     val playhead = rememberPlayheadMs(state.positionMs, state.durationMs, state.isPlaying, song?.id, still)
-    val shownElapsed = dragFraction?.let { (it * state.durationMs).toLong() } ?: motion.elapsed(playhead, song?.id)
     val shownProgress = dragFraction ?: motion.progress(progress, song?.id)
     val shownProgressProvider: (() -> Float)? = progressProvider?.let { provider ->
         { dragFraction ?: motion.progress(provider(), song?.id) }
@@ -748,14 +747,7 @@ internal fun ColumnScope.NowPlayingBody(
             palette = neu,
             onBack = cb.onBack,
             onMore = { menuOpen = true },
-            // In landscape the title sits under the record with no room
-            // beside it, so favourite moves up here rather than being dropped.
-            trailing = {
-                if (landscape) {
-                    NeuFavoriteButton(isFavorite, cb.onToggleFavorite, neu)
-                    Spacer(Modifier.width(12.dp))
-                }
-            },
+            compact = landscape,
             menu = {
                 PlayerMenu(
                     open = menuOpen,
@@ -797,24 +789,13 @@ internal fun ColumnScope.NowPlayingBody(
             onPrevious = onPrevious,
             onPlayPause = cb.onPlayPause,
             onQueue = cb.onQueue,
-            modifier = modifier,
-        )
-    }
-    val timeCard = @Composable { compact: Boolean ->
-        NeuTimeBlock(
-            elapsedMs = shownElapsed,
-            restarted = restarted,
-            elapsedAlpha = motion.elapsedAlpha.value,
-            motion = motion,
             progress = shownProgress,
             progressProvider = shownProgressProvider,
-            waveform = waveform,
-            playing = state.isPlaying,
-            dragging = dragFraction != null,
-            neu = neu,
-            cb = cb,
-            compact = compact,
-            modifier = Modifier.detailsAnchor(anchor),
+            durationMs = motion.face.durationMs,
+            onScrub = cb.onScrub,
+            onScrubFinished = cb.onScrubFinished,
+            onScrubCancel = cb.onScrubCancel,
+            modifier = modifier,
         )
     }
     val transport = @Composable { height: Int ->
@@ -832,53 +813,71 @@ internal fun ColumnScope.NowPlayingBody(
     }
 
     if (landscape) {
+        val tightHeight = config.screenHeightDp < 380
+        val largeLandText = LocalDensity.current.fontScale > 1.25f
         header()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
+                .weight(1f)
+                .padding(bottom = if (tightHeight) 4.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Left: the record, as large as the half allows, and the song under it.
-            Column(
+            // Left: pure hero vinyl stage taking the full vertical height.
+            Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+                    .weight(0.45f)
+                    .fillMaxHeight()
+                    .padding(end = 6.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                record(Modifier.weight(1f, fill = false).fillMaxWidth())
-                NeuTitle(
-                    face = motion.face,
-                    outgoing = motion.outgoing,
-                    settle = motion.settle.value,
-                    palette = neu,
-                    centered = true,
-                    titleSize = if (short) 19f else 21f,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp, bottom = 4.dp),
-                )
+                record(Modifier.fillMaxSize())
             }
 
-            Spacer(Modifier.width(20.dp))
+            Spacer(Modifier.width(if (tightHeight) 16.dp else 24.dp))
 
-            // Right: everything you read and operate, kept to a phone-like width.
-            Column(
+            // Right: cohesive editorial control console (Title/Artist/Heart -> Format -> Transport -> Status -> Dock).
+            Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .wrapContentWidth()
-                    .widthIn(max = 400.dp)
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+                    .weight(0.55f)
+                    .fillMaxHeight(),
+                contentAlignment = Alignment.Center,
             ) {
-                formatRow(Modifier.padding(top = 8.dp, bottom = 6.dp), true)
-                timeCard(true)
-                transport(96)
-                if (mixStatus != null) MixStatusLine(mixStatus, pp, centered = true, modifier = Modifier.padding(vertical = 6.dp))
-                NeuTools(tools, neu, Modifier.padding(top = 6.dp, bottom = 8.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 430.dp)
+                        .then(if (largeLandText) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+                    horizontalAlignment = Alignment.Start,
+                    verticalArrangement = Arrangement.spacedBy(if (tightHeight) 2.dp else 4.dp),
+                ) {
+                    Box(Modifier.fillMaxWidth()) {
+                        NeuTitle(
+                            face = motion.face,
+                            outgoing = motion.outgoing,
+                            settle = motion.settle.value,
+                            palette = neu,
+                            centered = false,
+                            titleSize = if (tightHeight) 19f else 22f,
+                            modifier = Modifier.padding(end = 48.dp),
+                        )
+                        NeuFavoriteButton(
+                            isFavorite = isFavorite,
+                            onToggle = cb.onToggleFavorite,
+                            palette = neu,
+                            size = if (tightHeight) 36.dp else 40.dp,
+                            radius = if (tightHeight) 12.dp else 13.dp,
+                            modifier = Modifier.align(Alignment.CenterEnd),
+                        )
+                    }
+                    formatRow(Modifier.detailsAnchor(anchor), false)
+                    transport(if (tightHeight) 76 else 84)
+                    if (mixStatus != null) {
+                        MixStatusLine(mixStatus, pp, centered = true, modifier = Modifier.fillMaxWidth())
+                    }
+                    Spacer(Modifier.height(if (tightHeight) 1.dp else 2.dp))
+                    NeuTools(tools, neu, compact = true)
+                }
             }
         }
     } else {
@@ -887,14 +886,14 @@ internal fun ColumnScope.NowPlayingBody(
         // controls leave; on a short phone it shrinks rather than pushing the
         // transport off screen.
         record(
-            (if (scrollable) Modifier.height(230.dp) else Modifier.weight(1f).heightIn(min = 110.dp)).fillMaxWidth(),
+            (if (scrollable) Modifier.height(260.dp) else Modifier.weight(1f).heightIn(min = 180.dp)).fillMaxWidth(),
         )
         // Track details: title, artist, favourite, and the format key stacked
         // dynamically so Title/Artist and the format pill can never overlap.
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(top = if (short) 8.dp else 12.dp, bottom = if (short) 8.dp else 12.dp),
+                .padding(top = if (short) 8.dp else 12.dp, bottom = if (short) 8.dp else 14.dp),
             verticalArrangement = Arrangement.spacedBy(if (short) 6.dp else 8.dp),
         ) {
             Box(Modifier.fillMaxWidth()) {
@@ -903,7 +902,7 @@ internal fun ColumnScope.NowPlayingBody(
                     outgoing = motion.outgoing,
                     settle = motion.settle.value,
                     palette = neu,
-                    titleSize = if (short || LocalDensity.current.fontScale > 1.3f) 24f else 28f,
+                    titleSize = if (short || LocalDensity.current.fontScale > 1.3f) 24f else 29f,
                     modifier = Modifier.padding(end = 54.dp),
                 )
                 NeuFavoriteButton(
@@ -913,10 +912,9 @@ internal fun ColumnScope.NowPlayingBody(
                     Modifier.align(if (LocalDensity.current.fontScale > 1.3f) Alignment.TopEnd else Alignment.CenterEnd),
                 )
             }
-            formatRow(Modifier, false)
+            formatRow(Modifier.detailsAnchor(anchor), false)
         }
-        timeCard(short)
-        Spacer(Modifier.height(if (short) 4.dp else 6.dp))
+        Spacer(Modifier.height(if (short) 4.dp else 8.dp))
         transport(if (short) 98 else 108)
         if (mixStatus != null) MixStatusLine(mixStatus, pp, centered = true, modifier = Modifier.padding(bottom = 6.dp))
         // "Start a mix from this song"; short screens reach it through Steer.
@@ -1045,68 +1043,133 @@ private fun NeuTransport(
     height: Int,
 ) {
     val haptics = LocalHapticFeedback.current
-    Box(Modifier.fillMaxWidth().height(height.dp).semantics { isTraversalGroup = true }) {
-        NeuToggleButton(
-            on = state.repeatMode != RepeatMode.OFF,
-            glyph = NeuGlyph.Repeat,
-            contentDescription = "Repeat mode: ${state.repeatMode}",
-            palette = neu,
-            onClick = cb.onRepeat,
-            dot = neu.repeatDot,
-            badge = if (state.repeatMode == RepeatMode.ONE) "1" else null,
-            modifier = Modifier.align(Alignment.CenterStart).semantics { traversalIndex = 4f },
-        )
-        Row(
-            Modifier.align(Alignment.Center),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            NeuPreviousButton(
-                replay = replay,
-                onClick = onPrevious,
-                contentDescription = if (replay > 0.5f) "Back to the start" else "Previous",
-                palette = neu,
-                modifier = Modifier.semantics { traversalIndex = 0f },
-            )
-            Spacer(Modifier.width(12.dp))
-            NeuPlayButton(
-                look = playLook,
-                onClick = cb.onPlayPause,
-                contentDescription = if (state.isPlaying) "Pause" else "Play",
-                palette = neu,
-                modifier = Modifier.semantics { traversalIndex = 1f },
-            )
-            Spacer(Modifier.width(12.dp))
-            NeuPressButton(
-                onClick = onNext, contentDescription = "Next",
-                width = 56.dp, height = 52.dp, radius = 19.dp, palette = neu,
-                timing = com.harmony.feature.player.neu.PressTiming.Skip,
-                pressedShiftX = 2.5.dp, pressedAlpha = 0.9f,
-                modifier = Modifier.semantics { traversalIndex = 2f },
-            ) { NeuIcon(NeuGlyph.Next, neu.ink) }
+    val mode = state.shuffleMode
+    val label = shuffleBadgeLabel(mode, smartStyle, journeyProgress)
+    val description = when (mode) {
+        ShuffleMode.OFF -> "Shuffle off. Tap to turn on Smart Shuffle"
+        ShuffleMode.SMART -> "Smart Shuffle on, ${label.lowercase(Locale.ROOT)} style. Tap to turn off"
+        ShuffleMode.RANDOM -> "Random shuffle on. Tap to turn off"
+        ShuffleMode.JOURNEY -> "$label. Tap to turn shuffle off"
+    } + ", long press for shuffle options."
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().height(height.dp).semantics { isTraversalGroup = true },
+        contentAlignment = Alignment.Center,
+    ) {
+        val tight = maxWidth < 332.dp
+        if (tight) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                NeuToggleButton(
+                    on = state.repeatMode != RepeatMode.OFF,
+                    glyph = NeuGlyph.Repeat,
+                    contentDescription = "Repeat mode: ${state.repeatMode}",
+                    palette = neu,
+                    onClick = cb.onRepeat,
+                    dot = neu.repeatDot,
+                    badge = if (state.repeatMode == RepeatMode.ONE) "1" else null,
+                    width = 40.dp, height = 38.dp, radius = 13.dp,
+                    modifier = Modifier.semantics { traversalIndex = 4f },
+                )
+                NeuPreviousButton(
+                    replay = replay,
+                    onClick = onPrevious,
+                    contentDescription = if (replay > 0.5f) "Back to the start" else "Previous",
+                    palette = neu,
+                    width = 48.dp, height = 46.dp, radius = 16.dp,
+                    modifier = Modifier.semantics { traversalIndex = 0f },
+                )
+                NeuPlayButton(
+                    look = playLook,
+                    onClick = cb.onPlayPause,
+                    contentDescription = if (state.isPlaying) "Pause" else "Play",
+                    palette = neu,
+                    compact = true,
+                    modifier = Modifier.semantics { traversalIndex = 1f },
+                )
+                NeuPressButton(
+                    onClick = onNext, contentDescription = "Next",
+                    width = 48.dp, height = 46.dp, radius = 16.dp, palette = neu,
+                    timing = com.harmony.feature.player.neu.PressTiming.Skip,
+                    pressedShiftX = 2.5.dp, pressedAlpha = 0.9f,
+                    modifier = Modifier.semantics { traversalIndex = 2f },
+                ) { NeuIcon(NeuGlyph.Next, neu.ink) }
+                NeuToggleButton(
+                    on = mode != ShuffleMode.OFF,
+                    glyph = NeuGlyph.Shuffle,
+                    contentDescription = description,
+                    palette = neu,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        cb.onShuffle()
+                    },
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        cb.onMixSheet()
+                    },
+                    width = 40.dp, height = 38.dp, radius = 13.dp,
+                    modifier = Modifier.semantics { traversalIndex = 3f },
+                )
+            }
+        } else {
+            Box(Modifier.fillMaxSize()) {
+                NeuToggleButton(
+                    on = state.repeatMode != RepeatMode.OFF,
+                    glyph = NeuGlyph.Repeat,
+                    contentDescription = "Repeat mode: ${state.repeatMode}",
+                    palette = neu,
+                    onClick = cb.onRepeat,
+                    dot = neu.repeatDot,
+                    badge = if (state.repeatMode == RepeatMode.ONE) "1" else null,
+                    modifier = Modifier.align(Alignment.CenterStart).semantics { traversalIndex = 4f },
+                )
+                Row(
+                    Modifier.align(Alignment.Center),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    NeuPreviousButton(
+                        replay = replay,
+                        onClick = onPrevious,
+                        contentDescription = if (replay > 0.5f) "Back to the start" else "Previous",
+                        palette = neu,
+                        modifier = Modifier.semantics { traversalIndex = 0f },
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    NeuPlayButton(
+                        look = playLook,
+                        onClick = cb.onPlayPause,
+                        contentDescription = if (state.isPlaying) "Pause" else "Play",
+                        palette = neu,
+                        modifier = Modifier.semantics { traversalIndex = 1f },
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    NeuPressButton(
+                        onClick = onNext, contentDescription = "Next",
+                        width = 56.dp, height = 52.dp, radius = 19.dp, palette = neu,
+                        timing = com.harmony.feature.player.neu.PressTiming.Skip,
+                        pressedShiftX = 2.5.dp, pressedAlpha = 0.9f,
+                        modifier = Modifier.semantics { traversalIndex = 2f },
+                    ) { NeuIcon(NeuGlyph.Next, neu.ink) }
+                }
+                NeuToggleButton(
+                    on = mode != ShuffleMode.OFF,
+                    glyph = NeuGlyph.Shuffle,
+                    contentDescription = description,
+                    palette = neu,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        cb.onShuffle()
+                    },
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        cb.onMixSheet()
+                    },
+                    modifier = Modifier.align(Alignment.CenterEnd).semantics { traversalIndex = 3f },
+                )
+            }
         }
-        val mode = state.shuffleMode
-        val label = shuffleBadgeLabel(mode, smartStyle, journeyProgress)
-        val description = when (mode) {
-            ShuffleMode.OFF -> "Shuffle off. Tap to turn on Smart Shuffle"
-            ShuffleMode.SMART -> "Smart Shuffle on, ${label.lowercase(Locale.ROOT)} style. Tap to turn off"
-            ShuffleMode.RANDOM -> "Random shuffle on. Tap to turn off"
-            ShuffleMode.JOURNEY -> "$label. Tap to turn shuffle off"
-        } + ", long press for shuffle options."
-        NeuToggleButton(
-            on = mode != ShuffleMode.OFF,
-            glyph = NeuGlyph.Shuffle,
-            contentDescription = description,
-            palette = neu,
-            onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                cb.onShuffle()
-            },
-            onLongClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                cb.onMixSheet()
-            },
-            modifier = Modifier.align(Alignment.CenterEnd).semantics { traversalIndex = 3f },
-        )
     }
 }
 
@@ -1162,6 +1225,12 @@ private fun ArtworkPager(
     modifier: Modifier = Modifier,
     onPlayPause: () -> Unit = {},
     onQueue: () -> Unit = {},
+    progress: Float = 0f,
+    progressProvider: (() -> Float)? = null,
+    durationMs: Long = 0L,
+    onScrub: ((Float) -> Unit)? = null,
+    onScrubFinished: ((Float) -> Unit)? = null,
+    onScrubCancel: (() -> Unit)? = null,
 ) {
     val offsetX = remember { Animatable(0f) }
     var width by remember { mutableIntStateOf(1) }
@@ -1192,28 +1261,35 @@ private fun ArtworkPager(
             .pointerInput(Unit) { detectTapGestures(onTap = { currentOnPlayPause() }) }
             .pointerInput(Unit) {
                 var total = 0f
+                var onCover = true
                 detectHorizontalDragGestures(
-                    onDragStart = { total = 0f },
+                    onDragStart = { start ->
+                        total = 0f
+                        // Belt-and-suspenders guard: cover gestures only start on the sleeve side
+                        // (the exposed vinyl zone also consumes its own pointer events first).
+                        onCover = start.x <= width * 0.67f
+                    },
                     onHorizontalDrag = { change, amount ->
+                        if (!onCover) return@detectHorizontalDragGestures
                         change.consume()
                         total += amount
                         gestureScope.launch { offsetX.snapTo(total) }
                     },
                     onDragEnd = {
+                        if (!onCover) {
+                            gestureScope.launch { offsetX.animateTo(0f) }
+                            return@detectHorizontalDragGestures
+                        }
                         val threshold = width * SWIPE_SKIP_FRACTION
                         gestureScope.launch {
                             when {
-                                // Swipe LEFT -> next: the card leaves in the
-                                // direction of travel, THEN the track changes,
-                                // so the motion reads as cause and effect
-                                // rather than a jump cut.
-                                // Far enough: the record settles back and swaps
-                                // to the next (or previous) song, as next does.
-                                total <= -threshold -> {
+                                // Swipe RIGHT on the cover -> skip to next song.
+                                total >= threshold -> {
                                     currentOnNext()
                                     offsetX.animateTo(0f, tween(160, easing = com.harmony.feature.player.neu.FigmaEaseOut))
                                 }
-                                total >= threshold -> {
+                                // Swipe LEFT on the cover -> replay current song if >5s in, else previous song.
+                                total <= -threshold -> {
                                     currentOnPrevious()
                                     offsetX.animateTo(0f, tween(160, easing = com.harmony.feature.player.neu.FigmaEaseOut))
                                 }
@@ -1252,6 +1328,12 @@ private fun ArtworkPager(
             spinProvider = { motion.spin.value },
             glossProvider = { motion.gloss.value },
             settleProvider = { motion.settle.value },
+            progress = progress,
+            progressProvider = progressProvider,
+            durationMs = durationMs,
+            onScrub = onScrub,
+            onScrubFinished = onScrubFinished,
+            onScrubCancel = onScrubCancel,
         )
     }
 }

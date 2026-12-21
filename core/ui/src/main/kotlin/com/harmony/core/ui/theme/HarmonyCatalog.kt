@@ -40,7 +40,7 @@ data class HarmonyColors(
     val onBlock: Color,
     val onBlockMuted: Color,
     /** The live red on the block: the block is dark in both themes, so the bright red. */
-    val blockLive: Color = Color(0xFFFF6A5C),
+    val blockLive: Color = Color(0xFF84C4A2),
 )
 
 /**

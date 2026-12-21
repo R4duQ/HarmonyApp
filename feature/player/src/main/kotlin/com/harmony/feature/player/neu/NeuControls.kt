@@ -1,12 +1,21 @@
 package com.harmony.feature.player.neu
 
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Matrix as AndroidMatrix
+import android.graphics.Paint as AndroidPaint
+import android.graphics.RuntimeShader
+import android.graphics.Shader
+import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -14,9 +23,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -41,10 +53,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +71,9 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -63,11 +82,13 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -92,14 +113,22 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import com.harmony.core.ui.component.Artwork
+import com.harmony.core.ui.component.formatDuration
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
-/** Inter at [size] with Figma's 130 % line height. */
+/** Space Grotesk at [size] for general Now Playing UI copy (artist, header label, controls, dock). */
 internal fun interStyle(size: Float, weight: FontWeight, color: Color, tracking: TextUnit = TextUnit.Unspecified) = TextStyle(
-    fontFamily = Inter,
+    fontFamily = SpaceGrotesk,
     fontWeight = weight,
     fontSize = size.sp,
     lineHeight = (size * 1.3f).sp,
@@ -107,9 +136,55 @@ internal fun interStyle(size: Float, weight: FontWeight, color: Color, tracking:
     color = color,
 )
 
-/** IBM Plex Mono Medium at [size], 130 % line height. */
+/** Space Grotesk with optional tabular numerals. */
+internal fun spaceStyle(
+    size: Float,
+    weight: FontWeight,
+    color: Color,
+    tracking: TextUnit = TextUnit.Unspecified,
+    tabular: Boolean = false,
+) = TextStyle(
+    fontFamily = SpaceGrotesk,
+    fontWeight = weight,
+    fontSize = size.sp,
+    lineHeight = (size * 1.3f).sp,
+    letterSpacing = tracking,
+    color = color,
+    fontFeatureSettings = if (tabular) "tnum" else null,
+)
+
+/** Grenze Gotisch for Now Playing song title and album name. */
+internal fun gotischStyle(
+    size: Float,
+    weight: FontWeight,
+    color: Color,
+    tracking: TextUnit = 0.2.sp,
+) = TextStyle(
+    fontFamily = GrenzeGotisch,
+    fontWeight = weight,
+    fontSize = size.sp,
+    lineHeight = (size * 1.15f).sp,
+    letterSpacing = tracking,
+    color = color,
+)
+
+/** Edu VIC WA NT Hand Regular 400 for audio quality pill and spec values. */
+internal fun eduHandStyle(
+    size: Float,
+    color: Color,
+    tracking: TextUnit = 0.25.sp,
+) = TextStyle(
+    fontFamily = EduHand,
+    fontWeight = FontWeight.Normal,
+    fontSize = size.sp,
+    lineHeight = (size * 1.25f).sp,
+    letterSpacing = tracking,
+    color = color,
+)
+
+/** Space Grotesk micro-label styling at [size]. */
 internal fun plexStyle(size: Float, color: Color, tracking: TextUnit = TextUnit.Unspecified) = TextStyle(
-    fontFamily = PlexMono,
+    fontFamily = SpaceGrotesk,
     fontWeight = FontWeight.Medium,
     fontSize = size.sp,
     lineHeight = (size * 1.3f).sp,
@@ -293,11 +368,14 @@ internal fun NeuToggleButton(
     onLongClick: (() -> Unit)? = null,
     /** A small mark at the glyph's corner, e.g. "1" for repeat one. */
     badge: String? = null,
+    width: Dp = 44.dp,
+    height: Dp = 42.dp,
+    radius: Dp = 15.dp,
 ) {
     val p = stateProgress(on, "toggle-$glyph")
     Box(
         modifier
-            .size(44.dp, 42.dp)
+            .size(width, height)
             .graphicsLayer {
                 translationY = 1.dp.toPx() * p
                 val s = 1f - 0.02f * p
@@ -306,7 +384,7 @@ internal fun NeuToggleButton(
             }
             .neuSculptedKey(
                 palette = palette,
-                radius = 15.dp,
+                radius = radius,
                 press = p * 0.65f,
                 active = p,
                 glowColor = dot,
@@ -357,9 +435,146 @@ internal fun NeuToggleButton(
 }
 
 /**
- * Play / pause kinetic machined dial (72 dp dome inside an 88 dp recessed
- * metallic ring): ambient accent glow halo and a rotating sweeping accent arc
- * while playing; smooth scale-rotate morph between Play and Pause.
+ * Strict AGSL shader blending the resting 2.5D teal-to-gold gradient into a
+ * high-definition jewel-emerald liquid-marble swirl with fine folded silk
+ * striations and optical cabochon lens shading while music is playing.
+ * Uses pure float/float2/float3 arithmetic so Android 13+ SkSL compiles cleanly.
+ */
+private const val LIQUID_MARBLE_AGSL = """
+uniform float2 uResolution;
+uniform float uTime;
+uniform float uPlayMix;
+
+float fractF(float x) {
+    return x - floor(x);
+}
+
+float3 restingGradient(float t) {
+    float3 c0 = float3(0.059, 0.749, 0.635); // #0FBFA2 aqua-teal
+    float3 c1 = float3(0.169, 0.780, 0.557); // #2BC78E emerald-mint
+    float3 c2 = float3(0.431, 0.808, 0.420); // #6ECE6B spring green
+    float3 c3 = float3(0.737, 0.886, 0.267); // #BCE244 lime
+    float3 c4 = float3(0.925, 0.816, 0.173); // #ECD02C warm gold
+    if (t < 0.28) return mix(c0, c1, t / 0.28);
+    if (t < 0.56) return mix(c1, c2, (t - 0.28) / 0.28);
+    if (t < 0.82) return mix(c2, c3, (t - 0.56) / 0.26);
+    return mix(c3, c4, (t - 0.82) / 0.18);
+}
+
+float3 marblePalette(float v, float silk) {
+    float3 deep    = float3(0.024, 0.245, 0.184); // #063E2F deep jewel forest-jade
+    float3 jade    = float3(0.055, 0.655, 0.533); // #0EA788 rich sea-jade
+    float3 teal    = float3(0.110, 0.816, 0.635); // #1CD0A2 vibrant aqua-mint
+    float3 emerald = float3(0.220, 0.875, 0.467); // #38DF77 luminous emerald
+    float3 lime    = float3(0.612, 0.906, 0.282); // #9CE748 crisp spring lime
+    float3 gold    = float3(0.945, 0.890, 0.243); // #F1E33E sunlit yellow-gold
+    float3 cream   = float3(0.933, 1.000, 0.961); // #EEFFF5 razor-fine mint-pearl veins
+
+    float s = fractF(v);
+    float3 col;
+    if (s < 0.17) {
+        col = mix(deep, jade, s / 0.17);
+    } else if (s < 0.34) {
+        col = mix(jade, teal, (s - 0.17) / 0.17);
+    } else if (s < 0.52) {
+        col = mix(teal, emerald, (s - 0.34) / 0.18);
+    } else if (s < 0.70) {
+        col = mix(emerald, lime, (s - 0.52) / 0.18);
+    } else if (s < 0.86) {
+        col = mix(lime, gold, (s - 0.70) / 0.16);
+    } else {
+        col = mix(gold, deep, (s - 0.86) / 0.14);
+    }
+    return mix(col, cream, clamp(silk * 0.68, 0.0, 1.0));
+}
+
+half4 main(float2 fragCoord) {
+    float2 safeRes = float2(max(uResolution.x, 1.0), max(uResolution.y, 1.0));
+    float2 p = (fragCoord / safeRes) * 2.0 - float2(1.0, 1.0);
+
+    // Image 1 resting diagonal teal -> emerald -> lime -> gold gradient.
+    float gradT = clamp((p.x - p.y) * 0.36 + 0.5, 0.0, 1.0);
+    float3 baseCol = restingGradient(gradT);
+
+    float mixAmt = smoothstep(0.0, 1.0, uPlayMix);
+    float3 col = baseCol;
+
+    if (mixAmt > 0.004) {
+        float t = uTime * 0.40;
+        // Flowing diagonal marble grain.
+        float2 uv = float2(
+            p.x * 0.90 + p.y * 0.43,
+            -p.x * 0.43 + p.y * 0.90
+        ) * 1.48;
+
+        // 3-stage smooth trigonometric fluid domain warping.
+        float2 q = uv;
+        q.x += 0.64 * sin(uv.y * 2.30 + t * 1.12) + 0.24 * cos(uv.x * 3.05 - t * 0.84);
+        q.y += 0.60 * cos(uv.x * 2.10 - t * 0.92) + 0.26 * sin(uv.y * 2.80 + t * 1.22);
+
+        float2 r = q;
+        r.x += 0.48 * sin(q.y * 3.55 - t * 1.32 + q.x * 1.38);
+        r.y += 0.45 * cos(q.x * 3.20 + t * 1.08 - q.y * 1.56);
+
+        float2 w = r;
+        w.x += 0.21 * cos(r.y * 5.60 + t * 1.52);
+        w.y += 0.21 * sin(r.x * 5.30 - t * 1.38);
+
+        float wave = 0.50 * sin(w.x * 2.15 + w.y * 1.60 + t * 0.64)
+                   + 0.28 * cos(w.y * 3.25 - r.x * 1.72 - t * 0.80)
+                   + 0.16 * sin((w.x - w.y) * 4.30 + t * 1.08);
+        float fineFold = 0.09 * sin((w.x * 1.70 + w.y * 2.10) * 3.40 - t * 1.50);
+
+        float flowBand = wave * 0.56 + fineFold + r.y * 0.24 + q.x * 0.14 + t * 0.11;
+        float silkBase1 = max(abs(sin(flowBand * 12.56637 + w.x * 1.45)), 0.0001);
+        float silkBase2 = max(abs(cos((flowBand + 0.14) * 18.84955 - w.y * 1.25)), 0.0001);
+        float silk1 = pow(silkBase1, 14.0);
+        float silk2 = pow(silkBase2, 18.0);
+        float silk = clamp(silk1 + silk2 * 0.58, 0.0, 1.0);
+        float3 marbleCol = marblePalette(flowBand, silk);
+
+        // Luminous filament highlight + optical valley contrast pocket for crisp Pause bars.
+        marbleCol += float3(0.06, 0.14, 0.08) * silk1;
+        float rLen = clamp(length(p), 0.0, 1.0);
+        float centerPocket = 1.0 - smoothstep(0.0, 0.68, rLen);
+        marbleCol = mix(marbleCol, marbleCol * float3(0.70, 0.82, 0.74), centerPocket * 0.30);
+
+        // Optical cabochon inner depth ring around r = 0.82..0.98.
+        float innerDepth = smoothstep(0.80, 0.99, rLen);
+        marbleCol *= (1.0 - innerDepth * 0.18);
+
+        col = mix(baseCol, clamp(marbleCol, float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0)), mixAmt);
+    }
+
+    // Optical cabochon glass shading & top-left highlight.
+    float dist = clamp(length(p), 0.0, 1.0);
+    float fresnel = pow(max(dist, 0.0001), 3.4);
+    float specDist = length(p - float2(-0.34, -0.40));
+    float spec = pow(max(1.0 - clamp(specDist * 0.98, 0.0, 1.0), 0.0001), 2.8);
+    float bottomShade = clamp((p.y - p.x * 0.35) * 0.42 + 0.06, 0.0, 1.0);
+
+    col += float3(1.0, 1.0, 1.0) * (spec * (0.09 + 0.15 * mixAmt));
+    col *= (1.0 - bottomShade * (0.06 - 0.02 * mixAmt));
+
+    float3 restRim = float3(0.95, 0.99, 0.76);
+    float3 playRim = mix(
+        float3(0.30, 0.98, 0.78),
+        float3(0.95, 1.00, 0.56),
+        0.5 + 0.5 * sin(uTime * 1.3 + p.x * 1.8)
+    );
+    col = mix(col, mix(restRim, playRim, mixAmt), fresnel * (0.07 + 0.28 * mixAmt));
+
+    col = clamp(col, float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0));
+    return half4(half(col.x), half(col.y), half(col.z), half(1.0));
+}
+"""
+
+/**
+ * Play / pause standalone 2.5D HD disc actuator (78 dp disc centered in 88 dp, or
+ * 68 dp in 76 dp when [compact]): rendered on a single analytical high-DPI
+ * Canvas (zero offscreen CircleShape clip softness) with a crisp 3D extruded
+ * coin bevel, 45-degree directional shadow, jewel-emerald AGSL / native-pixel
+ * BitmapShader liquid-marble waves, and machined 3D Play/Pause glyphs.
  */
 @Composable
 internal fun NeuPlayButton(
@@ -368,129 +583,152 @@ internal fun NeuPlayButton(
     contentDescription: String,
     palette: NeuPalette,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
+    val outerSize = if (compact) 76.dp else 88.dp
+    val holderSize = if (compact) 72.dp else 82.dp
+    val discSize = if (compact) 68.dp else 78.dp
     val still = com.harmony.core.ui.theme.reducedMotion
-    val orbitAngle = if (!still && look > 0.05f) {
-        val transition = rememberInfiniteTransition(label = "play-dial-orbit")
-        val angle by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 6_000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "orbit-angle",
-        )
-        angle
-    } else 0f
-
-    val domeTop = if (palette.dark) {
-        lerp(Color(0xFFB7B3FF), Color(0xFFC8C4FF), look)
-    } else {
-        lerp(Color(0xFF2D2E35), Color(0xFF534FA0), look)
-    }
-    val domeBottom = if (palette.dark) {
-        lerp(Color(0xFF7D78D1), Color(0xFF8C87E6), look)
-    } else {
-        lerp(Color(0xFF131418), Color(0xFF2C2955), look)
-    }
-    val bezelBorder = Brush.verticalGradient(
-        listOf(
-            palette.rimShadow,
-            palette.line,
-            palette.rimHighlight.copy(alpha = if (palette.dark) 0.16f else 0.9f),
-        ),
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed && !still) 0.93f else 1f,
+        animationSpec = if (still) {
+            snap()
+        } else if (pressed) {
+            tween(durationMillis = 90)
+        } else {
+            spring(dampingRatio = 0.58f, stiffness = 460f)
+        },
+        label = "play-disc-press-scale",
     )
+
+    // Non-zero seed so frame 1 and reduced-motion snapshots show rich liquid swirls.
+    var fluidTime by remember { mutableFloatStateOf(1.85f) }
+    val isActive = look > 0.01f
+    LaunchedEffect(isActive, still) {
+        if (!isActive || still) return@LaunchedEffect
+        var lastNanos = 0L
+        while (true) {
+            val frameNanos = withFrameNanos { it }
+            if (lastNanos != 0L) {
+                val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                fluidTime += dt
+            }
+            lastNanos = frameNanos
+        }
+    }
+
+    val glowPulse = if (still) 0.92f else 0.80f + 0.20f * sin(fluidTime * 2.4f)
+
+    // Compiled once on API 33+; null on older APIs or if unsupported so HD BitmapShader fallback runs.
+    val agslShader = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching { RuntimeShader(LIQUID_MARBLE_AGSL) }.getOrNull()
+        } else {
+            null
+        }
+    }
+    val shaderPaint = remember {
+        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG)
+    }
+    val fallbackMarble = remember { LiquidMarbleBitmapBuffer() }
+
+    // 3D top-right extruded bevel colors smoothly shifting from sunlit gold-lime to luminous green glass.
+    val rimTopRight = lerp(Color(0xFFFBF37C), Color(0xFFFAFFAE), look)
+    val rimMid = lerp(Color(0xFFB5E66C), Color(0xFF72F2A8), look)
+    val rimBottomLeft = lerp(Color(0xFF2DD4B0), Color(0xFF22E6B8), look)
 
     Box(
         modifier
-            .size(88.dp)
+            .size(outerSize)
             .drawBehind {
+                val c = Offset(size.width / 2f, size.height / 2f)
+                val discRadius = (discSize / 2f).toPx()
+
+                // Soft 2.5D floating floor cast shadow matching the resting disc silhouette.
+                val shadowCenter = Offset(c.x, c.y + 6.5.dp.toPx())
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0f to Color.Black.copy(alpha = (if (palette.dark) 0.38f else 0.22f) * (1f - look * 0.25f)),
+                        0.66f to Color.Black.copy(alpha = (if (palette.dark) 0.16f else 0.09f) * (1f - look * 0.25f)),
+                        1f to Color.Transparent,
+                        center = shadowCenter,
+                        radius = discRadius * 1.00f,
+                    ),
+                    radius = discRadius * 1.00f,
+                    center = shadowCenter,
+                )
+
+                // Multi-layered breathing luminous green outer glow while playing.
                 if (look > 0.01f) {
-                    val c = Offset(size.width / 2f, size.height / 2f)
+                    val intensity = look * glowPulse
+                    val cycle = (sin(fluidTime * 0.85f) + 1f) * 0.5f
+                    val primaryBloom = lerp(Color(0xFF1EE8A0), Color(0xFF90EC54), cycle)
+                    val secondaryBloom = lerp(Color(0xFFE6EE62), Color(0xFF0FAD7B), cycle)
+
+                    // Wide ambient outer aura.
+                    val wideR = size.width * 0.84f
                     drawCircle(
                         brush = Brush.radialGradient(
-                            0f to palette.accentGlow.copy(alpha = palette.accentGlow.alpha * 1.15f * look),
-                            0.65f to palette.accentGlow.copy(alpha = palette.accentGlow.alpha * 0.45f * look),
+                            0f to primaryBloom.copy(alpha = (if (palette.dark) 0.50f else 0.36f) * intensity),
+                            0.50f to secondaryBloom.copy(alpha = (if (palette.dark) 0.26f else 0.19f) * intensity),
                             1f to Color.Transparent,
                             center = c,
-                            radius = size.width * 0.64f,
+                            radius = wideR,
                         ),
-                        radius = size.width * 0.64f,
+                        radius = wideR,
+                        center = c,
+                    )
+
+                    // Offset drifting secondary shimmer lobe.
+                    val drift = Offset(
+                        x = c.x + cos(fluidTime * 0.9f) * 8.dp.toPx(),
+                        y = c.y + sin(fluidTime * 0.7f) * 7.dp.toPx(),
+                    )
+                    val lobeR = size.width * 0.58f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0f to Color(0xFFE8F068).copy(alpha = (if (palette.dark) 0.34f else 0.24f) * intensity),
+                            0.56f to Color(0xFF28E49D).copy(alpha = (if (palette.dark) 0.18f else 0.12f) * intensity),
+                            1f to Color.Transparent,
+                            center = drift,
+                            radius = lobeR,
+                        ),
+                        radius = lobeR,
+                        center = drift,
+                    )
+
+                    // Crisp luminous corona hugging the disc perimeter without washing out the edge.
+                    val coronaR = discRadius + 6.dp.toPx()
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0f to Color.Transparent,
+                            0.76f to lerp(Color(0xFF72FFD2), Color(0xFFF0FC88), cycle)
+                                .copy(alpha = (if (palette.dark) 0.60f else 0.46f) * intensity),
+                            0.90f to Color(0xFF1BD48B).copy(alpha = (if (palette.dark) 0.30f else 0.22f) * intensity),
+                            1f to Color.Transparent,
+                            center = c,
+                            radius = coronaR,
+                        ),
+                        radius = coronaR,
                         center = c,
                     )
                 }
             },
         contentAlignment = Alignment.Center,
     ) {
-        // Outer recessed bezel housing.
+        // Single unified clickable container with ZERO offscreen CircleShape clip layer.
         Box(
             Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(listOf(palette.wellFill, palette.surfaceBottom)),
-                    CircleShape,
-                )
-                .border(1.dp, bezelBorder, CircleShape),
-        )
-        // Kinetic sweeping accent ring around perimeter while playing.
-        if (look > 0.01f) {
-            Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = look; rotationZ = orbitAngle }) {
-                val strokeW = 2.4.dp.toPx()
-                val inset = strokeW / 2f + 1.dp.toPx()
-                val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
-                drawArc(
-                    brush = Brush.sweepGradient(
-                        0f to Color.Transparent,
-                        0.28f to palette.accent.copy(alpha = 0.2f),
-                        0.6f to palette.accent,
-                        0.72f to palette.repeatDot,
-                        0.85f to palette.accent.copy(alpha = 0.35f),
-                        1f to Color.Transparent,
-                    ),
-                    startAngle = 0f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    topLeft = Offset(inset, inset),
-                    size = arcSize,
-                    style = Stroke(strokeW),
-                )
-            }
-        }
-        // Inner tactile dome actuator.
-        Box(
-            Modifier
-                .size(72.dp)
-                .drawBehind {
-                    val c = Offset(size.width / 2f, size.height / 2f)
-                    val lift = 1f - look * 0.45f
-                    drawCircle(
-                        color = palette.keyShadow.copy(alpha = palette.keyShadow.alpha * 1.45f * lift),
-                        radius = size.width / 2f + 1.5.dp.toPx(),
-                        center = Offset(c.x, c.y + (3.5f * lift).dp.toPx()),
-                    )
-                }
+                .size(holderSize)
                 .graphicsLayer {
-                    translationY = 1.5.dp.toPx() * look
-                    val s = 1f - 0.025f * look
-                    scaleX = s
-                    scaleY = s
+                    scaleX = pressScale
+                    scaleY = pressScale
+                    translationY = 1.dp.toPx() * look
                 }
-                .clip(CircleShape)
-                .background(Brush.verticalGradient(listOf(domeTop, domeBottom)), CircleShape)
-                .border(
-                    1.dp,
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = if (palette.dark) 0.42f else 0.24f),
-                            Color.White.copy(alpha = 0.04f),
-                            Color.Black.copy(alpha = 0.28f),
-                        ),
-                    ),
-                    CircleShape,
-                )
                 .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
+                    interactionSource = interactionSource,
                     indication = null,
                     role = Role.Button,
                     onClick = onClick,
@@ -498,46 +736,566 @@ internal fun NeuPlayButton(
                 .semantics { this.contentDescription = contentDescription },
             contentAlignment = Alignment.Center,
         ) {
-            // Subtle top specular dome highlight.
-            Canvas(Modifier.fillMaxSize()) {
-                val inset = 5.dp.toPx()
-                drawArc(
-                    brush = Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = if (palette.dark) 0.26f else 0.18f),
-                        0.5f to Color.Transparent,
+            // Passes 1–3: analytical HD 3D coin bevel, disc face (AGSL / HD BitmapShader), and cabochon glass rim.
+            Canvas(Modifier.size(discSize)) {
+                val c = Offset(size.width / 2f, size.height / 2f)
+                val radius = size.minDimension / 2f
+
+                // Pass 1: 3D extruded top-right coin bevel (density-accurate diagonal gradient + crisp rim).
+                val bevelCenter = Offset(c.x + 1.5.dp.toPx(), c.y - 1.5.dp.toPx())
+                val bevelRadius = radius - 0.6.dp.toPx()
+                drawCircle(
+                    brush = Brush.linearGradient(
+                        colors = listOf(rimBottomLeft, rimMid, rimTopRight),
+                        start = Offset(0f, size.height),
+                        end = Offset(size.width, 0f),
                     ),
-                    startAngle = 205f,
-                    sweepAngle = 130f,
-                    useCenter = false,
-                    topLeft = Offset(inset, inset),
-                    size = Size(size.width - inset * 2f, size.height - inset * 2f),
-                    style = Stroke(1.4.dp.toPx()),
+                    radius = bevelRadius,
+                    center = bevelCenter,
                 )
+                drawCircle(
+                    color = lerp(Color(0xFFE2D84C), Color(0xFF8CFFBD), look).copy(alpha = 0.55f),
+                    radius = bevelRadius - 0.35.dp.toPx(),
+                    center = bevelCenter,
+                    style = Stroke(width = 0.7.dp.toPx()),
+                )
+
+                // Pass 2: Main front disc face.
+                val faceCenter = Offset(c.x - 0.4.dp.toPx(), c.y + 0.4.dp.toPx())
+                val faceRadius = radius - 0.8.dp.toPx()
+                val faceDiameter = faceRadius * 2f
+
+                val renderedAgsl = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslShader != null) {
+                    runCatching {
+                        agslShader.setFloatUniform("uResolution", faceDiameter, faceDiameter)
+                        agslShader.setFloatUniform("uTime", fluidTime)
+                        agslShader.setFloatUniform("uPlayMix", look.coerceIn(0f, 1f))
+                        shaderPaint.shader = agslShader
+                        shaderPaint.alpha = 255
+                        drawIntoCanvas { canvas ->
+                            val nc = canvas.nativeCanvas
+                            nc.save()
+                            nc.translate(faceCenter.x - faceRadius, faceCenter.y - faceRadius)
+                            nc.drawCircle(faceRadius, faceRadius, faceRadius, shaderPaint)
+                            nc.restore()
+                        }
+                        true
+                    }.getOrDefault(false)
+                } else {
+                    false
+                }
+
+                if (!renderedAgsl) {
+                    // 5-stop smooth diagonal resting gradient (aqua-teal -> emerald-mint -> spring green -> lime -> warm gold).
+                    drawCircle(
+                        brush = Brush.linearGradient(
+                            0.00f to Color(0xFF0FBFA2),
+                            0.28f to Color(0xFF2BC78E),
+                            0.56f to Color(0xFF6ECE6B),
+                            0.82f to Color(0xFFBCE244),
+                            1.00f to Color(0xFFECD02C),
+                            start = Offset(faceCenter.x - faceRadius, faceCenter.y + faceRadius),
+                            end = Offset(faceCenter.x + faceRadius, faceCenter.y - faceRadius),
+                        ),
+                        radius = faceRadius,
+                        center = faceCenter,
+                    )
+                    // Clean top-right warm satin sheen (no milky center fog).
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0f to Color(0xFFFFFCE0).copy(alpha = 0.22f * (1f - look * 0.65f)),
+                            0.62f to Color.Transparent,
+                            center = Offset(faceCenter.x + faceRadius * 0.42f, faceCenter.y - faceRadius * 0.42f),
+                            radius = faceRadius * 0.85f,
+                        ),
+                        radius = faceRadius,
+                        center = faceCenter,
+                    )
+                    // Subtle bottom-left deep teal contour for crisp 2.5D curvature.
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0f to Color(0xFF056B5B).copy(alpha = 0.16f * (1f - look * 0.65f)),
+                            0.68f to Color.Transparent,
+                            center = Offset(faceCenter.x - faceRadius * 0.46f, faceCenter.y + faceRadius * 0.48f),
+                            radius = faceRadius * 0.82f,
+                        ),
+                        radius = faceRadius,
+                        center = faceCenter,
+                    )
+                    if (look > 0.004f) {
+                        fallbackMarble.drawInto(
+                            drawScope = this,
+                            center = faceCenter,
+                            radius = faceRadius,
+                            time = fluidTime,
+                            mix = look.coerceIn(0f, 1f),
+                            paint = shaderPaint,
+                        )
+                    }
+                }
+
+                // Pass 3: HD watch-crystal cabochon rim & glass specular highlights (drawn over BOTH AGSL and fallback).
+                val restAlpha = (1f - look).coerceIn(0f, 1f)
+                if (restAlpha > 0.01f) {
+                    // Crisp machined crease separating the front face from the 3D top-right coin thickness.
+                    drawCircle(
+                        brush = Brush.linearGradient(
+                            0.00f to Color(0xFF087A66).copy(alpha = 0.32f * restAlpha),
+                            0.46f to Color.Transparent,
+                            0.72f to Color.Transparent,
+                            1.00f to Color(0xFFFFFDE6).copy(alpha = 0.72f * restAlpha),
+                            start = Offset(faceCenter.x - faceRadius, faceCenter.y + faceRadius),
+                            end = Offset(faceCenter.x + faceRadius, faceCenter.y - faceRadius),
+                        ),
+                        radius = faceRadius - 0.45.dp.toPx(),
+                        center = faceCenter,
+                        style = Stroke(width = 0.9.dp.toPx()),
+                    )
+                }
+
+                if (look > 0.01f) {
+                    val playAlpha = look.coerceIn(0f, 1f)
+                    // Inner optical depth ring for real 3D glass lens thickness.
+                    drawCircle(
+                        color = Color(0xFF042B1F).copy(alpha = 0.28f * playAlpha),
+                        radius = faceRadius - 1.4.dp.toPx(),
+                        center = faceCenter,
+                        style = Stroke(width = 2.2.dp.toPx()),
+                    )
+                    // Crisp upper-left curved glass reflection arc.
+                    val arcInset = 3.8.dp.toPx()
+                    val arcR = faceRadius - arcInset
+                    drawArc(
+                        color = Color.White.copy(alpha = 0.38f * playAlpha),
+                        startAngle = 198f,
+                        sweepAngle = 105f,
+                        useCenter = false,
+                        topLeft = Offset(faceCenter.x - arcR, faceCenter.y - arcR),
+                        size = Size(arcR * 2f, arcR * 2f),
+                        style = Stroke(width = 1.3.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                    // Razor-sharp outer jewel bezel stroke keeping the perimeter tack-sharp.
+                    val rimPhase = (sin(fluidTime * 1.4f) + 1f) * 0.5f
+                    drawCircle(
+                        brush = Brush.sweepGradient(
+                            0.00f to Color(0xFF85FFD6).copy(alpha = 0.86f * playAlpha),
+                            0.28f to Color(0xFFC4FA78).copy(alpha = 0.90f * playAlpha),
+                            0.55f to lerp(Color(0xFFFAFF9E), Color(0xFFEAF97A), rimPhase).copy(alpha = 0.94f * playAlpha),
+                            0.80f to Color(0xFF2EE6A0).copy(alpha = 0.86f * playAlpha),
+                            1.00f to Color(0xFF85FFD6).copy(alpha = 0.86f * playAlpha),
+                            center = faceCenter,
+                        ),
+                        radius = faceRadius - 0.58.dp.toPx(),
+                        center = faceCenter,
+                        style = Stroke(width = 1.15.dp.toPx()),
+                    )
+                }
             }
-            NeuIcon(
-                NeuGlyph.Play,
-                palette.playIcon,
-                Modifier.graphicsLayer {
-                    alpha = 1f - look
-                    val s = 0.84f + 0.16f * (1f - look)
-                    scaleX = s
-                    scaleY = s
-                    rotationZ = -18f * look
-                },
-            )
-            NeuIcon(
-                NeuGlyph.Pause,
-                palette.playIcon,
-                Modifier.graphicsLayer {
-                    alpha = look
-                    val s = 0.84f + 0.16f * look
-                    scaleX = s
-                    scaleY = s
-                    rotationZ = 18f * (1f - look)
-                },
-            )
+
+            // Pass 4: HD 3D Play triangle (Image 1 sharp prism + 45-degree cast shadow).
+            if (look < 0.99f) {
+                Canvas(
+                    Modifier
+                        .size(discSize)
+                        .graphicsLayer {
+                            alpha = 1f - look
+                            val s = 0.82f + 0.18f * (1f - look)
+                            scaleX = s
+                            scaleY = s
+                            rotationZ = -18f * look
+                            translationX = (-0.4).dp.toPx()
+                            translationY = 0.4.dp.toPx()
+                        },
+                ) {
+                    drawPlayTriangle3D()
+                }
+            }
+
+            // Pass 5: HD 3D Pause bars (feathered forest shadow + subtle mint left rim + satin white).
+            if (look > 0.01f) {
+                Canvas(
+                    Modifier
+                        .size(discSize)
+                        .graphicsLayer {
+                            alpha = look
+                            val s = 0.82f + 0.18f * look
+                            scaleX = s
+                            scaleY = s
+                            rotationZ = 18f * (1f - look)
+                            translationX = (-0.4).dp.toPx()
+                            translationY = 0.4.dp.toPx()
+                        },
+                ) {
+                    drawPauseBars3D()
+                }
+            }
         }
     }
+}
+
+/**
+ * Dynamic native-pixel HD CPU domain-warped liquid-marble renderer (up to 224×224 px)
+ * backed by a 1024-entry jewel-emerald-to-gold palette LUT and rendered analytically
+ * via [BitmapShader] for zero clip softness on API 29–32 and software canvases.
+ */
+private class LiquidMarbleBitmapBuffer {
+    private companion object {
+        const val LUT_SIZE = 1024
+        const val MAX_PX = 224
+        const val MIN_PX = 96
+    }
+
+    private val lutR = FloatArray(LUT_SIZE)
+    private val lutG = FloatArray(LUT_SIZE)
+    private val lutB = FloatArray(LUT_SIZE)
+
+    private var currentSize = 0
+    private var pixels = IntArray(0)
+    private var bitmap: Bitmap? = null
+    private var bitmapShader: BitmapShader? = null
+    private val shaderMatrix = AndroidMatrix()
+    private var lastTime = Float.NaN
+    private var lastMix = Float.NaN
+
+    init {
+        for (i in 0 until LUT_SIZE) {
+            val s = i.toFloat() / LUT_SIZE.toFloat()
+            when {
+                s < 0.17f -> {
+                    val k = s / 0.17f
+                    lutR[i] = lerpF(0.024f, 0.055f, k)
+                    lutG[i] = lerpF(0.245f, 0.655f, k)
+                    lutB[i] = lerpF(0.184f, 0.533f, k)
+                }
+                s < 0.34f -> {
+                    val k = (s - 0.17f) / 0.17f
+                    lutR[i] = lerpF(0.055f, 0.110f, k)
+                    lutG[i] = lerpF(0.655f, 0.816f, k)
+                    lutB[i] = lerpF(0.533f, 0.635f, k)
+                }
+                s < 0.52f -> {
+                    val k = (s - 0.34f) / 0.18f
+                    lutR[i] = lerpF(0.110f, 0.220f, k)
+                    lutG[i] = lerpF(0.816f, 0.875f, k)
+                    lutB[i] = lerpF(0.635f, 0.467f, k)
+                }
+                s < 0.70f -> {
+                    val k = (s - 0.52f) / 0.18f
+                    lutR[i] = lerpF(0.220f, 0.612f, k)
+                    lutG[i] = lerpF(0.875f, 0.906f, k)
+                    lutB[i] = lerpF(0.467f, 0.282f, k)
+                }
+                s < 0.86f -> {
+                    val k = (s - 0.70f) / 0.16f
+                    lutR[i] = lerpF(0.612f, 0.945f, k)
+                    lutG[i] = lerpF(0.906f, 0.890f, k)
+                    lutB[i] = lerpF(0.282f, 0.243f, k)
+                }
+                else -> {
+                    val k = (s - 0.86f) / 0.14f
+                    lutR[i] = lerpF(0.945f, 0.024f, k)
+                    lutG[i] = lerpF(0.890f, 0.245f, k)
+                    lutB[i] = lerpF(0.243f, 0.184f, k)
+                }
+            }
+        }
+    }
+
+    private fun lerpF(a: Float, b: Float, t: Float) = a + (b - a) * t
+    private fun fract(x: Float) = x - kotlin.math.floor(x)
+    private fun clamp01(x: Float) = x.coerceIn(0f, 1f)
+    private fun smoothstep01(x: Float): Float {
+        val c = clamp01(x)
+        return c * c * (3f - 2f * c)
+    }
+
+    private fun ensureSize(targetPx: Int) {
+        if (targetPx == currentSize && bitmap != null && bitmapShader != null) return
+        currentSize = targetPx
+        pixels = IntArray(targetPx * targetPx)
+        val bmp = Bitmap.createBitmap(targetPx, targetPx, Bitmap.Config.ARGB_8888)
+        bitmap = bmp
+        bitmapShader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        lastTime = Float.NaN
+        lastMix = Float.NaN
+    }
+
+    private fun render(size: Int, time: Float, mix: Float) {
+        val bmp = bitmap ?: return
+        val t = time * 0.40f
+        val inv = 2f / (size - 1).coerceAtLeast(1)
+        val lutScale = LUT_SIZE.toFloat()
+
+        var idx = 0
+        for (py in 0 until size) {
+            val ny = py * inv - 1f
+            for (px in 0 until size) {
+                val nx = px * inv - 1f
+                val distSq = nx * nx + ny * ny
+                if (distSq > 1.06f) {
+                    pixels[idx++] = 0
+                    continue
+                }
+
+                // Flowing diagonal marble grain matching LIQUID_MARBLE_AGSL.
+                val uvx = (nx * 0.90f + ny * 0.43f) * 1.48f
+                val uvy = (-nx * 0.43f + ny * 0.90f) * 1.48f
+
+                // 3-stage smooth trigonometric fluid domain warping.
+                val qx = uvx + 0.64f * sin(uvy * 2.30f + t * 1.12f) + 0.24f * cos(uvx * 3.05f - t * 0.84f)
+                val qy = uvy + 0.60f * cos(uvx * 2.10f - t * 0.92f) + 0.26f * sin(uvy * 2.80f + t * 1.22f)
+
+                val rx = qx + 0.48f * sin(qy * 3.55f - t * 1.32f + qx * 1.38f)
+                val ry = qy + 0.45f * cos(qx * 3.20f + t * 1.08f - qy * 1.56f)
+
+                val wx = rx + 0.21f * cos(ry * 5.60f + t * 1.52f)
+                val wy = ry + 0.21f * sin(rx * 5.30f - t * 1.38f)
+
+                val wave = 0.50f * sin(wx * 2.15f + wy * 1.60f + t * 0.64f) +
+                    0.28f * cos(wy * 3.25f - rx * 1.72f - t * 0.80f) +
+                    0.16f * sin((wx - wy) * 4.30f + t * 1.08f)
+                val fineFold = 0.09f * sin((wx * 1.70f + wy * 2.10f) * 3.40f - t * 1.50f)
+
+                val flowBand = wave * 0.56f + fineFold + ry * 0.24f + qx * 0.14f + t * 0.11f
+                val lutIdx = (fract(flowBand) * lutScale).toInt().coerceIn(0, LUT_SIZE - 1)
+                var r = lutR[lutIdx]
+                var g = lutG[lutIdx]
+                var b = lutB[lutIdx]
+
+                // Two sharp high-exponent specular silk filaments (#EEFFF5).
+                val sA = kotlin.math.abs(sin(flowBand * 12.56637f + wx * 1.45f))
+                val sA2 = sA * sA
+                val sA4 = sA2 * sA2
+                val sA8 = sA4 * sA4
+                val silk1 = sA8 * sA4 * sA2 // pow 14
+
+                val sB = kotlin.math.abs(cos((flowBand + 0.14f) * 18.84955f - wy * 1.25f))
+                val sB2 = sB * sB
+                val sB4 = sB2 * sB2
+                val sB8 = sB4 * sB4
+                val silk2 = sB8 * sB8 * sB2 // pow 18
+
+                val silk = clamp01(silk1 + silk2 * 0.58f)
+                val silkMix = clamp01(silk * 0.68f)
+                r = lerpF(r, 0.933f, silkMix) + 0.06f * silk1
+                g = lerpF(g, 1.000f, silkMix) + 0.14f * silk1
+                b = lerpF(b, 0.961f, silkMix) + 0.08f * silk1
+
+                // Optical valley contrast pocket so white Pause bars pop.
+                val dist = kotlin.math.sqrt(distSq).coerceIn(0f, 1f)
+                val centerPocket = 1f - smoothstep01(dist / 0.68f)
+                r *= (1f - centerPocket * 0.30f)
+                g *= (1f - centerPocket * 0.18f)
+                b *= (1f - centerPocket * 0.26f)
+
+                // Subtle optical cabochon inner depth ring around r = 0.80..0.99.
+                val innerDepth = smoothstep01((dist - 0.80f) / 0.19f)
+                val depthMul = 1f - innerDepth * 0.18f
+                r *= depthMul
+                g *= depthMul
+                b *= depthMul
+
+                // Optical cabochon glass shading & top-left highlight.
+                val specDx = nx + 0.34f
+                val specDy = ny + 0.40f
+                val specD = kotlin.math.sqrt(specDx * specDx + specDy * specDy)
+                val specBase = clamp01(1f - specD * 0.98f)
+                val spec = specBase * specBase * specBase * 0.24f
+                r = clamp01(r + spec)
+                g = clamp01(g + spec)
+                b = clamp01(b + spec)
+
+                val bottomShade = clamp01((ny - nx * 0.35f) * 0.42f + 0.06f)
+                val shadeMul = 1f - bottomShade * 0.04f
+                r *= shadeMul
+                g *= shadeMul
+                b *= shadeMul
+
+                val fresnel = dist * dist * dist
+                val rimMix = 0.5f + 0.5f * sin(time * 1.3f + nx * 1.8f)
+                val rimR = lerpF(0.30f, 0.95f, rimMix)
+                val rimG = lerpF(0.98f, 1.00f, rimMix)
+                val rimB = lerpF(0.78f, 0.56f, rimMix)
+                r = lerpF(r, rimR, fresnel * 0.35f)
+                g = lerpF(g, rimG, fresnel * 0.35f)
+                b = lerpF(b, rimB, fresnel * 0.35f)
+
+                val ri = (clamp01(r) * 255f).roundToInt()
+                val gi = (clamp01(g) * 255f).roundToInt()
+                val bi = (clamp01(b) * 255f).roundToInt()
+                pixels[idx++] = (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
+            }
+        }
+        bmp.setPixels(pixels, 0, size, 0, 0, size, size)
+        lastTime = time
+        lastMix = mix
+    }
+
+    fun drawInto(
+        drawScope: DrawScope,
+        center: Offset,
+        radius: Float,
+        time: Float,
+        mix: Float,
+        paint: AndroidPaint,
+    ) {
+        val diameter = radius * 2f
+        val targetPx = min(diameter.roundToInt().coerceAtLeast(MIN_PX), MAX_PX)
+        ensureSize(targetPx)
+        if (lastTime != time || lastMix != mix) {
+            render(targetPx, time, mix)
+        }
+        val shader = bitmapShader ?: return
+        val scale = diameter / targetPx.toFloat()
+        shaderMatrix.setScale(scale, scale)
+        shaderMatrix.postTranslate(center.x - radius, center.y - radius)
+        shader.setLocalMatrix(shaderMatrix)
+        paint.shader = shader
+        paint.alpha = (smoothstep01(mix) * 255f).roundToInt().coerceIn(0, 255)
+        drawScope.drawIntoCanvas { canvas ->
+            canvas.nativeCanvas.drawCircle(center.x, center.y, radius, paint)
+        }
+    }
+}
+
+/** Draws Image 1's precision-machined 3D Play prism with a silky 45-degree cast shadow. */
+private fun DrawScope.drawPlayTriangle3D() {
+    val scale = size.minDimension / 78.dp.toPx()
+    val cx = size.width / 2f + (2.4f * scale).dp.toPx()
+    val cy = size.height / 2f
+    val halfW = (13.2f * scale).dp.toPx()
+    val halfH = (15.4f * scale).dp.toPx()
+    val corner = (0.45f * scale).dp.toPx()
+
+    fun trianglePath(offsetX: Float, offsetY: Float): Path {
+        val lx = cx - halfW + offsetX
+        val rx = cx + halfW + offsetX
+        val ty = cy - halfH + offsetY
+        val by = cy + halfH + offsetY
+        val midY = cy + offsetY
+
+        val dx = rx - lx
+        val dyTop = midY - ty
+        val len = kotlin.math.sqrt(dx * dx + dyTop * dyTop).coerceAtLeast(1f)
+        val ux = dx / len
+        val uy = dyTop / len
+
+        return Path().apply {
+            moveTo(lx, ty + corner)
+            quadraticTo(lx, ty, lx + ux * corner, ty + uy * corner)
+            lineTo(rx - ux * corner, midY - uy * corner)
+            quadraticTo(rx, midY, rx - ux * corner, midY + uy * corner)
+            lineTo(lx + ux * corner, by - uy * corner)
+            quadraticTo(lx, by, lx, by - corner)
+            close()
+        }
+    }
+
+    // Smooth 4-pass 45-degree directional studio cast shadow across the green-gold disc.
+    val shadowColor = Color(0xFF0B4F39)
+    val shadowPasses = listOf(
+        Triple(5.5f, 6.5f, 0.025f),
+        Triple(4.0f, 4.7f, 0.05f),
+        Triple(2.6f, 3.0f, 0.08f),
+        Triple(1.2f, 1.5f, 0.12f),
+    )
+    for ((sx, sy, a) in shadowPasses) {
+        drawPath(
+            path = trianglePath((sx * scale).dp.toPx(), (sy * scale).dp.toPx()),
+            color = shadowColor.copy(alpha = a),
+        )
+    }
+
+    // Crisp 3D left extrusion prism facet with vertical mint gradient.
+    val facetShiftX = (-2.3f * scale).dp.toPx()
+    drawPath(
+        path = trianglePath(facetShiftX, 0f),
+        brush = Brush.verticalGradient(
+            colors = listOf(Color(0xFFD6FCEB), Color(0xFF96ECC8)),
+            startY = cy - halfH,
+            endY = cy + halfH,
+        ),
+    )
+    // Subtle inner shadow seam right along the white triangle's left vertical edge.
+    val leftEdgeX = cx - halfW
+    drawLine(
+        color = Color(0xFF0E694C).copy(alpha = 0.22f),
+        start = Offset(leftEdgeX - (0.35f * scale).dp.toPx(), cy - halfH + corner),
+        end = Offset(leftEdgeX - (0.35f * scale).dp.toPx(), cy + halfH - corner),
+        strokeWidth = (0.5f * scale).dp.toPx(),
+    )
+
+    // Satin pearl white front triangle + crisp sub-pixel white stroke.
+    val frontPath = trianglePath(0f, 0f)
+    drawPath(
+        path = frontPath,
+        brush = Brush.verticalGradient(
+            colors = listOf(Color.White, Color(0xFFF3FBF7)),
+            startY = cy - halfH,
+            endY = cy + halfH,
+        ),
+    )
+    drawPath(
+        path = frontPath,
+        color = Color.White,
+        style = Stroke(width = (0.55f * scale).dp.toPx()),
+    )
+}
+
+/** Draws HD 3D satin white Pause bars with feathered forest shadow and subtle mint left prism rim. */
+private fun DrawScope.drawPauseBars3D() {
+    val scale = size.minDimension / 78.dp.toPx()
+    val barW = (7.2f * scale).dp.toPx()
+    val barH = (23.5f * scale).dp.toPx()
+    val gap = (6.4f * scale).dp.toPx()
+    val r = CornerRadius((3.2f * scale).dp.toPx(), (3.2f * scale).dp.toPx())
+    val cx = size.width / 2f
+    val cy = size.height / 2f
+    val leftX = cx - gap / 2f - barW
+    val rightX = cx + gap / 2f
+    val topY = cy - barH / 2f
+    val barSize = Size(barW, barH)
+
+    // Smooth 4-pass Gaussian-like feathered drop shadow in deep forest emerald.
+    val shadowColor = Color(0xFF031F16)
+    val shadowPasses = listOf(
+        Triple(3.8f, 2.8f, 0.09f),
+        Triple(2.5f, 2.1f, 0.14f),
+        Triple(1.5f, 1.5f, 0.21f),
+        Triple(0.7f, 1.0f, 0.28f),
+    )
+    for ((padDp, oyDp, a) in shadowPasses) {
+        val pad = (padDp * scale).dp.toPx()
+        val oy = (oyDp * scale).dp.toPx()
+        val sr = CornerRadius(r.x + pad, r.y + pad)
+        val ss = Size(barW + pad * 2f, barH + pad * 2f)
+        drawRoundRect(shadowColor.copy(alpha = a), Offset(leftX - pad, topY - pad + oy), ss, sr)
+        drawRoundRect(shadowColor.copy(alpha = a), Offset(rightX - pad, topY - pad + oy), ss, sr)
+    }
+
+    // Subtle 3D left-edge mint prism rim tying Pause visually to the 3D Play triangle.
+    val rimShift = (-1.2f * scale).dp.toPx()
+    val rimColor = Color(0xFFC4F9E2).copy(alpha = 0.72f)
+    drawRoundRect(rimColor, Offset(leftX + rimShift, topY), barSize, r)
+    drawRoundRect(rimColor, Offset(rightX + rimShift, topY), barSize, r)
+
+    // Satin white vertical gradient + crisp top-left specular border.
+    val frontBrush = Brush.verticalGradient(
+        colors = listOf(Color.White, Color(0xFFEEFBF4)),
+        startY = topY,
+        endY = topY + barH,
+    )
+    drawRoundRect(frontBrush, Offset(leftX, topY), barSize, r)
+    drawRoundRect(frontBrush, Offset(rightX, topY), barSize, r)
+
+    val borderStroke = Stroke(width = (0.6f * scale).dp.toPx())
+    val borderBrush = Brush.linearGradient(
+        colors = listOf(Color.White, Color(0xFFE5F7EE).copy(alpha = 0.65f)),
+        start = Offset(leftX, topY),
+        end = Offset(rightX + barW, topY + barH),
+    )
+    drawRoundRect(borderBrush, Offset(leftX, topY), barSize, r, style = borderStroke)
+    drawRoundRect(borderBrush, Offset(rightX, topY), barSize, r, style = borderStroke)
 }
 
 /**
@@ -552,10 +1310,13 @@ internal fun NeuPreviousButton(
     palette: NeuPalette,
     modifier: Modifier = Modifier,
     pressedOverride: Float? = null,
+    width: Dp = 56.dp,
+    height: Dp = 52.dp,
+    radius: Dp = 19.dp,
 ) {
     NeuPressButton(
         onClick = onClick, contentDescription = contentDescription,
-        width = 56.dp, height = 52.dp, radius = 19.dp, palette = palette,
+        width = width, height = height, radius = radius, palette = palette,
         timing = PressTiming.Skip,
         pressedShiftX = (-2.5).dp, pressedAlpha = 0.9f,
         pressLook = 1f - replay,
@@ -584,17 +1345,22 @@ internal fun NeuHeader(
     onBack: () -> Unit,
     onMore: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
     trailing: @Composable () -> Unit = {},
     menu: @Composable () -> Unit = {},
 ) {
-    Column(modifier.fillMaxWidth().height(76.dp)) {
+    val barHeight = if (compact) 52.dp else 76.dp
+    val rowHeight = if (compact) 44.dp else 64.dp
+    val btnSize = if (compact) 36.dp else 42.dp
+    val btnRadius = if (compact) 12.dp else 14.dp
+    Column(modifier.fillMaxWidth().height(barHeight)) {
         Row(
-            Modifier.fillMaxWidth().height(64.dp),
+            Modifier.fillMaxWidth().height(rowHeight),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             NeuPressButton(
                 onClick = onBack, contentDescription = "Back — collapse player",
-                width = 42.dp, height = 42.dp, radius = 14.dp, palette = palette,
+                width = btnSize, height = btnSize, radius = btnRadius, palette = palette,
                 pressedShiftX = (-2.5).dp,
             ) { NeuIcon(NeuGlyph.Back, palette.ink) }
             Column(
@@ -603,13 +1369,13 @@ internal fun NeuHeader(
             ) {
                 Text(
                     "NOW PLAYING FROM",
-                    style = plexStyle(9f, palette.muted, tracking = 0.63.sp),
+                    style = spaceStyle(9f, FontWeight.Medium, palette.muted, tracking = 0.85.sp),
                     maxLines = 1,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(6.3.dp))
+                Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
                 Box(contentAlignment = Alignment.Center) {
-                    val style = interStyle(12f, FontWeight.Medium, palette.ink)
+                    val style = gotischStyle(if (compact) 15f else 16.5f, FontWeight.SemiBold, palette.ink, tracking = 0.15.sp)
                     if (outgoingAlbum != null) {
                         Text(outgoingAlbum, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
                             modifier = Modifier.graphicsLayer { alpha = 1f - settle })
@@ -629,7 +1395,7 @@ internal fun NeuHeader(
                 Box {
                     NeuPressButton(
                         onClick = onMore, contentDescription = "More options",
-                        width = 42.dp, height = 42.dp, radius = 14.dp, palette = palette,
+                        width = btnSize, height = btnSize, radius = btnRadius, palette = palette,
                         pressedAlpha = 0.6f,
                     ) { NeuIcon(NeuGlyph.More, palette.ink) }
                     menu()
@@ -649,18 +1415,25 @@ internal fun NeuHeader(
                     ),
                 ),
         )
-        Spacer(Modifier.height(11.dp))
+        Spacer(Modifier.height(if (compact) 7.dp else 11.dp))
     }
 }
 
 /** Favourite: a 42 dp sculpted squircle key; fills with the accent and soft glow when favourited. */
 @Composable
-internal fun NeuFavoriteButton(isFavorite: Boolean, onToggle: () -> Unit, palette: NeuPalette, modifier: Modifier = Modifier) {
+internal fun NeuFavoriteButton(
+    isFavorite: Boolean,
+    onToggle: () -> Unit,
+    palette: NeuPalette,
+    modifier: Modifier = Modifier,
+    size: Dp = 42.dp,
+    radius: Dp = 14.dp,
+) {
     val p = stateProgress(isFavorite, "favorite")
     NeuPressButton(
         onClick = onToggle,
         contentDescription = if (isFavorite) "Remove from favorites" else "Add to favorites",
-        width = 42.dp, height = 42.dp, radius = 14.dp, palette = palette,
+        width = size, height = size, radius = radius, palette = palette,
         activeGlow = p * 0.85f,
         modifier = modifier,
     ) { pressed ->
@@ -676,25 +1449,33 @@ internal fun NeuFavoriteButton(isFavorite: Boolean, onToggle: () -> Unit, palett
 // The record
 // ---------------------------------------------------------------------------
 
-/** The assembly in the frame: the 229 dp cover and the 214 dp record beside it, 336 across. */
-internal const val ASSEMBLY_W = 336f
-internal const val ASSEMBLY_H = 229f
+/** Balanced assembly proportions leaving clean right-side margin for the vinyl scrub arc and 21 ticks. */
+internal const val ASSEMBLY_W = 356f
+internal const val ASSEMBLY_H = 248f
 
-/** The album section's own height in the frame; the assembly sits 28.6 dp down it. */
-internal const val ALBUM_SECTION_H = 288f
-private const val ALBUM_TOP = 28.6f
+/** The album section's own height reference. */
+internal const val ALBUM_SECTION_H = 300f
 
-/** The record, relative to the cover. */
-private const val RECORD_X = 122f
-private const val RECORD_Y = 7.5f
-private const val RECORD_D = 214f
+/** The 2.5D rounded album sleeve and vinyl disc coordinates inside [ASSEMBLY_W] × [ASSEMBLY_H]. */
+private const val SLEEVE_X = 10f
+private const val SLEEVE_Y = 10f
+private const val SLEEVE_SIZE = 228f
+private const val RECORD_X = 116f
+private const val RECORD_Y = 21f
+private const val RECORD_D = 206f
+
+/** Full-track right-side arc angles (radians): top (-74°) = 0%, bottom (+74°) = 100%. */
+private const val ARC_START_DEG = -74f
+private const val ARC_SWEEP_DEG = 148f
+private const val ARC_START_RAD = (-74.0 * PI / 180.0).toFloat()
+private const val ARC_SPAN_RAD = (148.0 * PI / 180.0).toFloat()
 
 /**
- * The cover with the record behind it (Figma's "Album and record
- * assembly"): the record's 24 grooves, its two highlights and its label
- * turn with [spin] and show with [gloss]; [tuck] slides it under the cover.
- * The cover cross-fades from [outgoingArt] to [artworkUri] with [settle].
- * Scales down to fit, never up.
+ * The 2.5D album sleeve with the grooved vinyl peeking out behind it.
+ * When [onScrub] and [onScrubFinished] are provided, the exposed right-side
+ * vinyl arc lets the user sweep the entire track (0% → 100%) in one stroke,
+ * blooming 21 radial tick marks, ephemeral endpoint labels, a luminous thumb
+ * orb, dynamic spin inertia, real haptics, and a floating Seek HUD pill.
  */
 @Composable
 internal fun NeuRecord(
@@ -712,36 +1493,158 @@ internal fun NeuRecord(
     spinProvider: (() -> Float)? = null,
     glossProvider: (() -> Float)? = null,
     settleProvider: (() -> Float)? = null,
+    progress: Float = 0f,
+    progressProvider: (() -> Float)? = null,
+    durationMs: Long = 0L,
+    onScrub: ((Float) -> Unit)? = null,
+    onScrubFinished: ((Float) -> Unit)? = null,
+    onScrubCancel: (() -> Unit)? = null,
 ) {
-    val bias = ALBUM_TOP / (ALBUM_SECTION_H - ASSEMBLY_H) * 2f - 1f
-    BoxWithConstraints(modifier, contentAlignment = androidx.compose.ui.BiasAlignment(0f, bias)) {
-        val s = min(min(maxWidth.value / ASSEMBLY_W, maxHeight.value / ASSEMBLY_H), 1f).coerceAtLeast(0.1f)
-        val sleeveCorner = (14f * s).dp
+    val still = com.harmony.core.ui.theme.reducedMotion
+    val haptics = LocalHapticFeedback.current
+    val densityObj = LocalDensity.current
+
+    val currentOnScrub by rememberUpdatedState(onScrub)
+    val currentOnScrubFinished by rememberUpdatedState(onScrubFinished)
+    val currentOnScrubCancel by rememberUpdatedState(onScrubCancel)
+    val currentDurationMs by rememberUpdatedState(durationMs)
+    val currentProgressProvider by rememberUpdatedState(progressProvider)
+    val currentProgressValue by rememberUpdatedState(progress)
+
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubTargetFraction by remember { mutableFloatStateOf(progress.coerceIn(0f, 1f)) }
+    var scrubStartMs by remember { mutableLongStateOf(0L) }
+    var lastDetentBucket by remember { mutableIntStateOf((progress.coerceIn(0f, 1f) * 20f).roundToInt()) }
+    var scrubSpinOffset by remember { mutableFloatStateOf(0f) }
+    var scrubVelocityDeg by remember { mutableFloatStateOf(0f) }
+    var scrubAnim by remember { mutableFloatStateOf(0f) }
+    var displayProgress by remember { mutableFloatStateOf(progress.coerceIn(0f, 1f)) }
+    var hudVisible by remember { mutableStateOf(false) }
+
+    // Smooth release fade timer for the ephemeral Seek HUD.
+    LaunchedEffect(isScrubbing) {
+        if (isScrubbing) {
+            hudVisible = true
+        } else if (hudVisible) {
+            delay(480L)
+            hudVisible = false
+        }
+    }
+
+    // Drive smooth scrub focus animation, elastic progress chase, and velvety spin inertia.
+    LaunchedEffect(still, isScrubbing) {
+        var lastNs = 0L
+        while (true) {
+            withFrameNanos { ns ->
+                val dt = if (lastNs == 0L) 0.016f else ((ns - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.08f)
+                lastNs = ns
+                val targetAnim = if (isScrubbing) 1f else 0f
+                val targetP = if (isScrubbing) {
+                    scrubTargetFraction
+                } else {
+                    (currentProgressProvider?.invoke() ?: currentProgressValue).coerceIn(0f, 1f)
+                }
+                if (still) {
+                    scrubAnim = targetAnim
+                    displayProgress = targetP
+                    scrubVelocityDeg = 0f
+                } else {
+                    scrubAnim += (targetAnim - scrubAnim) * min(1f, dt * if (isScrubbing) 14f else 7.5f)
+                    if (abs(targetAnim - scrubAnim) < 0.002f) scrubAnim = targetAnim
+
+                    displayProgress += (targetP - displayProgress) * min(1f, dt * if (isScrubbing) 22f else 12f)
+                    if (abs(targetP - displayProgress) < 0.0005f) displayProgress = targetP
+
+                    if (!isScrubbing && abs(scrubVelocityDeg) > 0.6f) {
+                        scrubSpinOffset = (scrubSpinOffset + scrubVelocityDeg * dt) % 360f
+                        scrubVelocityDeg *= Math.pow(0.04, dt.toDouble()).toFloat()
+                    } else if (!isScrubbing) {
+                        scrubVelocityDeg = 0f
+                    }
+                }
+            }
+            if (!isScrubbing && scrubAnim <= 0.002f && abs(scrubVelocityDeg) <= 0.6f) break
+        }
+    }
+
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        val s = min(min(maxWidth.value / ASSEMBLY_W, maxHeight.value / ASSEMBLY_H), 1.12f).coerceAtLeast(0.1f)
+        val sleeveCorner = (15f * s).dp
         val sleeveShape = RoundedCornerShape(sleeveCorner)
+        val scrubEnabled = onScrub != null && onScrubFinished != null
+
         Box(Modifier.size((ASSEMBLY_W * s).dp, (ASSEMBLY_H * s).dp)) {
             // 2.5D vinyl disc emerging from the sleeve pocket.
             Box(
                 Modifier
                     .offset((RECORD_X * s).dp, (RECORD_Y * s).dp)
-                    .graphicsLayer { translationX = -TUCK_DP * s * density * (tuckProvider?.invoke() ?: tuck) }
+                    .graphicsLayer {
+                        val baseTuck = tuckProvider?.invoke() ?: tuck
+                        translationX = (-TUCK_DP * baseTuck * (1f - scrubAnim) + 10f * scrubAnim) * s * density
+                    }
                     .size((RECORD_D * s).dp)
                     .clearAndSetSemantics {},
             ) {
-                RecordDisc(s, palette)
-                // The rotating face: anisotropic vinyl sheen, subtle highlights and center label.
-                Box(Modifier.fillMaxSize().graphicsLayer { rotationZ = spinProvider?.invoke() ?: spin }) {
+                // Blooming radial lavender aura around the disc while scrubbing.
+                if (scrubAnim > 0.01f) {
+                    val velNorm = (abs(scrubVelocityDeg) / 480f).coerceIn(0f, 1f)
                     Canvas(Modifier.fillMaxSize()) {
-                        val sheen = 0.14f + 0.10f * (glossProvider?.invoke() ?: gloss)
+                        val c = Offset(size.width / 2f, size.height / 2f)
+                        val haloR = size.width * (0.58f + 0.05f * velNorm)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                0f to palette.accentGlow.copy(alpha = palette.accentGlow.alpha * 1.15f * scrubAnim),
+                                0.7f to palette.accentGlow.copy(alpha = palette.accentGlow.alpha * 0.45f * scrubAnim),
+                                1f to Color.Transparent,
+                                center = c,
+                                radius = haloR,
+                            ),
+                            radius = haloR,
+                            center = c,
+                        )
+                    }
+                }
+                RecordDisc(s, palette)
+                // The rotating face: anisotropic vinyl sheen, highlights, tactile index notch, and center label.
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            rotationZ = (spinProvider?.invoke() ?: spin) + scrubSpinOffset
+                        },
+                ) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val velNorm = (abs(scrubVelocityDeg) / 480f).coerceIn(0f, 1f)
+                        val sheen = 0.14f + 0.10f * (glossProvider?.invoke() ?: gloss) + 0.08f * velNorm
                         drawAnisotropicVinylSheen(sheen)
+                        // Subtle tactile index notch so disc rotation speed is unmistakable.
+                        val c = Offset(size.width / 2f, size.height / 2f)
+                        val r = size.width / 2f
+                        drawLine(
+                            color = palette.accent.copy(alpha = 0.55f + 0.45f * scrubAnim),
+                            start = Offset(c.x, c.y - r * 0.94f),
+                            end = Offset(c.x, c.y - r * 0.80f),
+                            strokeWidth = 2.4f * s * density,
+                            cap = StrokeCap.Round,
+                        )
+                        drawLine(
+                            color = palette.accent.copy(alpha = 0.25f + 0.35f * scrubAnim),
+                            start = Offset(c.x, c.y + r * 0.93f),
+                            end = Offset(c.x, c.y + r * 0.84f),
+                            strokeWidth = 1.8f * s * density,
+                            cap = StrokeCap.Round,
+                        )
                     }
                     Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = glossProvider?.invoke() ?: gloss }) {
                         drawHighlights(s)
                     }
                     // Recessed contact shadow ring around the paper label.
+                    val labelRingSize = 48f * s
+                    val labelSize = 43f * s
                     Box(
                         Modifier
-                            .offset((82.5f * s).dp, (82.5f * s).dp)
-                            .size((49f * s).dp)
+                            .align(Alignment.Center)
+                            .size(labelRingSize.dp)
                             .background(
                                 Brush.radialGradient(
                                     0f to Color.Black.copy(alpha = 0.55f),
@@ -754,17 +1657,16 @@ internal fun NeuRecord(
                     Artwork(
                         artworkUri = labelArt,
                         contentDescription = null,
-                        cornerRadius = (22f * s).dp,
+                        cornerRadius = (labelSize / 2f).dp,
                         modifier = Modifier
-                            .offset((85f * s).dp, (85f * s).dp)
-                            .size((44f * s).dp)
+                            .align(Alignment.Center)
+                            .size(labelSize.dp)
                             .clip(CircleShape),
                     )
-                    // Subtle glossy sheen over the printed center label.
                     Box(
                         Modifier
-                            .offset((85f * s).dp, (85f * s).dp)
-                            .size((44f * s).dp)
+                            .align(Alignment.Center)
+                            .size(labelSize.dp)
                             .clip(CircleShape)
                             .background(
                                 Brush.linearGradient(
@@ -794,11 +1696,10 @@ internal fun NeuRecord(
                         style = Stroke(0.9f * s * density),
                     )
                 }
-                // Pocket cast shadow thrown by the sleeve's right edge onto the vinyl disc,
-                // strictly clipped to the disc circle so nothing bleeds into the background.
+                // Pocket cast shadow thrown by the sleeve's right edge onto the vinyl disc.
                 Canvas(Modifier.fillMaxSize().clip(CircleShape)) {
                     val currentTuck = tuckProvider?.invoke() ?: tuck
-                    val edgeX = ((ASSEMBLY_H - RECORD_X + TUCK_DP * currentTuck) * s).dp.toPx()
+                    val edgeX = ((SLEEVE_X + SLEEVE_SIZE - RECORD_X + TUCK_DP * currentTuck * (1f - scrubAnim) - 18f * scrubAnim) * s).dp.toPx()
                     val shadowWidth = (24f * s).dp.toPx()
                     val startX = edgeX - (2f * s).dp.toPx()
                     drawRect(
@@ -814,13 +1715,148 @@ internal fun NeuRecord(
                     )
                 }
             }
-            // 2.5D rounded album sleeve with soft elevation shadow, spine crease, and beveled rim.
+
+            // Whisper-thin right-side progress arc at rest; blooms into 21 radial ticks + orb + endpoint times while scrubbing.
+            val shownP = if (isScrubbing) displayProgress else (progressProvider?.invoke() ?: displayProgress).coerceIn(0f, 1f)
+            val velNorm = (abs(scrubVelocityDeg) / 480f).coerceIn(0f, 1f)
+            Canvas(Modifier.fillMaxSize().clearAndSetSemantics {}) {
+                val baseTuck = tuckProvider?.invoke() ?: tuck
+                val discLeftPx = (RECORD_X * s * density) + (-TUCK_DP * baseTuck * (1f - scrubAnim) + 10f * scrubAnim) * s * density
+                val discTopPx = RECORD_Y * s * density
+                val discRPx = (RECORD_D / 2f) * s * density
+                val c = Offset(discLeftPx + discRPx, discTopPx + discRPx)
+                val arcR = discRPx + 8.5f * s * density
+                val railColor = if (palette.dark) Color.White.copy(alpha = 0.11f) else Color.Black.copy(alpha = 0.10f)
+                val arcRectTopLeft = Offset(c.x - arcR, c.y - arcR)
+                val arcSize = Size(arcR * 2f, arcR * 2f)
+
+                drawArc(
+                    color = railColor,
+                    startAngle = ARC_START_DEG,
+                    sweepAngle = ARC_SWEEP_DEG,
+                    useCenter = false,
+                    topLeft = arcRectTopLeft,
+                    size = arcSize,
+                    style = Stroke(width = (2.1f + 2.2f * scrubAnim) * s * density, cap = StrokeCap.Round),
+                )
+
+                // 21 radial groove tick marks (every 5%) blooming outward during scrubbing.
+                if (scrubAnim > 0.01f) {
+                    for (i in 0..20) {
+                        val frac = i / 20f
+                        val a = ARC_START_RAD + ARC_SPAN_RAD * frac
+                        val major = i % 5 == 0
+                        val innerOff = 4.5f * s * density
+                        val len = (if (major) 7.5f else 4.2f) * scrubAnim * s * density
+                        val x1 = c.x + cos(a) * (arcR + innerOff)
+                        val y1 = c.y + sin(a) * (arcR + innerOff)
+                        val x2 = c.x + cos(a) * (arcR + innerOff + len)
+                        val y2 = c.y + sin(a) * (arcR + innerOff + len)
+                        val passed = frac <= shownP + 0.004f
+                        val tickColor = if (passed) palette.accent else if (palette.dark) Color.White.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.22f)
+                        drawLine(
+                            color = tickColor.copy(alpha = tickColor.alpha * scrubAnim * (if (passed) 0.98f else 0.6f)),
+                            start = Offset(x1, y1),
+                            end = Offset(x2, y2),
+                            strokeWidth = (if (major) 1.8f else 1.1f) * s * density,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+
+                // Active lavender glow trail & progress arc.
+                val sweep = ARC_SWEEP_DEG * shownP
+                if (scrubAnim > 0.04f && sweep > 0.1f) {
+                    drawArc(
+                        color = palette.accent.copy(alpha = 0.24f * scrubAnim + 0.10f * velNorm),
+                        startAngle = ARC_START_DEG,
+                        sweepAngle = sweep,
+                        useCenter = false,
+                        topLeft = arcRectTopLeft,
+                        size = arcSize,
+                        style = Stroke(width = (6.5f + 3.5f * scrubAnim + 2.5f * velNorm) * s * density, cap = StrokeCap.Round),
+                    )
+                }
+                if (sweep > 0.1f) {
+                    drawArc(
+                        color = palette.accent,
+                        startAngle = ARC_START_DEG,
+                        sweepAngle = sweep,
+                        useCenter = false,
+                        topLeft = arcRectTopLeft,
+                        size = arcSize,
+                        style = Stroke(width = (2.4f + 2.1f * scrubAnim) * s * density, cap = StrokeCap.Round),
+                    )
+                }
+
+                // Luminous dual-ring thumb orb tracking the exact scrub position along the arc.
+                val endRad = ARC_START_RAD + ARC_SPAN_RAD * shownP
+                val dotX = c.x + cos(endRad) * arcR
+                val dotY = c.y + sin(endRad) * arcR
+                val haloR = (4.8f + 6.5f * scrubAnim + 3.5f * velNorm) * s * density
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0f to palette.accent.copy(alpha = 0.45f * scrubAnim + 0.20f),
+                        1f to Color.Transparent,
+                        center = Offset(dotX, dotY),
+                        radius = haloR,
+                    ),
+                    radius = haloR,
+                    center = Offset(dotX, dotY),
+                )
+                drawCircle(
+                    color = palette.accent,
+                    radius = (3.0f + 2.5f * scrubAnim) * s * density,
+                    center = Offset(dotX, dotY),
+                )
+                if (scrubAnim > 0.05f) {
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.92f * scrubAnim),
+                        radius = (1.3f + 0.9f * scrubAnim) * s * density,
+                        center = Offset(dotX, dotY),
+                    )
+                }
+
+                // Ephemeral 0:00 and duration endpoint labels strictly while scrubbing.
+                if (scrubAnim > 0.08f && durationMs > 0L) {
+                    val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = palette.muted.copy(alpha = scrubAnim * 0.9f).toArgb()
+                        textSize = 9.5f * s * density
+                        textAlign = android.graphics.Paint.Align.CENTER
+                        isFakeBoldText = true
+                    }
+                    val topA = ARC_START_RAD - 0.16f
+                    val botA = ARC_START_RAD + ARC_SPAN_RAD + 0.16f
+                    drawIntoCanvas { canvas ->
+                        canvas.nativeCanvas.drawText(
+                            "0:00",
+                            c.x + cos(topA) * (arcR + 7f * s * density),
+                            c.y + sin(topA) * (arcR + 7f * s * density),
+                            labelPaint,
+                        )
+                        canvas.nativeCanvas.drawText(
+                            formatDuration(durationMs),
+                            c.x + cos(botA) * (arcR + 7f * s * density),
+                            c.y + sin(botA) * (arcR + 7f * s * density) + 8f * s * density,
+                            labelPaint,
+                        )
+                    }
+                }
+            }
+
+            // 2.5D rounded album sleeve (NO vertical cardboard spine crease).
             Box(
                 Modifier
-                    .size((ASSEMBLY_H * s).dp)
+                    .offset((SLEEVE_X * s).dp, (SLEEVE_Y * s).dp)
+                    .size((SLEEVE_SIZE * s).dp)
+                    .graphicsLayer {
+                        val sc = 1f - 0.035f * scrubAnim
+                        scaleX = sc
+                        scaleY = sc
+                        translationX = -8f * scrubAnim * s * density
+                    }
                     .drawBehind {
                         val rPx = sleeveCorner.toPx()
-                        // Ambient elevation shadow.
                         val layers = 4
                         for (i in 1..layers) {
                             val dy = (i * 2.4f * s).dp.toPx()
@@ -833,7 +1869,6 @@ internal fun NeuRecord(
                                 cornerRadius = CornerRadius(rPx + spread),
                             )
                         }
-                        // Tight contact shadow directly beneath the jacket.
                         drawRoundRect(
                             color = Color.Black.copy(alpha = if (palette.dark) 0.38f else 0.16f),
                             topLeft = Offset(0f, (2.5f * s).dp.toPx()),
@@ -859,7 +1894,7 @@ internal fun NeuRecord(
                         alpha = if (outgoingArt != null) (settleProvider?.invoke() ?: settle) else 1f
                     },
                 )
-                // 3D studio lighting wash, spine crease, and soft edge vignette.
+                // Soft studio lighting wash (clean artwork, no spine crease).
                 Canvas(Modifier.fillMaxSize()) {
                     drawRect(
                         brush = Brush.linearGradient(
@@ -871,21 +1906,8 @@ internal fun NeuRecord(
                             end = Offset(size.width, size.height),
                         ),
                     )
-                    // Subtle vertical spine crease along the left side of the cardboard sleeve.
-                    val spineX = (11f * s).dp.toPx()
-                    val creaseW = (1.1f * s).dp.toPx()
-                    drawRect(
-                        color = Color.Black.copy(alpha = 0.16f),
-                        topLeft = Offset(spineX, 0f),
-                        size = Size(creaseW, size.height),
-                    )
-                    drawRect(
-                        color = Color.White.copy(alpha = 0.18f),
-                        topLeft = Offset(spineX + creaseW, 0f),
-                        size = Size(creaseW, size.height),
-                    )
                 }
-                // Soft beveled 2.5D edge rim so the rounded sleeve corners catch light.
+                // Soft beveled 2.5D edge rim.
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -900,6 +1922,125 @@ internal fun NeuRecord(
                             shape = sleeveShape,
                         ),
                 )
+            }
+
+            // Dedicated right-side vinyl arc touch target: strictly disjoint from the album sleeve (x >= SLEEVE_X + SLEEVE_SIZE).
+            if (scrubEnabled) {
+                val vinylZoneUnits = ASSEMBLY_W - (SLEEVE_X + SLEEVE_SIZE)
+                val zoneW = vinylZoneUnits * s
+                Box(
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .width(zoneW.dp)
+                        .semantics {
+                            contentDescription = "Playback position"
+                            progressBarRangeInfo = ProgressBarRangeInfo(shownP, 0f..1f)
+                            setProgress { target ->
+                                val clamped = target.coerceIn(0f, 1f)
+                                currentOnScrubFinished?.invoke(clamped)
+                                true
+                            }
+                        }
+                        .pointerInput(s, durationMs) {
+                            val d = densityObj.density
+                            val zoneLeftInAssemblyPx = (SLEEVE_X + SLEEVE_SIZE) * s * d
+                            val discCenterY = (RECORD_Y + RECORD_D / 2f) * s * d
+
+                            fun pointerToFraction(localPos: Offset): Float {
+                                val discCenterX = (RECORD_X + RECORD_D / 2f + 10f * scrubAnim) * s * d
+                                val ax = zoneLeftInAssemblyPx + localPos.x
+                                val ay = localPos.y
+                                val angle = atan2(ay - discCenterY, ax - discCenterX)
+                                return ((angle - ARC_START_RAD) / ARC_SPAN_RAD).coerceIn(0f, 1f)
+                            }
+
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                down.consume()
+                                val initialP = (currentProgressProvider?.invoke() ?: currentProgressValue).coerceIn(0f, 1f)
+                                scrubStartMs = (initialP * currentDurationMs).toLong()
+                                lastDetentBucket = (initialP * 20f).roundToInt()
+                                isScrubbing = true
+
+                                var latestP = pointerToFraction(down.position)
+                                val initDelta = latestP - initialP
+                                scrubSpinOffset = (scrubSpinOffset + initDelta * 1080f) % 360f
+                                scrubTargetFraction = latestP
+                                currentOnScrub?.invoke(latestP)
+
+                                var cancelled = false
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                    if (change == null || !change.pressed) {
+                                        if (change?.isConsumed == true && change.previousPressed && !change.pressed) {
+                                            cancelled = false
+                                        }
+                                        break
+                                    }
+                                    change.consume()
+                                    val nextP = pointerToFraction(change.position)
+                                    val deltaP = nextP - latestP
+                                    if (abs(deltaP) > 0.0005f) {
+                                        latestP = nextP
+                                        scrubTargetFraction = nextP
+                                        val spinDelta = deltaP * 1080f
+                                        scrubSpinOffset = (scrubSpinOffset + spinDelta) % 360f
+                                        scrubVelocityDeg = (scrubVelocityDeg * 0.45f + spinDelta * 18f).coerceIn(-720f, 720f)
+                                        val bucket = (nextP * 20f).roundToInt()
+                                        if (bucket != lastDetentBucket) {
+                                            lastDetentBucket = bucket
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        currentOnScrub?.invoke(nextP)
+                                    }
+                                }
+                                isScrubbing = false
+                                if (cancelled) {
+                                    currentOnScrubCancel?.invoke()
+                                } else {
+                                    currentOnScrubFinished?.invoke(latestP)
+                                }
+                            }
+                        },
+                )
+            }
+
+            // Ephemeral floating Seek HUD pill (hidden at rest, visible only while scrubbing).
+            if (hudVisible && durationMs > 0L) {
+                val targetMs = (shownP * durationMs).toLong()
+                val deltaSec = ((targetMs - scrubStartMs) / 1000L).toInt()
+                val deltaText = if (deltaSec > 0) "+${deltaSec}s" else "${deltaSec}s"
+                Row(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .offset(y = (-14).dp)
+                        .graphicsLayer {
+                            alpha = scrubAnim.coerceIn(if (hudVisible && !isScrubbing) 0.85f else 0f, 1f)
+                            val sc = 0.92f + 0.08f * scrubAnim
+                            scaleX = sc
+                            scaleY = sc
+                        }
+                        .background(
+                            color = if (palette.dark) Color(0xE6131614) else Color(0xEDFBFCFA),
+                            shape = RoundedCornerShape(50),
+                        )
+                        .border(1.dp, palette.accent, RoundedCornerShape(50))
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        deltaText,
+                        style = spaceStyle(11.5f, FontWeight.Bold, palette.accent, tabular = true),
+                    )
+                    Box(Modifier.size(1.dp, 12.dp).background(palette.line))
+                    Text(
+                        "${formatDuration(targetMs)} / ${formatDuration(durationMs)}",
+                        style = spaceStyle(11.5f, FontWeight.Medium, palette.ink, tabular = true),
+                    )
+                }
             }
         }
     }
@@ -928,9 +2069,9 @@ private fun RecordDisc(s: Float, palette: NeuPalette) {
         )
 
         // Slightly beveled 2.5D vinyl body with radial tonal depth.
-        val bodyCenter = if (palette.dark) Color(0xFF2B2B33) else Color(0xFF24292D)
+        val bodyCenter = if (palette.dark) Color(0xFF242A26) else Color(0xFF212824)
         val bodyMid = palette.record
-        val bodyEdge = if (palette.dark) Color(0xFF15151A) else Color(0xFF0C0E10)
+        val bodyEdge = if (palette.dark) Color(0xFF0E110F) else Color(0xFF0B0E0C)
         drawCircle(
             brush = Brush.radialGradient(
                 0f to bodyCenter,
@@ -1047,14 +2188,14 @@ internal fun NeuTitle(
         ) {
             Text(
                 f.title,
-                style = interStyle(titleSize, FontWeight.Bold, palette.ink, tracking = (-0.03f * titleSize).sp),
+                style = gotischStyle(titleSize, FontWeight.Bold, palette.ink, tracking = 0.2.sp),
                 maxLines = if (centered) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = if (centered) TextAlign.Center else TextAlign.Start,
             )
             Text(
                 f.artist,
-                style = interStyle(14f, FontWeight.Normal, palette.muted),
+                style = spaceStyle(14f, FontWeight.Medium, palette.muted),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = if (centered) TextAlign.Center else TextAlign.Start,
@@ -1080,8 +2221,8 @@ internal fun NeuFormatPill(
     modifier: Modifier = Modifier,
     pressedOverride: Float? = null,
 ) {
-    val upper = label.uppercase(Locale.ROOT)
-    val style = plexStyle(10f, palette.ink, tracking = 0.7.sp)
+    val displayLabel = remember(label) { label.trim().replace(Regex("\\s+"), "   ") }
+    val style = eduHandStyle(11.5f, palette.ink, tracking = 0.25.sp)
     val source = remember { MutableInteractionSource() }
     val p = pressedOverride ?: pressProgress(source, PressTiming.Lossless)
     Box(
@@ -1126,7 +2267,7 @@ internal fun NeuFormatPill(
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    upper,
+                    displayLabel,
                     style = style,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1230,7 +2371,7 @@ internal fun NeuAudioDetails(
         properties = PopupProperties(focusable = true, clippingEnabled = false),
     ) {
         val density = LocalDensity.current
-        Box(
+        BoxWithConstraints(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = fade.value }
@@ -1238,9 +2379,13 @@ internal fun NeuAudioDetails(
                 .pointerInput(Unit) { detectTapGestures { currentOnDismiss() } },
         ) {
             with(density) {
+                val winH = maxHeight.toPx()
+                val cardH = 160.dp.toPx()
+                val below = bounds.bottom + 8.dp.toPx()
+                val topPx = if (below + cardH <= winH - 12.dp.toPx()) below else (bounds.top - cardH - 8.dp.toPx()).coerceAtLeast(12.dp.toPx())
                 NeuAudioDetailsCard(
                     fields, palette, bounds.width.toDp(), phases, onDismiss,
-                    Modifier.offset { IntOffset(bounds.left.toInt(), (bounds.top - 6.dp.toPx()).toInt()) },
+                    Modifier.offset { IntOffset(bounds.left.toInt(), topPx.toInt()) },
                 )
             }
         }
@@ -1333,7 +2478,7 @@ internal fun NeuAudioDetailsCard(
                     Spacer(Modifier.height(3.dp))
                     Text(
                         f.value,
-                        style = plexStyle(15f, if (accent) palette.accent else palette.ink),
+                        style = eduHandStyle(13f, if (accent) palette.accent else palette.ink),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1653,7 +2798,12 @@ internal class NeuTool(
 
 /** The listening tools housed in one cohesive floating 2.5D dock tray. */
 @Composable
-internal fun NeuTools(tools: List<NeuTool>, palette: NeuPalette, modifier: Modifier = Modifier) {
+internal fun NeuTools(
+    tools: List<NeuTool>,
+    palette: NeuPalette,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+) {
     val large = LocalDensity.current.fontScale > 1.3f
     val dockShape = RoundedCornerShape(18.dp)
     Row(
@@ -1666,7 +2816,7 @@ internal fun NeuTools(tools: List<NeuTool>, palette: NeuPalette, modifier: Modif
                 fillOverride = palette.dockFill,
             )
             .clip(dockShape)
-            .padding(horizontal = 6.dp, vertical = 5.dp),
+            .padding(horizontal = if (compact) 5.dp else 6.dp, vertical = if (compact) 4.dp else 5.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1679,7 +2829,7 @@ internal fun NeuTools(tools: List<NeuTool>, palette: NeuPalette, modifier: Modif
             Column(
                 Modifier
                     .weight(1f)
-                    .heightIn(min = 48.dp)
+                    .heightIn(min = if (compact) 42.dp else 48.dp)
                     .graphicsLayer {
                         translationY = 1.dp.toPx() * p
                         val s = 1f - 0.03f * p
@@ -1706,20 +2856,20 @@ internal fun NeuTools(tools: List<NeuTool>, palette: NeuPalette, modifier: Modif
                         onClick = tool.onClick,
                     )
                     .semantics(mergeDescendants = true) {}
-                    .padding(vertical = 6.dp, horizontal = 2.dp),
+                    .padding(vertical = if (compact) 4.dp else 6.dp, horizontal = 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(if (compact) 19.dp else 22.dp), contentAlignment = Alignment.Center) {
                     when {
-                        tool.glyph != null -> NeuIcon(tool.glyph, tint, size = 18.dp)
-                        tool.vector != null -> Icon(tool.vector, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
+                        tool.glyph != null -> NeuIcon(tool.glyph, tint, size = if (compact) 16.dp else 18.dp)
+                        tool.vector != null -> Icon(tool.vector, contentDescription = null, tint = tint, modifier = Modifier.size(if (compact) 16.dp else 19.dp))
                     }
                 }
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
                 Text(
                     tool.label,
-                    style = interStyle(10.5f, FontWeight.Medium, if (tool.active) palette.accent else palette.muted),
+                    style = interStyle(if (compact) 10f else 10.5f, FontWeight.Medium, if (tool.active) palette.accent else palette.muted),
                     maxLines = if (large) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,

@@ -218,8 +218,9 @@ internal fun formatTagFor(info: MiniPlayerAudioInfo?, bitDepth: Int?): Pair<Stri
         val hiRes = (bitDepth ?: 16) > 16 || (info.sampleRateHz ?: 0) > 48_000
         val depth = bitDepth?.takeIf { it > 0 }
         val short = when {
-            hiRes && depth != null && khz != null -> "Hi-Res $depth/$khz"
+            hiRes && depth != null && khz != null -> "Hi-Res  $depth/$khz"
             hiRes -> "Hi-Res"
+            info.format.equals("FLAC", ignoreCase = true) && depth != null -> "FLAC  $depth-bit"
             else -> "Lossless"
         }
         val spoken = buildString {
