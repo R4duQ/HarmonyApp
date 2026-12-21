@@ -4,6 +4,18 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 223 — Vinyl scrub and Sage & Chalk
+
+Everything from build 222, plus:
+
+- **Now Playing seeks on the record**: the elapsed card is gone; drag along the exposed vinyl arc to
+  move through the song, with a small time pill and light ticks as you go. A swipe on the sleeve goes
+  to the next song (right) or back (left).
+- **New type on Now Playing**: Grenze Gotisch for the title and album, Space Grotesk for the artist,
+  and a handwritten key for the format, which now reads e.g. "FLAC 16-bit".
+- **Sage & Chalk**: the app, the Windows app and the equalizer move to a calm sage and chalk
+  palette in light and dark.
+
 ## Build 222 — Steadier SpotiFLAC checks
 
 Everything from build 221, plus, for SpotiFLAC downloads:
