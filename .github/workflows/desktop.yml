@@ -27,7 +27,9 @@ concurrency:
 env:
   RELEASE_TAG: desktop-v1.0
   # LGPL build: ffmpeg runs as its own program; its licence ships alongside.
-  FFMPEG_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip
+  # Pinned to a month-end build (daily ones are deleted after about two weeks); change both lines together.
+  FFMPEG_URL: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-9.1.zip
+  FFMPEG_SHA256: b6542fbb6d391bab3c52f77210e2403b3804b90241c3099f8497d8f4ca772536
 
 jobs:
   windows:
@@ -50,7 +52,8 @@ jobs:
       - name: Fetch ffmpeg
         run: |
           set -euo pipefail
-          curl -sSL --retry 3 -o ffmpeg.zip "$FFMPEG_URL"
+          curl -fsSL --retry 3 -o ffmpeg.zip "$FFMPEG_URL"
+          echo "$FFMPEG_SHA256 *ffmpeg.zip" | sha256sum -c -
           mkdir -p ffmpeg-x desktop/resources/windows
           pwsh -NoProfile -Command "Expand-Archive -LiteralPath ffmpeg.zip -DestinationPath ffmpeg-x -Force"
           root=$(ls -d ffmpeg-x/*/ | head -1)
