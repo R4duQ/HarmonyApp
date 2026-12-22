@@ -20,7 +20,8 @@ class HarmonyApplication : Application(), Configuration.Provider, coil.ImageLoad
      * Artwork loader policy for large libraries:
      *  - allowRgb565: halves per-bitmap memory for opaque thumbnails while
      *    keeping hardware bitmaps and alpha support intact.
-     *  - 25% memory cache: scrolling 20k rows must not evict-thrash.
+     *  - 24 MB memory cache, about 300 list covers: enough to scroll back without
+     *    reloading. A share of the heap kept 600+ covers (66 MB, measured).
      *  - Small disk cache: sources are LOCAL files already (ArtworkCache),
      *    so the disk layer only holds downsampled variants.
      */
@@ -29,7 +30,7 @@ class HarmonyApplication : Application(), Configuration.Provider, coil.ImageLoad
             .allowRgb565(true)
             .memoryCache {
                 coil.memory.MemoryCache.Builder(this)
-                    .maxSizePercent(0.25)
+                    .maxSizeBytes(ARTWORK_MEMORY_BYTES)
                     .build()
             }
             .diskCache {
@@ -40,6 +41,12 @@ class HarmonyApplication : Application(), Configuration.Provider, coil.ImageLoad
             }
             .crossfade(true)
             .build()
+
+    /** Out of sight, no cover is needed: Coil itself keeps them all at UI_HIDDEN, while music may play for hours. */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) coil.Coil.imageLoader(this).memoryCache?.clear()
+    }
 
 
     @Inject lateinit var workerFactory: HiltWorkerFactory
@@ -92,5 +99,6 @@ class HarmonyApplication : Application(), Configuration.Provider, coil.ImageLoad
 
     private companion object {
         const val TAG = "HarmonyApp"
+        const val ARTWORK_MEMORY_BYTES = 24 * 1024 * 1024
     }
 }

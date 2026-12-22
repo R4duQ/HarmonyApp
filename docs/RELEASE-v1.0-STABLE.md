@@ -4,6 +4,15 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 226 — Less memory for covers
+
+Everything from build 225, plus:
+
+- **Covers use less memory**: the covers kept in memory have a fixed 24 MB limit instead of a
+  quarter of what Android allows the app.
+- **None kept in the background**: they are dropped once Harmony is off the screen, while music
+  goes on, and read again from the phone when you come back.
+
 ## Build 225 — Online for you
 
 Everything from build 224, plus, on Listen:
