@@ -43,6 +43,18 @@ class OnlineForYouTest {
         assertEquals(listOf("a", "Bo Two", "b"), catalog.asked)
     }
 
+    @Test fun whatQuickPicksHaveNoRoomForMakesAMixForEachArtist() = runTest {
+        fun radio(p: String) = CatalogResult.Ok(listOf(track("$p-self", "One $p", p)) + (1..15).map { track("$p$it", "$p song $it", "$p friend ${it % 6}") })
+        val listened = listOf(ListenedSong("One Ana", "Ana", "a"), ListenedSong("Other", "Ana", "a2"), ListenedSong("One Bo", "Bo", "b"), ListenedSong("One Cy", "Cy", "c"))
+        val catalog = Catalog(radios = mapOf("a" to radio("Ana"), "b" to radio("Bo"), "c" to radio("Cy")))
+        val picks = OnlineForYou(catalog).recommend(listened).valueOrNull()!!
+        assertEquals("different artists before a second song of one", listOf("a", "b", "c"), catalog.asked)
+        assertEquals(listOf("Ana", "Bo", "Cy"), picks.mixes.map { it.artist })
+        val all = picks.tracks + picks.mixes.flatMap { it.tracks }
+        assertEquals("no song twice", all.size, all.map { it.videoId }.toSet().size)
+        assertEquals("what was heard is not suggested", emptyList<String>(), all.map { it.videoId }.filter { it.endsWith("self") })
+    }
+
     @Test fun aPickedArtistStartsFromASongOfTheirs() = runTest {
         val catalog = Catalog(
             found = listOf(track("x", "Bo", "Someone Else"), track("b", "Two", "Bo")),

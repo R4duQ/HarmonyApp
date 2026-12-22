@@ -33,6 +33,7 @@ internal object YtmParsers {
     private val YEAR = Regex("^\\d{4}$")
     private val VIEWS_PREFIX = Regex("^\\D*?[\\s:\\uff1a\\u200e-\\u200f\\u202a-\\u202e]")
     private val LATIN = Regex("[a-zA-Z]")
+    private const val MOOD_PLAYLISTS = 12
     private val IMAGE_SIZE = Regex("=w\\d+-h\\d+")
 
     // -- search(query, filter="songs") ---------------------------------------------------
@@ -254,20 +255,70 @@ internal object YtmParsers {
         return total
     }
 
-    // -- charts ---------------------------------------------------------------------------
+    // -- browse pages: charts, artists, moods, playlists ----------------------------------
 
-    /** The artists of a charts page: the shelf's rows that open an artist (its other rows are playlists). */
-    fun topArtists(root: JsonObject): List<CatalogArtist> {
-        val sections = nav(root, "contents", "singleColumnBrowseResultsRenderer", "tabs", 0, "tabRenderer", "content", "sectionListRenderer", "contents") as? JsonArray
+    private const val MTRIR = "musicTwoRowItemRenderer"
+
+    /** The sections of a one-column page. */
+    private fun sections(root: JsonObject): JsonArray =
+        nav(root, "contents", "singleColumnBrowseResultsRenderer", "tabs", 0, "tabRenderer", "content", "sectionListRenderer", "contents") as? JsonArray
             ?: throw SchemaException("browse.sectionListRenderer")
-        return sections.flatMap { nav(it, "musicCarouselShelfRenderer", "contents") as? JsonArray ?: emptyList() }.mapNotNull { item ->
+
+    private fun carousel(section: JsonElement): List<JsonElement> = nav(section, "musicCarouselShelfRenderer", "contents") as? JsonArray ?: emptyList()
+
+    /** [data] when it opens an artist (a page's other items open playlists, albums and videos). */
+    private fun artist(data: JsonObject?, name: String?, images: JsonElement?): CatalogArtist? {
+        if (data == null || browseId(data)?.startsWith("UC") != true) return null
+        val url = text(nav((images as? JsonArray)?.lastOrNull(), "url"))
+        // The address names its size, often too small for a portrait.
+        return CatalogArtist(name?.trim()?.takeIf { it.isNotEmpty() } ?: return null, url?.replace(IMAGE_SIZE, "=w360-h360"))
+    }
+
+    /** The artists of a charts page. */
+    fun topArtists(root: JsonObject): List<CatalogArtist> = sections(root).flatMap(::carousel).mapNotNull { item ->
+        val data = nav(item, MRLIR) as? JsonObject ?: return@mapNotNull null
+        artist(data, flexText(data, 0, 0), nav(data, "thumbnail", "musicThumbnailRenderer", "thumbnail", "thumbnails"))
+    }.distinctBy { it.name }
+
+    /** "Fans might also like" of an artist's page. */
+    fun similarArtists(root: JsonObject): List<CatalogArtist> = sections(root).flatMap(::carousel).mapNotNull { item ->
+        val data = nav(item, MTRIR) as? JsonObject
+        artist(data, text(nav(data, "title", "runs", 0, "text")), nav(data, "thumbnailRenderer", "musicThumbnailRenderer", "thumbnail", "thumbnails"))
+    }.distinctBy { it.name }
+
+    /** Name and id of the artists an artists search found, in its order. */
+    fun artistIds(root: JsonObject): List<Pair<String, String>> {
+        val shelves = nav(root, "contents", "tabbedSearchResultsRenderer", "tabs", 0, "tabRenderer", "content", "sectionListRenderer", "contents") as? JsonArray
+            ?: throw SchemaException("search.sectionListRenderer")
+        return shelves.flatMap { nav(it, "musicShelfRenderer", "contents") as? JsonArray ?: emptyList() }.mapNotNull { item ->
             val data = nav(item, MRLIR) as? JsonObject ?: return@mapNotNull null
-            if (browseId(data)?.startsWith("UC") != true) return@mapNotNull null
-            val name = flexText(data, 0, 0)?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-            val images = nav(data, "thumbnail", "musicThumbnailRenderer", "thumbnail", "thumbnails") as? JsonArray
-            // The address names its size: 120 px is the largest listed, too small for a portrait.
-            CatalogArtist(name, text(nav(images?.lastOrNull(), "url"))?.replace(IMAGE_SIZE, "=w360-h360"))
-        }.distinctBy { it.name }
+            val id = browseId(data)?.takeIf { it.startsWith("UC") } ?: return@mapNotNull null
+            flexText(data, 0, 0)?.let { it to id }
+        }
+    }
+
+    /** The moods and genres, by name, with what opens each. */
+    fun moods(root: JsonObject): Map<String, String> = sections(root).flatMap { nav(it, "gridRenderer", "items") as? JsonArray ?: emptyList() }.mapNotNull { item ->
+        val button = nav(item, "musicNavigationButtonRenderer")
+        val name = text(nav(button, "buttonText", "runs", 0, "text")) ?: return@mapNotNull null
+        text(nav(button, "clickCommand", "browseEndpoint", "params"))?.let { name to it }
+    }.toMap()
+
+    /** The first playlists of a mood's page: the catalog puts the ones for the country first. */
+    fun moodPlaylists(root: JsonObject): List<String> = sections(root)
+        .flatMap { carousel(it) + (nav(it, "gridRenderer", "items") as? JsonArray ?: emptyList()) }
+        .mapNotNull { item -> nav(item, MTRIR)?.let(::browseId)?.takeIf { it.startsWith("VL") } }
+        .distinct().take(MOOD_PLAYLISTS)
+
+    /** The songs of a playlist's first page (videos left out). */
+    fun playlistSongs(root: JsonObject): List<CatalogTrack> {
+        val items = nav(root, "contents", "twoColumnBrowseResultsRenderer", "secondaryContents", "sectionListRenderer", "contents", 0, "musicPlaylistShelfRenderer", "contents") as? JsonArray
+            ?: throw SchemaException("browse.musicPlaylistShelfRenderer")
+        return items.mapNotNull { item ->
+            val data = nav(item, MRLIR) as? JsonObject ?: return@mapNotNull null
+            val length = text(nav(data, "fixedColumns", 0, "musicResponsiveListItemFixedColumnRenderer", "text", "runs", 0, "text"))
+            songResult(data)?.takeIf { it.kind == CatalogKind.SONG }?.copy(durationMs = parseDuration(length)?.times(1000L))
+        }
     }
 
     // -- navigation -----------------------------------------------------------------------

@@ -73,6 +73,41 @@ class YtMusicClientTest {
     }
 
     @Test
+    fun similarArtistsComeFromThePageOfTheArtistOfThatName() = runTest {
+        val t = ScriptedTransport(replies = mutableListOf(ok("derived/search_artists.json"), ok("derived/artist_page.json")))
+        val artists = (YtMusicClient(t).similarArtists("subcarpati") as CatalogResult.Ok).value
+        assertEquals("albums, videos and playlists of the page are not artists", "Argatu'", artists.first().name)
+        assertEquals(2, artists.size)
+        assertTrue(artists.all { "=w360-h360" in it.imageUrl!! })
+        assertTrue("UCCYOyIrqybiBPOQbV1SvJzQ" in t.requests.last().body!!.decodeToString())
+    }
+
+    @Test
+    fun anArtistTheCatalogDoesNotKnowHasNoSimilarOnes() = runTest {
+        val t = ScriptedTransport(replies = mutableListOf(ok("derived/search_artists.json")))
+        assertEquals(CatalogResult.Ok(emptyList<CatalogArtist>()), YtMusicClient(t).similarArtists("Someone Else"))
+    }
+
+    @Test
+    fun aMoodIsTheSongsOfOneOfItsPlaylists() = runTest {
+        val t = ScriptedTransport(replies = mutableListOf(ok("derived/moods.json"), ok("derived/mood_playlists.json"), ok("derived/playlist.json")))
+        val songs = (YtMusicClient(t).moodSongs("Chill", 3) as CatalogResult.Ok).value
+        assertEquals("the playlist's video is left out", listOf("I Wish I Was", "Blood Brothers"), songs.map { it.title })
+        assertEquals(listOf("The Avett Brothers"), songs[0].artists)
+        assertEquals("True Sadness", songs[0].album)
+        assertEquals(317_000L, songs[0].durationMs)
+        val bodies = t.requests.filter { it.method == "POST" }.map { it.body!!.decodeToString() }
+        assertTrue("ggMPOg1uX1JOQWZFeDByc2Jm" in bodies[1])
+        assertTrue("the fourth pick of two playlists is the second", "VLRDCLAK5uy_l80pbx0UAQ7EWipFs57eQnUIB9KbaDEow" in bodies[2])
+    }
+
+    @Test
+    fun aMoodTheCatalogDroppedHasNoSongs() = runTest {
+        val t = ScriptedTransport(replies = mutableListOf(ok("derived/moods.json")))
+        assertEquals(CatalogResult.Ok(emptyList<CatalogTrack>()), YtMusicClient(t).moodSongs("Nowhere", 0))
+    }
+
+    @Test
     fun searchIsTheSongsFilteredCallYtmusicapiMakes() = runTest {
         val t = ScriptedTransport(replies = mutableListOf(ok("derived/search_songs_atv.json")))
         val client = YtMusicClient(t, clock = { nov11 }, location = "RO")

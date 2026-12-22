@@ -1,15 +1,16 @@
 package com.harmony.feature.home
 
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.ui.Modifier
-import androidx.activity.ComponentActivity
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import com.harmony.core.ui.theme.HarmonyTheme
+import com.harmony.domain.online.ArtistMix
 import com.harmony.domain.online.CatalogArtist
 import com.harmony.domain.online.CatalogKind
 import com.harmony.domain.online.CatalogTrack
@@ -71,12 +72,12 @@ class HomeDesignShots {
     ).mapIndexed { i, (title, artist) -> onlineTrack("shot%07d".format(i), title, artist) }
     private val online = OnlineHomeState(enabled = true, recommended = songs, because = "Mira Sol")
 
-    private fun renderOnline(dark: Boolean, name: String, state: OnlineHomeState, fontScale: Float = 1f) {
+    private fun renderOnline(dark: Boolean, name: String, state: OnlineHomeState, fontScale: Float = 1f, height: Int = 850) {
         rule.mainClock.autoAdvance = false
         rule.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
                 HarmonyTheme(darkTheme = dark, dynamicColors = false, reducedMotion = true) {
-                    Box(Modifier.size(392.dp, 850.dp)) { OnlineContent(state, OnlineActions()) }
+                    Box(Modifier.size(392.dp, height.dp)) { OnlineContent(state, OnlineActions()) }
                 }
             }
         }
@@ -93,6 +94,15 @@ class HomeDesignShots {
     private val offline = OnlineHomeState(enabled = true, offline = true, ready = songs.take(5).map { readySong(it.videoId, it.title, it.artist) })
     @Test fun onlineOffline() = renderOnline(true, "online-offline", offline)
     @Test fun onlineOfflineEmpty() = renderOnline(false, "online-offline-empty", offline.copy(ready = emptyList()))
+    private val feed = online.copy(
+        mixes = listOf(ArtistMix("Mira Sol", songs), ArtistMix("The Very Long Name Orchestra", songs.drop(3))),
+        again = songs.take(7), more = ArtistMix("Mira Sol", songs.reversed()), moreFinished = 6, similarArtists = artists.drop(1),
+    )
+    @Config(sdk = [34], qualifiers = "w392dp-h2000dp-xhdpi")
+    @Test fun onlineFeed() = renderOnline(true, "online-feed", feed.copy(preparing = songs[4].videoId), height = 2000)
+    @Config(sdk = [34], qualifiers = "w392dp-h3000dp-xhdpi")
+    @Test fun onlineFeedLargeText() = renderOnline(false, "online-feed-light-font200", feed, fontScale = 2f, height = 3000)
+    @Test fun onlineMood() = renderOnline(false, "online-mood", online.copy(mood = OnlineMood.FOCUS, results = songs))
     @Test fun onlineOff() = renderOnline(false, "online-off", OnlineHomeState(enabled = false))
 }
 

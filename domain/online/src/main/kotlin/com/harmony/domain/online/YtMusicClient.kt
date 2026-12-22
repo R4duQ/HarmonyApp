@@ -1,5 +1,6 @@
 package com.harmony.domain.online
 
+import com.harmony.domain.library.discovery.TrackIdentity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -23,7 +24,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 /**
- * YouTube Music's three anonymous calls Harmony uses, made the way ytmusicapi
+ * YouTube Music's anonymous calls Harmony uses, made the way ytmusicapi
  * 1.12.3 makes them (`YTMusicBase._send_request`, `SearchMixin.search`,
  * `WatchMixin.get_watch_playlist`), without an account:
  *
@@ -32,7 +33,8 @@ import java.time.format.DateTimeFormatter
  *  - `POST /youtubei/v1/next?alt=json` for the radio (`params = wAEB`,
  *    `playlistId = RDAMVM<videoId>`), then its continuations
  *    (`&ctoken=…&continuation=…`) until [radio]'s limit or [MAX_RADIO_PAGES];
- *  - `POST /youtubei/v1/browse?alt=json` for a country's charts (ytmusicapi `get_charts`).
+ *  - `POST /youtubei/v1/browse?alt=json` for a country's charts, an artist's page, the moods and
+ *    their playlists (ytmusicapi `get_charts`, `get_artist`, `get_mood_playlists`, `get_playlist`).
  *
  * The client context is ytmusicapi's (`WEB_REMIX`, `1.<UTC date>.01.00`,
  * `hl=en`); the visitor id is read once from the home page's `ytcfg`, as
@@ -120,6 +122,30 @@ class YtMusicClient(
         }
         return call("browse", body, YtmParsers::topArtists)
     }
+
+    override suspend fun similarArtists(name: String): CatalogResult<List<CatalogArtist>> {
+        val body = buildJsonObject {
+            put("query", name)
+            put("params", ARTISTS_FILTER_PARAMS)
+        }
+        val found = call("search", body) { YtmParsers.artistIds(it) }
+        val wanted = TrackIdentity.normalize(name)
+        val id = (found.valueOrNull() ?: return found as CatalogResult.Failed)
+            .firstOrNull { (artist, _) -> TrackIdentity.normalize(artist) == wanted }?.second ?: return CatalogResult.Ok(emptyList())
+        return browse(id, parse = YtmParsers::similarArtists)
+    }
+
+    override suspend fun moodSongs(mood: String, pick: Int): CatalogResult<List<CatalogTrack>> {
+        val moods = browse("FEmusic_moods_and_genres", parse = YtmParsers::moods)
+        val params = (moods.valueOrNull() ?: return moods as CatalogResult.Failed)[mood] ?: return CatalogResult.Ok(emptyList())
+        val lists = browse("FEmusic_moods_and_genres_category", params, YtmParsers::moodPlaylists)
+        val ids = lists.valueOrNull() ?: return lists as CatalogResult.Failed
+        if (ids.isEmpty()) return CatalogResult.Ok(emptyList())
+        return browse(ids[pick.mod(ids.size)], parse = YtmParsers::playlistSongs)
+    }
+
+    private suspend fun <T> browse(id: String, params: String? = null, parse: (JsonObject) -> T): CatalogResult<T> =
+        call("browse", buildJsonObject { put("browseId", id); params?.let { put("params", it) } }, parse)
 
     private suspend fun <T> call(endpoint: String, body: JsonObject, parse: (JsonObject) -> T): CatalogResult<T> =
         when (val reply = request(endpoint, body, "")) {
@@ -279,6 +305,8 @@ class YtMusicClient(
         private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:88.0) Gecko/20100101 Firefox/88.0"
         // get_search_params("songs", None, False): "EgWKAQ" + "II" + "AWoMEA4QChADEAQQCRAF".
         const val SONGS_FILTER_PARAMS = "EgWKAQIIAWoMEA4QChADEAQQCRAF"
+        // get_search_params("artists", None, False).
+        const val ARTISTS_FILTER_PARAMS = "EgWKAQIgAWoMEA4QChADEAQQCRAF"
         // get_watch_playlist(radio=True).
         const val RADIO_PARAMS = "wAEB"
         const val MAX_RADIO_PAGES = 3

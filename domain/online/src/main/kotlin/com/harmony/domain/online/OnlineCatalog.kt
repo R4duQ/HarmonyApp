@@ -2,7 +2,7 @@ package com.harmony.domain.online
 
 /**
  * The narrow edge between Harmony and an online music catalog: find a song,
- * get the radio that follows it, and the country's top artists. Everything Harmony
+ * get the radio that follows it, artists to start from or like the ones played, and songs for a mood. Everything Harmony
  * needs from YouTube Music goes through these calls, so a new catalog version (or another
  * implementation) changes one class, not the queue.
  *
@@ -22,6 +22,15 @@ interface OnlineCatalog {
 
     /** The most listened to artists in the listener's country, for someone to start from. */
     suspend fun topArtists(): CatalogResult<List<CatalogArtist>> = CatalogResult.Ok(emptyList())
+
+    /** Artists the listeners of [name] like too; none when the catalog has no artist of exactly that name. */
+    suspend fun similarArtists(name: String): CatalogResult<List<CatalogArtist>> = CatalogResult.Ok(emptyList())
+
+    /**
+     * Songs of one of the catalog's playlists for [mood] (its English name there: "Chill", "Focus").
+     * [pick] chooses the playlist: another number, usually another playlist.
+     */
+    suspend fun moodSongs(mood: String, pick: Int): CatalogResult<List<CatalogTrack>> = CatalogResult.Ok(emptyList())
 }
 
 /** An artist and their portrait. */

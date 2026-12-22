@@ -6,13 +6,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
 import com.harmony.core.ui.theme.HarmonyTheme
+import com.harmony.domain.online.ArtistMix
 import com.harmony.domain.online.CatalogArtist
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -31,7 +35,7 @@ class OnlineInteractionTest {
     private val songs = listOf(onlineTrack("aaaaaaaaaaa", "Night Ferry", "Mira Sol"), onlineTrack("bbbbbbbbbbb", "Driftwood", "Oda Rivers"))
 
     private fun show(state: OnlineHomeState) {
-        val actions = OnlineActions({ log += "enable" }, { log += "query-$it" }, { log += "search" }, { log += "play-${it.title}" }, { log += "pick-$it" }, { log += "start" }, { log += "retry" }, { log += "ready-${it.title}" })
+        val actions = OnlineActions({ log += "enable" }, { log += "query-$it" }, { log += "search" }, { log += "play-${it.title}" }, { log += "pick-$it" }, { log += "start" }, { log += "retry" }, { log += "ready-${it.title}" }, { log += "mood-$it" }, { log += "artist-$it" })
         rule.setContent {
             HarmonyTheme(darkTheme = false, dynamicColors = false, reducedMotion = true) {
                 Box(Modifier.size(392.dp, 850.dp)) { OnlineContent(state, actions) }
@@ -77,6 +81,42 @@ class OnlineInteractionTest {
         rule.onNodeWithText("Play all").performClick()
         rule.onNodeWithText("Try again").performClick()
         assertEquals(listOf("ready-Paper Moon", "ready-Low Tide", "retry"), log)
+    }
+
+    private val feed = OnlineHomeState(
+        enabled = true, recommended = songs, because = "Mira Sol",
+        mixes = listOf(ArtistMix("Mira Sol", listOf(onlineTrack("mmmmmmmmmmm", "Harbour", "Juno Park")))),
+        again = listOf(onlineTrack("ggggggggggg", "Cobalt", "Kid Meridian")),
+        more = ArtistMix("Mira Sol", listOf(onlineTrack("nnnnnnnnnnn", "Salt Lines", "Lumen Drive"))), moreFinished = 3,
+        similarArtists = listOf(CatalogArtist("Ana Verde", null)),
+    )
+
+    private fun scrollTo(text: String) = rule.onNodeWithTag("online").performScrollToNode(hasText(text))
+
+    @Test fun eachSectionPlaysOrOpensWhatIsTapped() {
+        show(feed)
+        rule.onNodeWithText("Calm").assertIsOff().performClick()
+        for (text in listOf("Mira Sol mix", "Cobalt", "Salt Lines", "Ana Verde")) {
+            scrollTo(text)
+            rule.onNodeWithText(text).performClick()
+        }
+        rule.onNodeWithText("You finished 3 of their songs lately").assertExists()
+        assertEquals(listOf("mood-CALM", "play-Harbour", "play-Cobalt", "play-Salt Lines", "artist-Ana Verde"), log)
+    }
+
+    @Test fun aCoverThatCannotPlaySaysWhyUnderItsSectionsTitle() {
+        show(feed.copy(message = R.string.online_needs_wifi, messageFor = "ggggggggggg"))
+        scrollTo("Cobalt")
+        rule.onNodeWithText(rule.activity.getString(R.string.online_needs_wifi)).assertExists()
+        rule.onNodeWithText("Online songs you played to the end").assertDoesNotExist()
+    }
+
+    @Test fun aMoodReplacesTheSections() {
+        show(feed.copy(mood = OnlineMood.CALM, results = songs))
+        rule.onNodeWithText("Calm").assertIsOn()
+        rule.onNodeWithText("Driftwood").assertExists()
+        rule.onNodeWithText("Quick picks").assertDoesNotExist()
+        rule.onNodeWithText("Mixes for you").assertDoesNotExist()
     }
 
     @Test fun offOffersOnlyToTurnItOn() {

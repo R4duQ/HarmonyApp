@@ -5,8 +5,14 @@ import com.harmony.domain.library.discovery.TrackIdentity
 /** A song the person listened to; [videoId] when it came from YouTube Music itself. With no title, any song by [artist]: one they picked. */
 data class ListenedSong(val title: String, val artist: String, val videoId: String? = null)
 
-/** Songs to play next, and the artist of the listened song the first of them came from. */
-data class ForYou(val tracks: List<CatalogTrack>, val because: String? = null)
+/** Songs that go with [artist]. */
+data class ArtistMix(val artist: String, val tracks: List<CatalogTrack>)
+
+/**
+ * Songs to play next, the artist of the listened song the first of them came
+ * from, and for each artist started from, the songs [tracks] had no room for.
+ */
+data class ForYou(val tracks: List<CatalogTrack>, val because: String? = null, val mixes: List<ArtistMix> = emptyList())
 
 /**
  * Songs to play next for someone, from what they listened to lately: the
@@ -20,7 +26,9 @@ class OnlineForYou(private val catalog: OnlineCatalog, private val clock: () -> 
 
     /** [listened], newest first. Empty when there is nothing to go by. */
     suspend fun recommend(listened: List<ListenedSong>): CatalogResult<ForYou> {
-        val seeds = listened.filter { it.title.isNotBlank() || it.artist.isNotBlank() }.distinctBy { key(it.artist, it.title) }.take(SEEDS)
+        val songs = listened.filter { it.title.isNotBlank() || it.artist.isNotBlank() }.distinctBy { key(it.artist, it.title) }
+        // Different artists first: an album played through is one place to start from, not all of them.
+        val seeds = (songs.distinctBy { TrackIdentity.normalize(it.artist) } + songs).distinct().take(SEEDS)
         if (seeds.isEmpty()) return CatalogResult.Ok(ForYou(emptyList()))
         last?.takeIf { it.seeds == seeds && clock() - it.at < TTL_MS }?.let { return CatalogResult.Ok(it.picks) }
 
@@ -32,7 +40,7 @@ class OnlineForYou(private val catalog: OnlineCatalog, private val clock: () -> 
                 is CatalogResult.Failed -> { failure = found.failure; null }
             } ?: return@mapNotNull null
             when (val radio = catalog.radio(id)) {
-                is CatalogResult.Ok -> radio.value.also { if (because == null && it.isNotEmpty()) because = seed.artist }
+                is CatalogResult.Ok -> radio.value.also { if (because == null && it.isNotEmpty()) because = seed.artist }.let { ArtistMix(seed.artist, it) }
                 is CatalogResult.Failed -> { failure = radio.failure; null }
             }
         }
@@ -40,12 +48,16 @@ class OnlineForYou(private val catalog: OnlineCatalog, private val clock: () -> 
 
         val heard = listened.mapTo(HashSet()) { key(it.artist, it.title) }
         val perArtist = HashMap<String, Int>()
-        val tracks = (0 until radios.maxOf { it.size }).flatMap { i -> radios.mapNotNull { it.getOrNull(i) } }
+        val tracks = (0 until radios.maxOf { it.tracks.size }).flatMap { i -> radios.mapNotNull { it.tracks.getOrNull(i) } }
             .filter { it.kind == CatalogKind.SONG && it.playable != false }
-            .filter { heard.add(key(it.artists.firstOrNull().orEmpty(), it.title)) }
+            .filter { heard.add(key(it)) }
             .filter { perArtist.merge(TrackIdentity.normalize(it.artists.firstOrNull().orEmpty()), 1, Int::plus)!! <= PER_ARTIST }
             .take(SHOWN)
-        val picks = ForYou(tracks, because?.takeIf { it.isNotBlank() })
+        val shown = (listened.map { key(it.artist, it.title) } + tracks.map(::key)).toHashSet()
+        val mixes = radios.filter { it.artist.isNotBlank() }.groupBy { TrackIdentity.normalize(it.artist) }.values.map { same ->
+            ArtistMix(same.first().artist, same.flatMap { it.tracks }.filter { it.kind == CatalogKind.SONG && it.playable != false && shown.add(key(it)) })
+        }.filter { it.tracks.isNotEmpty() }
+        val picks = ForYou(tracks, because?.takeIf { it.isNotBlank() }, mixes)
         // A half answer is shown, and asked for again next time.
         if (failure == null) last = Answer(seeds, clock(), picks)
         return CatalogResult.Ok(picks)
@@ -57,6 +69,8 @@ class OnlineForYou(private val catalog: OnlineCatalog, private val clock: () -> 
         if (seed.title.isBlank()) return track.artists.any { TrackIdentity.normalize(it) == TrackIdentity.normalize(seed.artist) }
         return want.title == have.title && want.artist == have.artist
     }
+
+    private fun key(track: CatalogTrack): String = key(track.artists.firstOrNull().orEmpty(), track.title)
 
     private fun key(artist: String, title: String): String = TrackIdentity.of(title, artist).let { "${it.artist}|${it.title}" }
 

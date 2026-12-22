@@ -10,9 +10,11 @@ import com.harmony.core.model.Song
 import com.harmony.core.ui.network.InternetMonitor
 import com.harmony.domain.library.repository.LibraryRepository
 import com.harmony.domain.library.repository.PlaybackHistoryRepository
+import com.harmony.domain.online.ArtistMix
 import com.harmony.domain.online.CandidatePreparer
 import com.harmony.domain.online.CatalogArtist
 import com.harmony.domain.online.CatalogFailure
+import com.harmony.domain.online.CatalogKind
 import com.harmony.domain.online.CatalogResult
 import com.harmony.domain.online.CatalogTrack
 import com.harmony.domain.online.ListenedSong
@@ -25,6 +27,9 @@ import com.harmony.domain.playback.PlaybackController
 import com.harmony.domain.shuffle.SmartQueueManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
+import javax.inject.Inject
+import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,21 +42,38 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.File
-import javax.inject.Inject
-import kotlin.random.Random
+
+/** A mood to pick songs by; [catalogName] is YouTube Music's name for it. */
+enum class OnlineMood(@StringRes val label: Int, val catalogName: String) {
+    CALM(R.string.online_mood_calm, "Chill"),
+    FOCUS(R.string.online_mood_focus, "Focus"),
+    ENERGY(R.string.online_mood_energy, "Energize"),
+    HAPPY(R.string.online_mood_happy, "Feel good"),
+    WORKOUT(R.string.online_mood_workout, "Workout"),
+    SLEEP(R.string.online_mood_sleep, "Sleep"),
+}
 
 data class OnlineHomeState(
     /** Null until the setting is read: the page shows only its title. */
     val enabled: Boolean? = null,
     val query: String = "",
-    /** What the search found; null while the recommendations are shown. */
+    /** The mood whose songs [results] are; null for a search. */
+    val mood: OnlineMood? = null,
+    /** What the search or the mood found; null while the recommendations are shown. */
     val results: List<CatalogTrack>? = null,
     val recommended: List<CatalogTrack> = emptyList(),
     /** The artist the recommendations start from. */
     val because: String? = null,
     /** Whether [because] was picked, not played. */
     val becausePicked: Boolean = false,
+    /** For each artist started from, songs [recommended] had no room for. */
+    val mixes: List<ArtistMix> = emptyList(),
+    /** Online songs played to their end lately. */
+    val again: List<CatalogTrack> = emptyList(),
+    /** More songs that go with the artist finished most, and how many of theirs were. */
+    val more: ArtistMix? = null,
+    val moreFinished: Int = 0,
+    val similarArtists: List<CatalogArtist> = emptyList(),
     /** Artists to pick from, when nothing was played or picked yet. */
     val artists: List<CatalogArtist>? = null,
     val picked: Set<String> = emptySet(),
@@ -68,7 +90,7 @@ data class OnlineHomeState(
 
 /**
  * The Online page: songs YouTube Music suggests from what was
- * listened to lately (or, before that, from artists picked here), a search, and
+ * listened to lately (or, before that, from artists picked here), a search, moods, and
  * playing any of them (which goes on as an online mix). With no connection,
  * the online songs still on the phone. Works with an empty library. Asks nothing online until online mixes are switched on.
  */
@@ -89,12 +111,15 @@ class OnlineHomeViewModel @Inject constructor(
     val state: StateFlow<OnlineHomeState> = _state.asStateFlow()
     private var asking: Job? = null
     private var playing: Job? = null
+    /** Whose similar artists the page has: asked once for each. */
+    private var similarTo: String? = null
 
     init {
         viewModelScope.launch {
             settings.settings.map { it.onlineMixEnabled }.distinctUntilChanged().collect { on ->
                 if (!on) { asking?.cancel(); playing?.cancel() }
                 _state.value = OnlineHomeState(enabled = on)
+                similarTo = null
                 if (on) {
                     refresh()
                     launch { preparer.warmUp() }
@@ -111,9 +136,13 @@ class OnlineHomeViewModel @Inject constructor(
     /** Asked each time the page is shown; the same listening is answered from memory. */
     fun refresh() {
         val s = _state.value
-        if (s.enabled != true || s.results != null || asking?.isActive == true) return
+        if (s.enabled != true || s.results != null || s.mood != null || asking?.isActive == true) return
         ask {
-            val online = keeper.recentlyFinished().map { ListenedSong(it.title, it.artist, OnlineSongs.keyOf(it.uri)?.let(OnlineSongs::videoIdOf)) }
+            val again = keeper.recentlyFinished().mapNotNull { song ->
+                val id = OnlineSongs.keyOf(song.uri)?.let(OnlineSongs::videoIdOf) ?: return@mapNotNull null
+                CatalogTrack(id, song.title, listOf(song.artist), song.album, null, song.durationMs, CatalogKind.SONG, null, null)
+            }
+            val online = again.map { ListenedSong(it.title, it.artist, it.videoId) }
             val local = history.observeRecentlyPlayed(HISTORY).first().map { ListenedSong(it.title, it.artist) }
             // In turns, online first: the two histories don't share a clock.
             val listened = (0 until maxOf(online.size, local.size)).flatMap { listOfNotNull(online.getOrNull(it), local.getOrNull(it)) }
@@ -129,10 +158,21 @@ class OnlineHomeViewModel @Inject constructor(
             val today = Random(System.currentTimeMillis() / DAY_MS)
             val answer = forYou.recommend(listened + picked.shuffled(today).map { ListenedSong("", it) })
             val picks = answer.valueOrNull()
+            val finished = again.groupingBy { it.artist }.eachCount()
+            val most = picks?.mixes?.maxByOrNull { finished[it.artist] ?: 0 }
             settle(answer) { st ->
                 if (picks == null) st
-                else st.copy(recommended = picks.tracks, because = picks.because, becausePicked = listened.none { it.artist == picks.because }, artists = null)
+                else st.copy(recommended = picks.tracks, because = picks.because, becausePicked = listened.none { it.artist == picks.because }, artists = null,
+                    // The mix itself starts with its first song.
+                    mixes = picks.mixes, again = again.take(AGAIN), more = most?.copy(tracks = most.tracks.drop(1).take(MORE)), moreFinished = finished[most?.artist] ?: 0)
             }
+            // Extra: when it can't be had, the page is complete without it.
+            val like = most?.artist ?: return@ask
+            if (similarTo == like) return@ask
+            val similar = catalog.similarArtists(like).valueOrNull() ?: return@ask
+            similarTo = like
+            val known = (listened.map { it.artist } + picked).toSet()
+            _state.update { st -> st.copy(similarArtists = similar.filter { it.name !in known }) }
         }
     }
 
@@ -147,7 +187,37 @@ class OnlineHomeViewModel @Inject constructor(
         _state.update { it.copy(offline = true, ready = ready, message = null, messageFor = null) }
     }
 
-    fun retry() { if (_state.value.query.isBlank()) refresh() else search() }
+    fun retry() = when {
+        _state.value.mood != null -> askMood()
+        _state.value.query.isBlank() -> refresh()
+        else -> search()
+    }
+
+    /** Shows songs for [mood]; the same mood again goes back to the recommendations. */
+    fun onMood(mood: OnlineMood) {
+        if (_state.value.enabled != true) return
+        asking?.cancel()
+        val off = _state.value.mood == mood
+        _state.update { it.copy(mood = if (off) null else mood, query = "", results = null, message = null) }
+        if (off) refresh() else askMood()
+    }
+
+    private fun askMood() {
+        val mood = _state.value.mood ?: return
+        ask {
+            // Another playlist each day.
+            val answer = catalog.moodSongs(mood.catalogName, (System.currentTimeMillis() / DAY_MS).toInt())
+            showFound(answer)
+        }
+    }
+
+    private suspend fun showFound(answer: CatalogResult<List<CatalogTrack>>) {
+        val found = answer.valueOrNull()?.filter { it.playable != false }?.distinctBy { it.videoId }
+        settle(answer, answer.message() ?: R.string.online_nothing_found.takeIf { found.isNullOrEmpty() }) { it.copy(results = found) }
+    }
+
+    /** The songs of [name], as a search would find them. */
+    fun onArtist(name: String) { onQuery(name); search() }
 
     fun playReady(song: Song) {
         val songs = _state.value.ready
@@ -167,7 +237,7 @@ class OnlineHomeViewModel @Inject constructor(
     }
 
     fun onQuery(text: String) {
-        _state.update { it.copy(query = text, results = if (text.isBlank()) null else it.results, message = null) }
+        _state.update { it.copy(query = text, mood = null, results = if (text.isBlank()) null else it.results, message = null) }
         if (text.isBlank()) { asking?.cancel(); refresh() }
     }
 
@@ -176,9 +246,7 @@ class OnlineHomeViewModel @Inject constructor(
         if (query.isEmpty() || _state.value.enabled != true) return
         asking?.cancel()
         ask {
-            val answer = catalog.searchSongs(query, SEARCH_LIMIT)
-            val found = answer.valueOrNull()?.filter { it.playable != false }?.distinctBy { it.videoId }
-            settle(answer, answer.message() ?: R.string.online_nothing_found.takeIf { found.isNullOrEmpty() }) { it.copy(results = found) }
+            showFound(catalog.searchSongs(query, SEARCH_LIMIT))
         }
     }
 
@@ -233,6 +301,8 @@ class OnlineHomeViewModel @Inject constructor(
 
     private companion object {
         const val HISTORY = 10
+        const val AGAIN = 9
+        const val MORE = 10
         const val DAY_MS = 86_400_000L
         /** What the preparer answers with no connection. */
         const val NO_NETWORK = "no network"

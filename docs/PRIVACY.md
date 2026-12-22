@@ -18,8 +18,8 @@ you can remove a phone at any time on the Connect page.
 recognizing a song sends a short sound fingerprint, never the recording, to Shazam;
 Discover and SpotiFLAC search send the artist and song names they look up to Deezer,
 Apple Music and the download providers you choose; online mixes and the
-recommendations on the Online page, once turned on, send YouTube Music the names of songs you
-listened to or of artists you picked there and, with the YouTube engine, fetch the songs and covers from YouTube.
+recommendations on the Online page, once turned on, send YouTube Music the names of songs and
+artists you listened to or picked there, the moods you tap and, with the YouTube engine, fetch the songs and covers from YouTube.
 
 **Contact.** Questions about this policy: open an issue at
 https://github.com/R4duQ/HarmonyApp/issues.

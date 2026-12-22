@@ -71,4 +71,22 @@
         <item quantity="one">Continue with %d artist</item>
         <item quantity="other">Continue with %d artists</item>
     </plurals>
+    <string name="online_mood_calm">Calm</string>
+    <string name="online_mood_focus">Focus</string>
+    <string name="online_mood_energy">Energy</string>
+    <string name="online_mood_happy">Happy</string>
+    <string name="online_mood_workout">Workout</string>
+    <string name="online_mood_sleep">Sleep</string>
+    <string name="online_mixes">Mixes for you</string>
+    <string name="online_mixes_body">From what you play</string>
+    <string name="online_mix_name">%s mix</string>
+    <string name="online_again">Play again</string>
+    <string name="online_again_body">Online songs you played to the end</string>
+    <string name="online_more_like">More like %s</string>
+    <string name="online_artists">Artists you might like</string>
+    <string name="online_artists_body">Close to what you play</string>
+    <plurals name="online_more_finished">
+        <item quantity="one">You finished %d of their songs lately</item>
+        <item quantity="other">You finished %d of their songs lately</item>
+    </plurals>
 </resources>

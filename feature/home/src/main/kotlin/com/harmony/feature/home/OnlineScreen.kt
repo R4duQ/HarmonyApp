@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -47,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -55,6 +58,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -71,10 +75,12 @@ import com.harmony.core.ui.component.isWideWindow
 import com.harmony.core.ui.room.RoomButton
 import com.harmony.core.ui.room.RoomButtonKind
 import com.harmony.core.ui.room.RoomCard
+import com.harmony.core.ui.room.RoomChip
 import com.harmony.core.ui.room.RoomSectionTitle
 import com.harmony.core.ui.room.RoomTopBar
 import com.harmony.core.ui.theme.Room
 import com.harmony.core.ui.theme.RoomType
+import com.harmony.domain.online.ArtistMix
 import com.harmony.domain.online.CatalogArtist
 import com.harmony.domain.online.CatalogTrack
 import com.harmony.domain.playback.OnlineSongs
@@ -89,6 +95,8 @@ class OnlineActions(
     val onStartWithArtists: () -> Unit = {},
     val onRetry: () -> Unit = {},
     val onPlayReady: (Song) -> Unit = {},
+    val onMood: (OnlineMood) -> Unit = {},
+    val onArtist: (String) -> Unit = {},
 )
 
 /** The Online destination (route "online"), wired to [OnlineHomeViewModel]. */
@@ -107,6 +115,7 @@ fun OnlineScreen(
         OnlineActions(
             viewModel::enable, viewModel::onQuery, viewModel::search, viewModel::play,
             viewModel::toggleArtist, viewModel::startWithArtists, viewModel::retry, viewModel::playReady,
+            viewModel::onMood, viewModel::onArtist,
         )
     }
     OnlineContent(state, actions, contentPadding = contentPadding, topActions = topActions)
@@ -115,8 +124,8 @@ fun OnlineScreen(
 private const val PAGE_ROWS = 4
 
 /**
- * Songs from YouTube Music: a search, and Quick picks (four songs a page,
- * swiped sideways) that follow what was listened to. Before anything was, artists
+ * Songs from YouTube Music: a search, moods, and sections that follow what was
+ * listened to, Quick picks (four songs a page, swiped sideways) first. Before anything was, artists
  * to pick; with no connection, the online songs that still play.
  */
 @Composable
@@ -132,7 +141,7 @@ fun OnlineContent(
     val hPad = if (wide) 24.dp else 16.dp
     val bottom = contentPadding.calculateBottomPadding()
     val largeText = LocalDensity.current.fontScale >= 1.5f
-    val picking = state.artists != null && state.results == null && state.recommended.isEmpty() && state.enabled == true && !state.offline
+    val picking = state.artists != null && state.results == null && state.mood == null && state.recommended.isEmpty() && state.enabled == true && !state.offline
     val showStart = picking && state.picked.isNotEmpty()
     Box(modifier.fillMaxSize().background(r.ground)) {
     LazyColumn(
@@ -169,7 +178,13 @@ fun OnlineContent(
 
         item("search") { SearchField(state.query, actions, Modifier.padding(horizontal = hPad).padding(bottom = 8.dp).fillMaxWidth()) }
 
-        val tracks = state.results ?: state.recommended
+        item("moods") {
+            LazyRow(contentPadding = PaddingValues(horizontal = hPad), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(OnlineMood.entries, key = { it.name }) { RoomChip(stringResource(it.label), state.mood == it, { actions.onMood(it) }) }
+            }
+        }
+
+        val tracks = state.results ?: if (state.mood == null) state.recommended else emptyList()
         val status = when {
             state.loading && (tracks.isEmpty() || state.query.isNotBlank()) -> R.string.online_loading
             state.message != null && state.messageFor == null -> state.message
@@ -206,7 +221,9 @@ fun OnlineContent(
         if (state.results != null) {
             items(state.results, key = { it.videoId }) { OnlineSongRow(it, state, actions.onPlay, hPad) }
         } else if (state.recommended.isNotEmpty()) {
+            if (state.mood != null) return@LazyColumn
             item("quick-picks") { QuickPicks(state, actions, hPad, wide) }
+            feed(state, actions, hPad, perRow = if (wide) 6 else if (largeText) 2 else 3)
         }
     }
     if (showStart) {
@@ -260,20 +277,25 @@ private fun ArtistPick(artist: CatalogArtist, picked: Boolean, modifier: Modifie
                 )
             }
         }
-        // Kept off the rounded corners, which would cut a long name's letters.
-        Text(artist.name, Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp), style = RoomType.labelSmall, color = r.ink, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        ArtistName(artist.name)
     }
 }
 
+@Composable
+private fun ArtistName(name: String) = Text(
+    // Kept off the rounded corners, which would cut a long name's letters.
+    name, Modifier.padding(6.dp), style = RoomType.labelSmall, color = Room.ink, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+)
+
 /** A section's name, why it is there, and a button that plays it. */
 @Composable
-private fun SectionHeader(title: String, reason: String?, play: String, onPlay: () -> Unit, modifier: Modifier) {
+private fun SectionHeader(title: String, reason: String?, play: String?, onPlay: () -> Unit, modifier: Modifier) {
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             RoomSectionTitle(title)
             if (reason != null) Text(reason, style = RoomType.bodySmall, color = Room.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        RoomButton(play, onPlay, kind = RoomButtonKind.Tonal, icon = Icons.Rounded.PlayArrow)
+        if (play != null) RoomButton(play, onPlay, kind = RoomButtonKind.Tonal, icon = Icons.Rounded.PlayArrow)
     }
 }
 
@@ -332,6 +354,134 @@ private fun QuickPicks(state: OnlineHomeState, actions: OnlineActions, hPad: Dp,
     }
 }
 
+/** The sections under Quick picks: each only when there is something in it. */
+private fun LazyListScope.feed(state: OnlineHomeState, actions: OnlineActions, hPad: Dp, perRow: Int) {
+    if (state.mixes.isNotEmpty()) item("mixes") {
+        Section(stringResource(R.string.online_mixes), stringResource(R.string.online_mixes_body), state, state.mixes.map { it.tracks.first() }, hPad) {
+            LazyRow(contentPadding = PaddingValues(horizontal = hPad), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(state.mixes, key = { it.artist }) { MixCard(it, state, actions.onPlay) }
+            }
+        }
+    }
+    if (state.again.isNotEmpty()) item("again") {
+        Section(stringResource(R.string.online_again), stringResource(R.string.online_again_body), state, state.again, hPad) {
+            Column(Modifier.padding(horizontal = hPad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                state.again.chunked(perRow).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { track ->
+                            CoverCard(track, state, Modifier.weight(1f).aspectRatio(1f), 12.dp, { actions.onPlay(track) }) {
+                                Text(
+                                    track.title, Modifier.align(Alignment.BottomStart).padding(10.dp),
+                                    style = RoomType.labelSmall, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
+    }
+    val more = state.more?.takeIf { it.tracks.isNotEmpty() }
+    if (more != null) item("more") {
+        val finished = if (state.moreFinished > 1) pluralStringResource(R.plurals.online_more_finished, state.moreFinished, state.moreFinished) else null
+        Section(stringResource(R.string.online_more_like, more.artist), finished, state, more.tracks, hPad) {
+            LazyRow(contentPadding = PaddingValues(horizontal = hPad), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(more.tracks, key = { it.videoId }) { track ->
+                    Column(
+                        Modifier.width(148.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { actions.onPlay(track) },
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        SongCover(track.videoId, Modifier.fillMaxWidth().aspectRatio(1f), 12.dp, state.preparing == track.videoId, large = true)
+                        Text(track.title, Modifier.padding(top = 6.dp), style = RoomType.title, color = Room.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(track.artist, Modifier.padding(bottom = 6.dp), style = RoomType.bodySmall, color = Room.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+    if (state.similarArtists.isNotEmpty()) item("artists") {
+        Section(stringResource(R.string.online_artists), stringResource(R.string.online_artists_body), state, emptyList(), hPad) {
+            LazyRow(contentPadding = PaddingValues(horizontal = hPad), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                items(state.similarArtists, key = { it.name }) { artist ->
+                    Column(
+                        Modifier.width(104.dp).clip(RoundedCornerShape(16.dp)).clickable(role = Role.Button) { actions.onArtist(artist.name) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Artwork(artist.imageUrl, null, Modifier.size(104.dp), cornerRadius = 999.dp, fallback = { ArtworkFallback() })
+                        ArtistName(artist.name)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A titled section. Its covers have no room for words, so why one of [tracks] can't play is said under the title. */
+@Composable
+private fun Section(title: String, reason: String?, state: OnlineHomeState, tracks: List<CatalogTrack>, hPad: Dp, content: @Composable () -> Unit) {
+    val problem = state.message?.takeIf { tracks.any { it.videoId == state.messageFor } }
+    Column(Modifier.padding(top = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.padding(horizontal = hPad).semantics { if (problem != null) liveRegion = LiveRegionMode.Polite }) {
+            SectionHeader(title, problem?.let { stringResource(it) } ?: reason, null, {}, Modifier)
+        }
+        content()
+    }
+}
+
+/** A mix: its first song starts it, and songs like it go on. */
+@Composable
+private fun MixCard(mix: ArtistMix, state: OnlineHomeState, onPlay: (CatalogTrack) -> Unit) {
+    val first = mix.tracks.first()
+    CoverCard(first, state, Modifier.size(248.dp, 296.dp), 20.dp, { onPlay(first) }) {
+        Row(Modifier.align(Alignment.BottomStart).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.online_mix_name, mix.artist), style = RoomType.nameM, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    mix.tracks.mapNotNull { it.artists.firstOrNull() }.distinct().take(3).joinToString(", "),
+                    style = RoomType.bodySmall, color = Color.White.copy(alpha = 0.85f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(Icons.Rounded.PlayArrow, null, Modifier.size(48.dp).background(Room.amber, CircleShape).padding(12.dp), tint = Room.onAmber)
+        }
+    }
+}
+
+/** A cover to tap with [words] over it, darkened towards the bottom so they can be read. */
+@Composable
+private fun CoverCard(track: CatalogTrack, state: OnlineHomeState, modifier: Modifier, radius: Dp, onClick: () -> Unit, words: @Composable BoxScope.() -> Unit) {
+    Box(modifier.clip(RoundedCornerShape(radius)).clickable(role = Role.Button, onClick = onClick)) {
+        SongCover(track.videoId, Modifier.fillMaxSize(), radius, preparing = false, large = true)
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.2f to Color.Transparent, 0.5f to Color.Black.copy(alpha = 0.6f), 1f to Color.Black.copy(alpha = 0.85f))))
+        words()
+        if (state.preparing == track.videoId) PreparingOverlay(announce = true)
+    }
+}
+
+@Composable
+private fun BoxScope.PreparingOverlay(announce: Boolean) {
+    val said = stringResource(R.string.online_preparing)
+    Box(
+        Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.55f))
+            .then(if (announce) Modifier.semantics { contentDescription = said; liveRegion = LiveRegionMode.Polite } else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.5.dp)
+    }
+}
+
+/** A song's cover from YouTube: the small one weighs a tenth of the [large] one. */
+@Composable
+private fun SongCover(videoId: String?, modifier: Modifier, radius: Dp, preparing: Boolean, large: Boolean = false) {
+    Box(modifier.clip(RoundedCornerShape(radius)), contentAlignment = Alignment.Center) {
+        Artwork(
+            videoId?.let { "https://i.ytimg.com/vi/$it/${if (large) "hq720" else "mqdefault"}.jpg" },
+            contentDescription = null, modifier = Modifier.fillMaxSize(), cornerRadius = radius, fallback = { ArtworkFallback() },
+        )
+        if (preparing) PreparingOverlay(announce = large)
+    }
+}
+
 /** One song to play. While it is prepared, or when it could not be, the row itself says so. */
 @Composable
 private fun OnlineSongRow(track: CatalogTrack, state: OnlineHomeState, onPlay: (CatalogTrack) -> Unit, hPad: Dp) = SongRow(
@@ -356,20 +506,7 @@ private fun SongRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-            Artwork(
-                videoId?.let { "https://i.ytimg.com/vi/$it/mqdefault.jpg" },
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                cornerRadius = 10.dp,
-                fallback = { ArtworkFallback() },
-            )
-            if (preparing) {
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.5.dp)
-                }
-            }
-        }
+        SongCover(videoId, Modifier.size(56.dp), 10.dp, preparing)
         Column(Modifier.weight(1f)) {
             Text(title, style = RoomType.title, color = r.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val said = if (preparing) R.string.online_preparing else problem

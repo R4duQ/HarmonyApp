@@ -60,6 +60,7 @@ class OnlineHomeViewModelTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
     private var finished = emptyList<Song>()
+    private var radio = emptyList<CatalogTrack>()
     @Volatile private var offline = false
 
     private fun track(id: String, title: String) = CatalogTrack(id, title, listOf("Mira Sol"), null, null, 200_000, CatalogKind.SONG, null, null)
@@ -69,9 +70,15 @@ class OnlineHomeViewModelTest {
         }
         override suspend fun topArtists(): CatalogResult<List<CatalogArtist>> =
             if (offline) CatalogResult.Failed(CatalogFailure.Offline) else CatalogResult.Ok(listOf(CatalogArtist("Mira Sol", null), CatalogArtist("Oda Rivers", null)))
+        override suspend fun similarArtists(name: String): CatalogResult<List<CatalogArtist>> {
+            asked += "like $name"; return CatalogResult.Ok(listOf(CatalogArtist("Oda Rivers", null), CatalogArtist("Ana Verde", null)))
+        }
+        override suspend fun moodSongs(mood: String, pick: Int): CatalogResult<List<CatalogTrack>> {
+            asked += "mood $mood"; return if (offline) CatalogResult.Failed(CatalogFailure.Offline) else CatalogResult.Ok(listOf(track("eeeeeeeeeee", "Slow Light")))
+        }
         override suspend fun radio(videoId: String, limit: Int): CatalogResult<List<CatalogTrack>> {
             if (offline) return CatalogResult.Failed(CatalogFailure.Offline)
-            asked += "radio $videoId"; return CatalogResult.Ok(listOf(track("bbbbbbbbbbb", "Harbour")))
+            asked += "radio $videoId"; return CatalogResult.Ok(radio)
         }
     }
 
@@ -109,6 +116,7 @@ class OnlineHomeViewModelTest {
     private fun vm() = OnlineHomeViewModel(ApplicationProvider.getApplicationContext(), settings, catalog, OnlineForYou(catalog), preparer, keeper, history, library, playback, queue)
 
     @Before fun setUp() {
+        radio = listOf(track("bbbbbbbbbbb", "Harbour"))
         Dispatchers.setMain(UnconfinedTestDispatcher())
         runBlocking { settings.setOnlineArtists(emptyList()) }
     }
@@ -144,6 +152,49 @@ class OnlineHomeViewModelTest {
         assertEquals(listOf("bbbbbbbbbbb"), s.recommended.map { it.videoId })
         assertEquals("Oda Rivers", s.because)
         assertEquals(listOf("radio ccccccccccc"), asked.toList())
+    }
+
+    @Test fun whatWasFinishedMakesTheOtherSections() = runBlocking {
+        settings.setOnlineMixEnabled(true)
+        finished = listOf("Driftwood", "Low Tide").mapIndexed { i, t -> OnlineSongs.song("ccccccccc0$i", "file:///cache/online-mix/ccccccccc0$i.m4a", t, "Oda Rivers", "", 200_000) }
+        radio = (10..39).map { CatalogTrack("bbbbbbbbb$it", "Song $it", listOf("Artist $it"), null, null, 200_000, CatalogKind.SONG, null, null) }
+        val vm = vm()
+        val s = withTimeout(5_000) { vm.state.first { it.similarArtists.isNotEmpty() && !it.loading } }
+        assertEquals(listOf("Driftwood", "Low Tide"), s.again.map { it.title })
+        assertEquals(listOf("Oda Rivers"), s.mixes.map { it.artist })
+        assertEquals("Oda Rivers", s.more!!.artist)
+        assertEquals(2, s.moreFinished)
+        assertEquals("the mix's first song starts the mix", s.mixes[0].tracks[1], s.more!!.tracks[0])
+        assertEquals("not one already listened to", listOf("Ana Verde"), s.similarArtists.map { it.name })
+        vm.refresh()
+        withTimeout(5_000) { vm.state.first { !it.loading } }
+        assertEquals("similar artists are asked once", 1, asked.count { it.startsWith("like") })
+    }
+
+    @Test fun aMoodShowsItsSongsAndGoesBack() = runBlocking {
+        settings.setOnlineMixEnabled(true)
+        finished = listOf(OnlineSongs.song("ccccccccccc", "file:///cache/online-mix/ccccccccccc.m4a", "Driftwood", "Oda Rivers", "", 200_000))
+        val vm = vm()
+        withTimeout(5_000) { vm.state.first { it.recommended.isNotEmpty() && !it.loading } }
+        vm.onMood(OnlineMood.CALM)
+        val calm = withTimeout(5_000) { vm.state.first { it.results != null } }
+        assertEquals(listOf("Slow Light"), calm.results!!.map { it.title })
+        vm.refresh()
+        assertEquals("coming back to the page keeps the mood", OnlineMood.CALM, vm.state.value.mood)
+        vm.onMood(OnlineMood.CALM)
+        assertEquals(null, vm.state.value.mood)
+        assertEquals(null, vm.state.value.results)
+        offline = true
+        vm.onMood(OnlineMood.FOCUS)
+        withTimeout(5_000) { vm.state.first { it.offline && !it.loading } }
+        offline = false
+        vm.retry()
+        val focus = withTimeout(5_000) { vm.state.first { it.results != null } }
+        assertEquals(OnlineMood.FOCUS, focus.mood)
+        assertTrue("mood Focus" in asked)
+        vm.onArtist("Mira Sol")
+        val found = withTimeout(5_000) { vm.state.first { it.results?.firstOrNull()?.title == "Night Ferry" } }
+        assertEquals(null, found.mood)
     }
 
     @Test fun withNothingPlayedPickedArtistsBringTheFirstSongs() = runBlocking {

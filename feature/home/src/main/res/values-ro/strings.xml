@@ -73,4 +73,23 @@
         <item quantity="few">Continuă cu %d artiști</item>
         <item quantity="other">Continuă cu %d de artiști</item>
     </plurals>
+    <string name="online_mood_calm">Calm</string>
+    <string name="online_mood_focus">Concentrare</string>
+    <string name="online_mood_energy">Energie</string>
+    <string name="online_mood_happy">Vesel</string>
+    <string name="online_mood_workout">Antrenament</string>
+    <string name="online_mood_sleep">Somn</string>
+    <string name="online_mixes">Mixuri pentru tine</string>
+    <string name="online_mixes_body">Din ce asculți</string>
+    <string name="online_mix_name">Mix %s</string>
+    <string name="online_again">Ascultă din nou</string>
+    <string name="online_again_body">Melodii online ascultate până la capăt</string>
+    <string name="online_more_like">Asemănătoare cu %s</string>
+    <string name="online_artists">Artiști care ți-ar putea plăcea</string>
+    <string name="online_artists_body">Apropiați de ce asculți</string>
+    <plurals name="online_more_finished">
+        <item quantity="one">Ai terminat recent %d melodie de la ei</item>
+        <item quantity="few">Ai terminat recent %d melodii de la ei</item>
+        <item quantity="other">Ai terminat recent %d de melodii de la ei</item>
+    </plurals>
 </resources>

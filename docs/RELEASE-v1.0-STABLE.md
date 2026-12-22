@@ -4,6 +4,18 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 229 — More on the Online page
+
+Everything from build 228, plus, on Online:
+
+- **Moods**: Calm, Focus, Energy, Happy, Workout and Sleep, each with songs from one of YouTube
+  Music's playlists for it, usually another one each day.
+- **Mixes for you**: one for each artist you played lately, up to three.
+- **Play again**: the online songs you last played to the end.
+- **More like** the artist you finished most lately, and **Artists you might like**, with their
+  photos; tap one to find their songs.
+- **More variety**: recommendations start from different artists, not from one album played through.
+
 ## Build 228 — The Online page
 
 Everything from build 227, plus a fourth tab, Online, between Listen and Library:
