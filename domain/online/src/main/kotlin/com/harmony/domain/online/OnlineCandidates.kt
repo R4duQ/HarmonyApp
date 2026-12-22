@@ -114,6 +114,9 @@ sealed interface ReadyPick {
 /** Getting a recommendation ready through the configured download engine. */
 fun interface CandidatePreparer {
     suspend fun prepare(track: CatalogTrack, onProgress: (Float?) -> Unit): PrepareOutcome
+
+    /** Gets the tools ready ahead, so the first song doesn't wait for them. Never throws for a failure: [prepare] tries again. */
+    suspend fun warmUp() {}
 }
 
 sealed interface PrepareOutcome {

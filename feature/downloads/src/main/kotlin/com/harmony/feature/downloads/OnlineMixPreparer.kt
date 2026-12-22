@@ -227,6 +227,12 @@ class OnlineMixPreparer @Inject constructor(
     }
 
     /** A rule that says "not now", or null. */
+    override suspend fun warmUp() {
+        // Mornye needs none of it, and what holds a song back holds this too (Wi-Fi only, space).
+        if (settings.settings.first().onlineMixLossless || held() != null) return
+        downloads.warmUpYouTube()
+    }
+
     private suspend fun held(): PrepareOutcome? {
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
         val caps = connectivity?.activeNetwork?.let(connectivity::getNetworkCapabilities)

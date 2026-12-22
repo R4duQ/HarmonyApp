@@ -63,6 +63,9 @@ internal class BundledFfmpeg(private val context: Context) {
         throw Failure("FFmpeg couldn't convert this audio on this phone.", attempts.toString())
     }
 
+    /** Unpacks FFmpeg's libraries (done once per install) ahead of the first conversion. */
+    fun warmUp() { prepare() }
+
     @Synchronized
     private fun prepare(): File {
         packagesDir?.let { return it }

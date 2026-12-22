@@ -28,6 +28,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -418,6 +420,7 @@ class MusicDownloadRepository @Inject constructor(
             if (attempt == 2) {
                 workDir.deleteRecursively()
                 workDir.mkdirs()
+                ytdlpCache.deleteRecursively()
                 onProgress(0f, "YouTube changed its protocol. Updating yt-dlp and retrying…")
                 val updateFailure = updateYtDlpNightly(force = true, onProgress = onProgress)
                 if (updateFailure != null) {
@@ -478,8 +481,11 @@ class MusicDownloadRepository @Inject constructor(
         ensureYtDlpReady { _, _ -> }
         val workDir = File(context.cacheDir, "harmony-ytdlp/${UUID.randomUUID()}").apply { mkdirs() }
         try {
-            val source = fetchYouTubeAudio("https://www.youtube.com/watch?v=$videoId", workDir, "bestaudio[ext=m4a]/bestaudio[ext=webm]") { percent, _ ->
-                onProgress(percent / 100f)
+            val (source, cover) = coroutineScope {
+                val cover = async { youTubeCover(videoId) }
+                fetchYouTubeAudio("https://www.youtube.com/watch?v=$videoId", workDir, "bestaudio[ext=m4a]/bestaudio[ext=webm]") { percent, _ ->
+                    onProgress(percent / 100f)
+                } to cover.await()
             }
             val tags = YouTubeAudioTags(track.title, track.artists.joinToString(", "), track.album.orEmpty(), track.year.orEmpty())
             val plain = File(workDir, "harmony-mix.mp4")
@@ -489,7 +495,6 @@ class MusicDownloadRepository @Inject constructor(
                 timeoutMs = YOUTUBE_FLAC_TIMEOUT_MS,
                 succeeded = { plain.length() > 1_024L },
             )
-            val cover = youTubeCover(videoId)
             val tagged = File(workDir, "harmony-mix-tagged.mp4")
             val written = cover != null && Mp4MetadataWriter.rewrite(
                 plain, tagged,
@@ -593,6 +598,8 @@ class MusicDownloadRepository @Inject constructor(
             addOption("-f", format)
             addOption("--fixup", "never")
             addOption("--write-info-json")
+            // Without a folder, youtubedl-android turns yt-dlp's cache off.
+            addOption("--cache-dir", ytdlpCache.absolutePath)
             addOption("--no-write-playlist-metafiles")
             addOption("-o", File(workDir, "$YOUTUBE_SOURCE_NAME.%(ext)s").absolutePath)
         }
@@ -628,6 +635,21 @@ class MusicDownloadRepository @Inject constructor(
             val magic = ByteArray(4)
             file.inputStream().use { it.read(magic) } == 4 && String(magic, Charsets.US_ASCII) == "fLaC"
         }.getOrDefault(false)
+
+    /** yt-dlp started and refreshed, FFmpeg unpacked, before the first song asks for them. */
+    internal suspend fun warmUpYouTube() = withContext(Dispatchers.IO) {
+        try {
+            ensureYtDlpReady { _, _ -> }
+            bundledFfmpeg.warmUp()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            com.harmony.core.common.crash.DiagnosticsLog.error("ONLINE_MIX", "YouTube downloader not ready ahead", e)
+        }
+    }
+
+    /** What yt-dlp worked out about YouTube's player, so each song doesn't work it out again. */
+    private val ytdlpCache get() = File(context.cacheDir, "yt-dlp")
 
     private suspend fun ensureYtDlpReady(
         onProgress: (progressPercent: Float, statusLine: String) -> Unit,

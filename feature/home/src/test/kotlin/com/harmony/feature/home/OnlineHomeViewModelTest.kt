@@ -92,7 +92,13 @@ class OnlineHomeViewModelTest {
         PrepareOutcome.Ready(PreparedAudio("/cache/online-mix/${it.videoId}.m4a", "AAC", null, null, 200_000, 3_000_000, null))
     }
 
-    private fun vm() = OnlineHomeViewModel(settings, catalog, OnlineForYou(catalog), CandidatePreparer { t, _ -> outcome(t) }, keeper, history, library, playback, queue)
+    private val warmed = MutableStateFlow(0)
+    private val preparer = object : CandidatePreparer {
+        override suspend fun prepare(track: CatalogTrack, onProgress: (Float?) -> Unit) = outcome(track)
+        override suspend fun warmUp() { warmed.value++ }
+    }
+
+    private fun vm() = OnlineHomeViewModel(settings, catalog, OnlineForYou(catalog), preparer, keeper, history, library, playback, queue)
 
     @Before fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
     @After fun tearDown() { scope.cancel(); Dispatchers.resetMain() }
@@ -103,6 +109,7 @@ class OnlineHomeViewModelTest {
         withTimeout(5_000) { vm.state.first { it.enabled == false } }
         vm.onQuery("Mira"); vm.search(); vm.refresh()
         assertTrue(asked.isEmpty())
+        assertEquals(0, warmed.value)
     }
 
     @Test fun withAnEmptyLibraryASearchedSongPlaysAndStartsAnOnlineMix() = runBlocking {
@@ -110,6 +117,7 @@ class OnlineHomeViewModelTest {
         val vm = vm()
         withTimeout(5_000) { vm.state.first { it.enabled == true } }
         vm.onQuery("Mira"); vm.search()
+        withTimeout(5_000) { warmed.first { it == 1 } }
         val found = withTimeout(5_000) { vm.state.first { it.results != null } }.results!!
         vm.play(found.single())
         val mix = withTimeout(5_000) { queue.mix.first { it != null } }!!

@@ -4,6 +4,15 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 227 — Online songs get ready sooner
+
+Everything from build 226, plus, for online songs from YouTube:
+
+- **Ready ahead**: with online mixes on, opening Listen starts and updates the YouTube downloader,
+  so the first song doesn't wait for it. Not on mobile data, unless you allowed it.
+- **Less repeated work**: what the downloader learns about YouTube's player is kept between songs.
+- **Covers download alongside the song**, not after it.
+
 ## Build 226 — Less memory for covers
 
 Everything from build 225, plus:

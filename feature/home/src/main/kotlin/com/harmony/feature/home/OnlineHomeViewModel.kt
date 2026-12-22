@@ -73,7 +73,10 @@ class OnlineHomeViewModel @Inject constructor(
             settings.settings.map { it.onlineMixEnabled }.distinctUntilChanged().collect { on ->
                 if (!on) { asking?.cancel(); playing?.cancel() }
                 _state.value = OnlineHomeState(enabled = on)
-                if (on) refresh()
+                if (on) {
+                    refresh()
+                    launch { preparer.warmUp() }
+                }
             }
         }
     }
