@@ -41,14 +41,14 @@ class HomeDesignShots {
         recentAlbums = (0..4).map { HomeAlbum(21L + it, listOf("Harbour Lights", "Soft Machines", "Open Water", "Small Hours", "Field Notes")[it], listOf("Mira Sol", "The Paper Coast", "Juno Park", "Lumen Drive", "Vesna Kay")[it], designCover(it)) },
     )
 
-    private fun render(dark: Boolean, name: String, fontScale: Float = 1f, s: HomeUiState = state) {
+    private fun render(dark: Boolean, name: String, fontScale: Float = 1f, s: HomeUiState = state, online: OnlineHomeState = OnlineHomeState()) {
         rule.mainClock.autoAdvance = false
         rule.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
                 HarmonyTheme(darkTheme = dark, dynamicColors = false, reducedMotion = true) {
                     Box(Modifier.size(392.dp, 850.dp)) {
-                        ListenContent(state = s, actions = ListenActions())
+                        ListenContent(state = s, actions = ListenActions(), online = online)
                     }
                 }
             }
@@ -60,5 +60,12 @@ class HomeDesignShots {
     @Test fun dark() = render(true, "listen-dark")
     @Test fun largeText() = render(true, "listen-dark-font200", fontScale = 2f)
     @Test fun resume() = render(false, "listen-resume", s = state.copy(nowPlaying = null, resumeSong = designSong(1)))
+    @Test fun emptyOnline() = render(
+        true, "listen-empty-online", s = HomeUiState(loaded = true, libraryEmpty = true),
+        online = OnlineHomeState(enabled = true, recommended = listOf(track("aaaaaaaaaaa", "Night Ferry", "Mira Sol"), track("bbbbbbbbbbb", "Driftwood", "Oda Rivers"), track("ccccccccccc", "Open Water", "Juno Park"))),
+    )
+    @Test fun emptyOnlineOff() = render(false, "listen-empty-online-off", s = HomeUiState(loaded = true, libraryEmpty = true), online = OnlineHomeState(enabled = false))
+    private fun track(id: String, title: String, artist: String) =
+        com.harmony.domain.online.CatalogTrack(id, title, listOf(artist), null, null, 200_000, com.harmony.domain.online.CatalogKind.SONG, null, null)
     @Test fun empty() = render(false, "listen-empty", s = HomeUiState(loaded = true, libraryEmpty = true))
 }

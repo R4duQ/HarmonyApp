@@ -7,6 +7,9 @@ import android.util.Log
 import com.harmony.core.common.crash.DiagnosticsLog
 import com.harmony.domain.library.discovery.TrackIdentity
 import com.harmony.domain.library.repository.LibraryRepository
+import com.harmony.domain.online.OnlineForYou
+import com.harmony.domain.online.OnlineCatalog
+import com.harmony.domain.online.CandidatePreparer
 import com.harmony.domain.online.CatalogTrack
 import com.harmony.domain.online.LocalCopies
 import com.harmony.domain.online.OnlineMixCoordinator
@@ -57,9 +60,26 @@ object OnlineMixModule {
     @Singleton
     fun onlineSongKeeper(keeper: OnlineSongKeeperImpl): OnlineSongKeeper = keeper
 
+    /** YouTube Music, for the mixes and for Listen's recommendations. */
+    @Provides
+    @Singleton
+    fun onlineCatalog(): OnlineCatalog = YtMusicClient(
+        UrlConnectionTransport(),
+        location = Locale.getDefault().country.takeIf { it.length == 2 },
+        onError = { what, error -> DiagnosticsLog.error("ONLINE_MIX", what, error) },
+    )
+
+    @Provides
+    @Singleton
+    fun onlineForYou(catalog: OnlineCatalog): OnlineForYou = OnlineForYou(catalog)
+
+    @Provides
+    fun candidatePreparer(preparer: OnlineMixPreparer): CandidatePreparer = preparer
+
     @Provides
     @Singleton
     fun onlineMixFeed(
+        catalog: OnlineCatalog,
         preparer: OnlineMixPreparer,
         local: LibraryLocalCopies,
         fingerprinter: FileFingerprinter,
@@ -67,13 +87,7 @@ object OnlineMixModule {
         guesser: GeminiNanoGuesser,
         engine: com.harmony.feature.downloads.SpotiFlacDownloadEngine,
     ): OnlineMixFeed {
-        val country = Locale.getDefault().country.takeIf { it.length == 2 }
         val transport = UrlConnectionTransport()
-        val catalog = YtMusicClient(
-            transport,
-            location = country,
-            onError = { what, error -> DiagnosticsLog.error("ONLINE_MIX", what, error) },
-        )
         val scope = CoroutineScope(
             SupervisorJob() + Dispatchers.Default +
                 CoroutineExceptionHandler { _, error ->

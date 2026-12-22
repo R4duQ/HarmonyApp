@@ -25,7 +25,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Favorite
@@ -39,6 +42,8 @@ import androidx.compose.material.icons.rounded.SelfImprovement
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -47,7 +52,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
@@ -69,6 +77,7 @@ import com.harmony.core.ui.room.RoomSectionTitle
 import com.harmony.core.ui.room.RoomTopBar
 import com.harmony.core.ui.theme.Room
 import com.harmony.core.ui.theme.RoomType
+import com.harmony.domain.online.CatalogTrack
 
 /**
  * What Listen can do, as plain callbacks, so the screen renders the same in
@@ -88,6 +97,10 @@ class ListenActions(
     val onOpenDiscover: () -> Unit = {},
     val onOpenAdd: () -> Unit = {},
     val onOpenLibrary: () -> Unit = {},
+    val onEnableOnline: () -> Unit = {},
+    val onOnlineQuery: (String) -> Unit = {},
+    val onOnlineSearch: () -> Unit = {},
+    val onPlayOnline: (CatalogTrack) -> Unit = {},
 )
 
 /** The moods Listen offers first, in the listener's words (docs/redesign/06-ux-copy.md §3). */
@@ -135,6 +148,7 @@ fun ListenContent(
     contentPadding: PaddingValues = PaddingValues(0.dp),
     listState: LazyListState = rememberLazyListState(),
     topActions: @Composable RowScope.() -> Unit = {},
+    online: OnlineHomeState = OnlineHomeState(),
 ) {
     val r = Room
     val wide = isWideWindow()
@@ -158,6 +172,8 @@ fun ListenContent(
                     onAction = actions.onOpenAdd,
                 )
             }
+            if (hasResume) item("resume") { ResumeCard(state, actions, Modifier.padding(horizontal = hPad)) }
+            if (online.enabled != null) item("online") { OnlineSection(online, actions, hPad, if (wide) 160.dp else 140.dp) }
             return@LazyColumn
         }
 
@@ -224,6 +240,7 @@ fun ListenContent(
         }
 
         val tileWidth = if (wide) 160.dp else 140.dp
+        if (online.enabled != null) item("online") { OnlineSection(online, actions, hPad, tileWidth) }
         if (state.recentlyPlayed.isNotEmpty()) {
             item("recent") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -308,6 +325,53 @@ fun ListenContent(
                         Text(stringResource(R.string.listen_new_for_you_body), style = RoomType.bodySmall, color = r.muted)
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Online songs for the listener, and the search that starts it all when nothing was played yet. */
+@Composable
+private fun OnlineSection(online: OnlineHomeState, actions: ListenActions, hPad: Dp, tileWidth: Dp) {
+    val r = Room
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        RoomSectionTitle(stringResource(R.string.online_title), Modifier.padding(horizontal = hPad))
+        if (online.enabled != true) {
+            Column(Modifier.padding(horizontal = hPad), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(stringResource(R.string.online_off_body), style = RoomType.bodySmall, color = r.muted)
+                RoomButton(stringResource(R.string.online_turn_on), actions.onEnableOnline, kind = RoomButtonKind.Tonal)
+            }
+            return@Column
+        }
+        OutlinedTextField(
+            value = online.query,
+            onValueChange = actions.onOnlineQuery,
+            modifier = Modifier.padding(horizontal = hPad).fillMaxWidth(),
+            singleLine = true,
+            label = { Text(stringResource(R.string.online_search)) },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { actions.onOnlineSearch() }),
+            trailingIcon = {
+                IconButton(onClick = actions.onOnlineSearch) { Icon(Icons.Rounded.Search, stringResource(R.string.online_search)) }
+            },
+        )
+        val tracks = online.results ?: online.recommended
+        val status = when {
+            online.preparing != null -> R.string.online_preparing
+            online.loading -> R.string.online_loading
+            online.message != null -> online.message
+            tracks.isEmpty() -> R.string.online_start
+            else -> null
+        }
+        if (status != null) {
+            Text(
+                stringResource(status), style = RoomType.bodySmall, color = r.muted,
+                modifier = Modifier.padding(horizontal = hPad).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        LazyRow(contentPadding = PaddingValues(horizontal = hPad), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(tracks, key = { it.videoId }) { track ->
+                CoverTile(track.title, track.artist, "https://i.ytimg.com/vi/${track.videoId}/mqdefault.jpg", tileWidth) { actions.onPlayOnline(track) }
             }
         }
     }

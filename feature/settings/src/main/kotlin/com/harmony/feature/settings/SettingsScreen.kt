@@ -357,7 +357,7 @@ fun SettingsScreen(
                     "you choose to use them.\n\nOnline mixes, when on: if a song's tags aren't enough, " +
                     "a sound fingerprint of 12 seconds of it (never the audio) is sent to Shazam to name it, " +
                     "and its name is searched for on Deezer and YouTube Music; phones with Gemini Nano also " +
-                    "guess from the name with their own AI. With the YouTube engine, the songs and covers come straight from YouTube.",
+                    "guess from the name with their own AI. With the YouTube engine, the songs and covers come straight from YouTube. Listen then also asks YouTube Music for songs like the ones you played lately.",
                 style = T.bodySmall, color = r.muted, modifier = Modifier.padding(horizontal = 16.dp),
             )
         }

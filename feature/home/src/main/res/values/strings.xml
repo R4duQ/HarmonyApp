@@ -41,4 +41,17 @@
         <item quantity="one">%d song</item>
         <item quantity="other">%d songs</item>
     </plurals>
+    <string name="online_title">Online for you</string>
+    <string name="online_off_body">Songs picked from what you listen to, even with nothing downloaded. The names of songs you play are sent to YouTube Music; no account.</string>
+    <string name="online_turn_on">Turn on</string>
+    <string name="online_search">Search a song or artist</string>
+    <string name="online_preparing">Preparing the song…</string>
+    <string name="online_loading">Looking…</string>
+    <string name="online_start">Search for something you like. Recommendations follow what you listen to.</string>
+    <string name="online_nothing_found">Nothing found.</string>
+    <string name="online_offline">No connection. Try again when you are online.</string>
+    <string name="online_unavailable">YouTube Music is not answering right now.</string>
+    <string name="online_song_unavailable">This song is not available. Try another one.</string>
+    <string name="online_needs_wifi">Waiting for Wi-Fi. You can allow mobile data in Settings → Mixes.</string>
+    <string name="online_try_later">Could not prepare this song now. Try again shortly.</string>
 </resources>

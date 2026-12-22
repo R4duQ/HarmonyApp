@@ -17,8 +17,9 @@ you can remove a phone at any time on the Connect page.
 **Phone features that use the internet** (only on Android, and only when you use them):
 recognizing a song sends a short sound fingerprint, never the recording, to Shazam;
 Discover and SpotiFLAC search send the artist and song names they look up to Deezer,
-Apple Music and the download providers you choose; online mixes ask YouTube Music for
-recommendations and, with the YouTube engine, fetch the songs and covers from YouTube.
+Apple Music and the download providers you choose; online mixes and the
+recommendations on Listen, once turned on, send YouTube Music the names of songs you
+listened to and, with the YouTube engine, fetch the songs and covers from YouTube.
 
 **Contact.** Questions about this policy: open an issue at
 https://github.com/R4duQ/HarmonyApp/issues.

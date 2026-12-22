@@ -20,6 +20,8 @@ dependencies {
     implementation(projects.domain.library)
     implementation(projects.domain.playback)
     implementation(projects.domain.shuffle)
+    implementation(projects.domain.online)
+    implementation(projects.core.datastore)
     implementation(libs.hilt.navigation.compose)
     implementation(libs.kotlinx.coroutines.android)
 

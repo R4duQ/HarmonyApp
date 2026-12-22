@@ -37,6 +37,9 @@ interface OnlineSongKeeper {
     /** [song] was played to its end: how many times that has happened now (remembered). */
     suspend fun finished(song: Song): Int
 
+    /** The online songs played to their end lately, newest first (remembered). */
+    suspend fun recentlyFinished(): List<Song> = emptyList()
+
     companion object {
         /** A build or a test without keeping: nothing is ever kept. */
         val NONE: OnlineSongKeeper = object : OnlineSongKeeper {

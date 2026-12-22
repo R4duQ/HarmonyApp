@@ -33,6 +33,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -119,10 +121,25 @@ class OnlineSongKeeperImpl @Inject constructor(
         val videoId = OnlineSongs.keyOf(song.uri)?.let(OnlineSongs::videoIdOf) ?: return@withContext 0
         lock.withLock {
             val count = prefs.getInt(PLAYS + videoId, 0) + 1
-            prefs.edit().putInt(PLAYS + videoId, count).apply()
+            val recent = listOf(song) + readRecent().filter { it.uri != song.uri }
+            val json = JSONArray(recent.take(RECENT_LIMIT).mapNotNull { s ->
+                val id = OnlineSongs.keyOf(s.uri)?.let(OnlineSongs::videoIdOf) ?: return@mapNotNull null
+                JSONObject().put("id", id).put("title", s.title).put("artist", s.artist).put("album", s.album).put("ms", s.durationMs)
+            })
+            prefs.edit().putInt(PLAYS + videoId, count).putString(RECENT, json.toString()).apply()
             count
         }
     }
+
+    override suspend fun recentlyFinished(): List<Song> = withContext(Dispatchers.IO) { readRecent() }
+
+    private fun readRecent(): List<Song> = runCatching {
+        val json = JSONArray(prefs.getString(RECENT, null) ?: return emptyList())
+        (0 until json.length()).map { json.getJSONObject(it) }.map { s ->
+            val id = s.getString("id")
+            OnlineSongs.song(id, "file://" + OnlineSongs.preparedFile(context.cacheDir, id).path, s.getString("title"), s.getString("artist"), s.getString("album"), s.getLong("ms"))
+        }
+    }.getOrDefault(emptyList())
 
     /** Brings the real FLAC of [song] into the online cache. Returns without it only when no source has it. */
     private suspend fun findLossless(videoId: String, song: Song) {
@@ -236,6 +253,8 @@ class OnlineSongKeeperImpl @Inject constructor(
         const val PREFS = "online_keep"
         const val KEPT = "kept:"
         const val PLAYS = "plays:"
+        const val RECENT = "recent"
+        const val RECENT_LIMIT = 30
         const val STAGING = "keep-staging"
         const val LIBRARY_LOOKS = 3
         const val LIBRARY_LOOK_GAP_MS = 1_500L

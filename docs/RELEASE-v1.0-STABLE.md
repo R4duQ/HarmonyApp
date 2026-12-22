@@ -4,6 +4,16 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 225 — Online for you
+
+Everything from build 224, plus, on Listen:
+
+- **Online for you**: songs YouTube Music suggests from what you listened to lately, online or from
+  your library. It works with an empty library too: search a song or an artist to start.
+- **Tap to play**: the song is prepared, plays, and goes on as an online mix of songs like it.
+- **Off until you turn it on**: it follows the online mixes setting, and the names of songs you
+  listened to are sent to YouTube Music only while that is on.
+
 ## Build 224 — Online mixes with their own engine
 
 Everything from build 223, plus, for online mixes:

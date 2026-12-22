@@ -42,4 +42,17 @@
         <item quantity="few">%d melodii</item>
         <item quantity="other">%d de melodii</item>
     </plurals>
+    <string name="online_title">Online pentru tine</string>
+    <string name="online_off_body">Melodii alese după ce asculți, chiar dacă nu ai nimic descărcat. Numele melodiilor ascultate se trimit la YouTube Music; fără cont.</string>
+    <string name="online_turn_on">Activează</string>
+    <string name="online_search">Caută o melodie sau un artist</string>
+    <string name="online_preparing">Se pregătește melodia…</string>
+    <string name="online_loading">Se caută…</string>
+    <string name="online_start">Caută ceva ce îți place. Recomandările vin după ce asculți.</string>
+    <string name="online_nothing_found">Nu am găsit nimic.</string>
+    <string name="online_offline">Fără conexiune. Încearcă din nou când ești online.</string>
+    <string name="online_unavailable">YouTube Music nu răspunde acum.</string>
+    <string name="online_song_unavailable">Melodia nu e disponibilă. Încearcă alta.</string>
+    <string name="online_needs_wifi">Se așteaptă Wi-Fi. Poți permite datele mobile în Setări → Mixuri.</string>
+    <string name="online_try_later">Melodia nu a putut fi pregătită acum. Încearcă din nou puțin mai târziu.</string>
 </resources>
