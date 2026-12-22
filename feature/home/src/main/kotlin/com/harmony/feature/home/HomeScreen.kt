@@ -19,7 +19,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.harmony.core.model.MoodFilter
 import com.harmony.core.model.SmartPlaylistType
@@ -48,15 +47,9 @@ fun HomeScreen(
     contentPadding: PaddingValues = PaddingValues(0.dp),
     topActions: @Composable RowScope.() -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
-    onlineViewModel: OnlineHomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val mixStarting by viewModel.mixStarting.collectAsStateWithLifecycle()
-    val online by onlineViewModel.state.collectAsStateWithLifecycle()
-    LifecycleResumeEffect(onlineViewModel) {
-        onlineViewModel.refresh()
-        onPauseOrDispose {}
-    }
     val message by viewModel.message.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     // Owned by this back-stack entry: returning from an album or another tab
@@ -81,7 +74,7 @@ fun HomeScreen(
             onMood = onApplyMood,
         ),
     )
-    val actions = remember(viewModel, onlineViewModel) {
+    val actions = remember(viewModel) {
         ListenActions(
             onTogglePlayback = viewModel::togglePlayback,
             onResume = viewModel::playRecent,
@@ -98,10 +91,6 @@ fun HomeScreen(
             onOpenDiscover = { nav.value.onOpenDiscover() },
             onOpenAdd = { nav.value.onOpenAdd() },
             onOpenLibrary = { nav.value.onOpenLibrary() },
-            onEnableOnline = onlineViewModel::enable,
-            onOnlineQuery = onlineViewModel::onQuery,
-            onOnlineSearch = onlineViewModel::search,
-            onPlayOnline = onlineViewModel::play,
         )
     }
 
@@ -113,7 +102,6 @@ fun HomeScreen(
             contentPadding = contentPadding,
             listState = listState,
             topActions = topActions,
-            online = online,
         )
         SnackbarHost(
             hostState = snackbarHostState,

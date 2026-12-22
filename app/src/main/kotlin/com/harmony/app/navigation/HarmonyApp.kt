@@ -23,9 +23,11 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.rounded.AddCircle
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
@@ -66,6 +68,7 @@ import com.harmony.feature.discover.navigation.DiscoverRoute
 import com.harmony.feature.discover.ui.DiscoverScreen
 import com.harmony.feature.equalizer.EqualizerScreen
 import com.harmony.feature.home.HomeScreen
+import com.harmony.feature.home.OnlineScreen
 import com.harmony.feature.downloads.DownloadsScreen
 import com.harmony.feature.downloads.AlbumDownloadScreen
 import com.harmony.feature.library.LibraryActionsHost
@@ -103,6 +106,7 @@ object Routes {
     const val PLAYLISTS = "playlists"
     const val EQUALIZER = "equalizer"
     const val HOME = "home"
+    const val ONLINE = "online"
     /** Owned by :feature:discover so the route string lives with the screen. */
     const val DISCOVER = DiscoverRoute.ROUTE
     /** The download sources page; Add hands it a search as `downloads?q=…`. */
@@ -161,7 +165,7 @@ private fun NavGraphBuilder.page(
 private data class TopLevel(val route: String, val item: NavItem)
 
 /**
- * The shell: three destinations (Listen · Library · Add), the pages they open,
+ * The shell: four destinations (Listen · Online · Library · Add), the pages they open,
  * and the dock (the mini player above the navigation bar) floating over the
  * page. Now Playing covers everything and hides the dock.
  *
@@ -187,11 +191,13 @@ fun HarmonyApp(
 
     val topLevel = listOf(
         TopLevel(Routes.HOME, NavItem(stringResource(R.string.nav_listen), Icons.Outlined.Headphones, Icons.Rounded.Headphones)),
+        TopLevel(Routes.ONLINE, NavItem(stringResource(R.string.nav_online), Icons.Outlined.Language, Icons.Rounded.Language)),
         TopLevel(Routes.LIBRARY, NavItem(stringResource(R.string.nav_library), Icons.Outlined.LibraryMusic, Icons.Rounded.LibraryMusic)),
         TopLevel(Routes.ADD, NavItem(stringResource(R.string.nav_add), Icons.Outlined.AddCircleOutline, Icons.Rounded.AddCircle)),
     )
     val glassTabs = listOf(
         GlassTab(stringResource(R.string.nav_listen), GlassGlyph.Listen),
+        GlassTab(stringResource(R.string.nav_online), GlassGlyph.Online),
         GlassTab(stringResource(R.string.nav_library), GlassGlyph.Library),
         GlassTab(stringResource(R.string.nav_add), GlassGlyph.Add),
     )
@@ -306,6 +312,9 @@ fun HarmonyApp(
                         contentPadding = PaddingValues(bottom = chromeHeight),
                         topActions = topActions,
                     )
+                }
+                page(Routes.ONLINE, wideMaxWidth = TabletPageMaxWidth) {
+                    OnlineScreen(contentPadding = PaddingValues(bottom = chromeHeight), topActions = topActions)
                 }
                 page(Routes.LIBRARY, wideMaxWidth = TabletPageMaxWidth) {
                     LibraryScreen(

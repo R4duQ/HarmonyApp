@@ -4,6 +4,18 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 228 — The Online page
+
+Everything from build 227, plus a fourth tab, Online, between Listen and Library:
+
+- **Quick picks**: songs that follow what you listened to, four to a page, with the artist they
+  start from. "Online for you" moved here from Listen.
+- **Search**: a song or an artist, at the top of the page.
+- **The song you tap says how it's going**: that it is being prepared, or why it can't play.
+- **Pick artists** when you haven't played anything yet: the first songs start from them. The
+  artists are YouTube Music's most listened to in your country.
+- **No internet**: the online songs you played that are still on the phone, ready to play.
+
 ## Build 227 — Online songs get ready sooner
 
 Everything from build 226, plus, for online songs from YouTube:

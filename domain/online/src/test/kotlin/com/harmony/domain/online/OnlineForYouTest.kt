@@ -19,7 +19,7 @@ class OnlineForYouTest {
 
     @Test fun nothingListenedAsksNothing() = runTest {
         val catalog = Catalog()
-        assertEquals(CatalogResult.Ok(emptyList<CatalogTrack>()), OnlineForYou(catalog).recommend(emptyList()))
+        assertEquals(CatalogResult.Ok(ForYou(emptyList())), OnlineForYou(catalog).recommend(emptyList()))
         assertEquals(emptyList<String>(), catalog.asked)
     }
 
@@ -34,11 +34,24 @@ class OnlineForYouTest {
             ),
         )
         val forYou = OnlineForYou(catalog) { 0L }
-        val tracks = forYou.recommend(listOf(a, b)).valueOrNull()!!
+        val picks = forYou.recommend(listOf(a, b)).valueOrNull()!!
+        val tracks = picks.tracks
+        assertEquals("Ana", picks.because)
         assertEquals(listOf("b1", "a1", "b3"), tracks.map { it.videoId })
         // The same listening asks once.
         forYou.recommend(listOf(a, b))
         assertEquals(listOf("a", "Bo Two", "b"), catalog.asked)
+    }
+
+    @Test fun aPickedArtistStartsFromASongOfTheirs() = runTest {
+        val catalog = Catalog(
+            found = listOf(track("x", "Bo", "Someone Else"), track("b", "Two", "Bo")),
+            radios = mapOf("b" to CatalogResult.Ok(listOf(track("b1", "Beta", "Di")))),
+        )
+        val picks = OnlineForYou(catalog).recommend(listOf(ListenedSong("", "Bo"))).valueOrNull()!!
+        assertEquals("Bo", picks.because)
+        assertEquals(listOf("b1"), picks.tracks.map { it.videoId })
+        assertEquals(listOf("Bo", "b"), catalog.asked)
     }
 
     @Test fun offlineIsSaidOnlyWhenNothingCame() = runTest {
@@ -47,6 +60,7 @@ class OnlineForYouTest {
         val a = ListenedSong("One", "Ana", "a")
         val b = ListenedSong("Two", "Bo", "b")
         assertEquals(down, OnlineForYou(Catalog(radios = mapOf("a" to down))).recommend(listOf(a)))
-        assertEquals(1, OnlineForYou(Catalog(radios = mapOf("a" to down, "b" to one))).recommend(listOf(a, b)).valueOrNull()?.size)
+        assertEquals(1, OnlineForYou(Catalog(radios = mapOf("a" to down, "b" to one))).recommend(listOf(a, b)).valueOrNull()?.tracks?.size)
+        assertEquals("what gave nothing is not named", "Bo", OnlineForYou(Catalog(radios = mapOf("a" to down, "b" to one))).recommend(listOf(a, b)).valueOrNull()?.because)
     }
 }

@@ -132,22 +132,22 @@ class LiquidGlassNavBarFigmaTest {
         assertTrue("worst %.2f".format(worst), worst < 8.0)
     }
 
-    /** Harmony's own three tabs, in light and dark, in English and with the longest Romanian label. */
+    /** Harmony's own four tabs, in light and dark, in English and with the longest Romanian label, down to a 320 dp phone. */
     @Test fun harmonyTabs() {
         rule.mainClock.autoAdvance = false
         val sets = listOf(
-            listOf("Listen", "Library", "Add"),
-            listOf("Ascultă", "Bibliotecă", "Adaugă"),
+            listOf("Listen", "Online", "Library", "Add"),
+            listOf("Ascultă", "Online", "Bibliotecă", "Adaugă"),
         )
         rule.setContent {
             Column {
                 sets.forEachIndexed { k, names ->
                     for (dark in listOf(false, true)) HarmonyTheme(darkTheme = dark, dynamicColors = false) {
-                        Column(Modifier.size(393.dp, 138.dp).background(com.harmony.core.ui.theme.Room.ground)) {
+                        Column(Modifier.size(if (k == 0) 393.dp else if (dark) 320.dp else 360.dp, 138.dp).background(com.harmony.core.ui.theme.Room.ground)) {
                             Spacer(Modifier.height(16.dp))
                             LiquidGlassNavBar(
-                                listOf(GlassTab(names[0], GlassGlyph.Listen), GlassTab(names[1], GlassGlyph.Library), GlassTab(names[2], GlassGlyph.Add)),
-                                selectedIndex = if (dark) 1 else k * 2, onSelect = {}, gestureInset = 24.dp,
+                                listOf(GlassTab(names[0], GlassGlyph.Listen), GlassTab(names[1], GlassGlyph.Online), GlassTab(names[2], GlassGlyph.Library), GlassTab(names[3], GlassGlyph.Add)),
+                                selectedIndex = if (dark) 2 else 1 + k * 2, onSelect = {}, gestureInset = 24.dp,
                             )
                         }
                     }

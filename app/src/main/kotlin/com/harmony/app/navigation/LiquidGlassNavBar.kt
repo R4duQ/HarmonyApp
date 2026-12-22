@@ -133,6 +133,16 @@ enum class GlassGlyph(internal val strokes: List<GlassStroke>) {
             ),
         ),
     ),
+    Online(
+        listOf(
+            GlassStroke(
+                "M11 2.75C15.56 2.75 19.25 6.44 19.25 11C19.25 15.56 15.56 19.25 11 19.25C6.44 19.25 2.75 15.56 2.75 11C2.75 6.44 6.44 2.75 11 2.75Z" +
+                    "M2.95 11H19.05" +
+                    "M11 2.75C13.2 5 14.35 7.85 14.35 11C14.35 14.15 13.2 17 11 19.25C8.8 17 7.65 14.15 7.65 11C7.65 7.85 8.8 5 11 2.75Z",
+                1.7f, StrokeCap.Butt, StrokeJoin.Round, Rect(2.75f, 2.75f, 19.25f, 19.25f),
+            ),
+        ),
+    ),
     Library(
         listOf(
             // The rear card, then the front one with its note.
@@ -261,6 +271,11 @@ private fun buildSettle(glyph: GlassGlyph): List<Settle> = when (glyph) {
     GlassGlyph.Add -> {
         val scale = keys(floatArrayOf(135f, 290f, 420f), 1.17f, 0.97f, 1f, rest = 1f)
         listOf(Settle(rotate = keys(floatArrayOf(150f, 270f, 400f), 1.082104f, 1.692969f, 1.570796f), scaleX = scale, scaleY = scale))
+    }
+    // The globe turns on its axis and bobs.
+    GlassGlyph.Online -> {
+        val t = floatArrayOf(160f, 310f, 450f)
+        listOf(Settle(scaleX = keys(t, 0.74f, 1.06f, 1f, rest = 1f), shiftY = keys(t, -1.3f, 0.35f, 0f)))
     }
     // The headphones tip, narrow and bob.
     GlassGlyph.Listen -> {
@@ -407,7 +422,7 @@ private val InterMedium = FontFamily(Font(com.harmony.feature.player.R.font.inte
 private const val FRAME_MS = 16f
 
 /**
- * The phone's bottom bar: Listen · Library · Add on the liquid glass of the
+ * The phone's bottom bar: Listen · Online · Library · Add on the liquid glass of the
  * Figma reference. It reaches the bottom of the screen (its 98 dp plus the
  * gesture inset); the notch and its pill sit in its top edge.
  */

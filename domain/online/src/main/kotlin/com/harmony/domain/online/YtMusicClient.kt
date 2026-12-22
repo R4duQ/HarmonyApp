@@ -7,10 +7,12 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.io.IOException
 import java.net.ConnectException
@@ -21,7 +23,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 /**
- * YouTube Music's two anonymous calls Harmony uses, made the way ytmusicapi
+ * YouTube Music's three anonymous calls Harmony uses, made the way ytmusicapi
  * 1.12.3 makes them (`YTMusicBase._send_request`, `SearchMixin.search`,
  * `WatchMixin.get_watch_playlist`), without an account:
  *
@@ -29,7 +31,8 @@ import java.time.format.DateTimeFormatter
  *    (`params = EgWKAQIIAWoMEA4QChADEAQQCRAF`);
  *  - `POST /youtubei/v1/next?alt=json` for the radio (`params = wAEB`,
  *    `playlistId = RDAMVM<videoId>`), then its continuations
- *    (`&ctoken=…&continuation=…`) until [radio]'s limit or [MAX_RADIO_PAGES].
+ *    (`&ctoken=…&continuation=…`) until [radio]'s limit or [MAX_RADIO_PAGES];
+ *  - `POST /youtubei/v1/browse?alt=json` for a country's charts (ytmusicapi `get_charts`).
  *
  * The client context is ytmusicapi's (`WEB_REMIX`, `1.<UTC date>.01.00`,
  * `hl=en`); the visitor id is read once from the home page's `ytcfg`, as
@@ -107,6 +110,15 @@ class YtMusicClient(
             pages++
         }
         return CatalogResult.Ok(tracks.distinctBy { it.videoId }.take(limit))
+    }
+
+    override suspend fun topArtists(): CatalogResult<List<CatalogArtist>> {
+        val body = buildJsonObject {
+            put("browseId", "FEmusic_charts")
+            // ZZ is the catalog's "Global".
+            putJsonObject("formData") { putJsonArray("selectedValues") { add(location ?: "ZZ") } }
+        }
+        return call("browse", body, YtmParsers::topArtists)
     }
 
     private suspend fun <T> call(endpoint: String, body: JsonObject, parse: (JsonObject) -> T): CatalogResult<T> =

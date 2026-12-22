@@ -42,7 +42,7 @@ data class NavItem(val label: String, val icon: ImageVector, val selectedIcon: I
 val NavRailClearance: Dp = 88.dp
 
 /**
- * The bottom bar on a phone: Listen · Library · Add. Each item is a 48 dp+
+ * The bottom bar on a phone: Listen · Online · Library · Add. Each item is a 48 dp+
  * tab with its label always shown; the selected one has a soft amber pill,
  * a filled icon and a semibold amber label.
  */

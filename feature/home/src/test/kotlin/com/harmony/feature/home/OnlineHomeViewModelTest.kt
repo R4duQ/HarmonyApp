@@ -9,6 +9,8 @@ import com.harmony.core.model.Song
 import com.harmony.domain.library.repository.LibraryRepository
 import com.harmony.domain.library.repository.PlaybackHistoryRepository
 import com.harmony.domain.online.CandidatePreparer
+import com.harmony.domain.online.CatalogArtist
+import com.harmony.domain.online.CatalogFailure
 import com.harmony.domain.online.CatalogKind
 import com.harmony.domain.online.CatalogResult
 import com.harmony.domain.online.CatalogTrack
@@ -30,6 +32,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -47,7 +50,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.lang.reflect.Proxy
 
-/** Listen's online section with nothing in the library. */
+/** The Online page with nothing in the library. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -57,13 +60,17 @@ class OnlineHomeViewModelTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
     private var finished = emptyList<Song>()
+    @Volatile private var offline = false
 
     private fun track(id: String, title: String) = CatalogTrack(id, title, listOf("Mira Sol"), null, null, 200_000, CatalogKind.SONG, null, null)
     private val catalog = object : OnlineCatalog {
         override suspend fun searchSongs(query: String, limit: Int): CatalogResult<List<CatalogTrack>> {
             asked += "search $query"; return CatalogResult.Ok(listOf(track("aaaaaaaaaaa", "Night Ferry")))
         }
+        override suspend fun topArtists(): CatalogResult<List<CatalogArtist>> =
+            if (offline) CatalogResult.Failed(CatalogFailure.Offline) else CatalogResult.Ok(listOf(CatalogArtist("Mira Sol", null), CatalogArtist("Oda Rivers", null)))
         override suspend fun radio(videoId: String, limit: Int): CatalogResult<List<CatalogTrack>> {
+            if (offline) return CatalogResult.Failed(CatalogFailure.Offline)
             asked += "radio $videoId"; return CatalogResult.Ok(listOf(track("bbbbbbbbbbb", "Harbour")))
         }
     }
@@ -76,6 +83,7 @@ class OnlineHomeViewModelTest {
     private val playback = fake<PlaybackController> { name, a ->
         when (name) {
             "getPlayerState" -> player
+            "getPlayOutcomes", "getExternalShuffleRequests" -> emptyFlow<Any>()
             "setQueue" -> { @Suppress("UNCHECKED_CAST") player.value = PlayerState(queue = a[0] as List<Song>, queueIndex = 0, currentSong = (a[0] as List<Song>)[0]); Unit }
             else -> Unit
         }
@@ -98,9 +106,12 @@ class OnlineHomeViewModelTest {
         override suspend fun warmUp() { warmed.value++ }
     }
 
-    private fun vm() = OnlineHomeViewModel(settings, catalog, OnlineForYou(catalog), preparer, keeper, history, library, playback, queue)
+    private fun vm() = OnlineHomeViewModel(ApplicationProvider.getApplicationContext(), settings, catalog, OnlineForYou(catalog), preparer, keeper, history, library, playback, queue)
 
-    @Before fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
+    @Before fun setUp() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        runBlocking { settings.setOnlineArtists(emptyList()) }
+    }
     @After fun tearDown() { scope.cancel(); Dispatchers.resetMain() }
 
     @Test fun offAsksNothing() = runBlocking {
@@ -131,7 +142,42 @@ class OnlineHomeViewModelTest {
         val vm = vm()
         val s = withTimeout(5_000) { vm.state.first { it.recommended.isNotEmpty() } }
         assertEquals(listOf("bbbbbbbbbbb"), s.recommended.map { it.videoId })
+        assertEquals("Oda Rivers", s.because)
         assertEquals(listOf("radio ccccccccccc"), asked.toList())
+    }
+
+    @Test fun withNothingPlayedPickedArtistsBringTheFirstSongs() = runBlocking {
+        settings.setOnlineMixEnabled(true)
+        val vm = vm()
+        val s = withTimeout(5_000) { vm.state.first { it.artists != null } }
+        assertEquals(listOf("Mira Sol", "Oda Rivers"), s.artists!!.map { it.name })
+        withTimeout(5_000) { vm.state.first { !it.loading } }
+        vm.toggleArtist("Oda Rivers"); vm.toggleArtist("Mira Sol"); vm.toggleArtist("Oda Rivers")
+        vm.startWithArtists()
+        val picks = withTimeout(5_000) { vm.state.first { it.recommended.isNotEmpty() } }
+        assertEquals("Mira Sol", picks.because)
+        assertTrue(picks.becausePicked)
+        assertEquals(null, picks.artists)
+        assertEquals("remembered", listOf("Mira Sol"), settings.settings.first().onlineArtists)
+    }
+
+    @Test fun withNoConnectionTheSongsStillOnThePhonePlay() = runBlocking {
+        settings.setOnlineMixEnabled(true)
+        offline = true
+        val dir = java.io.File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "online-mix").apply { mkdirs() }
+        val there = java.io.File(dir, "ccccccccccc.m4a").apply { writeText("x") }
+        finished = listOf("ddddddddddd", "ccccccccccc").map { OnlineSongs.song(it, "file://${dir.invariantSeparatorsPath}/$it.m4a", "Song $it", "Oda Rivers", "", 200_000) }
+        val vm = vm()
+        val s = withTimeout(5_000) { vm.state.first { it.offline } }
+        assertEquals("a song whose file is gone is not offered", listOf("Song ccccccccccc"), s.ready.map { it.title })
+        vm.playReady(s.ready.single())
+        withTimeout(5_000) { player.first { it.currentSong?.title == "Song ccccccccccc" } }
+        withTimeout(5_000) { vm.state.first { !it.loading } }
+        offline = false
+        vm.retry()
+        val back = withTimeout(5_000) { vm.state.first { it.recommended.isNotEmpty() } }
+        assertEquals(false, back.offline)
+        there.delete(); Unit
     }
 
     @Test fun aSongThatCannotPlaySaysSoAndLeavesTheQueue() = runBlocking {
@@ -140,7 +186,9 @@ class OnlineHomeViewModelTest {
         val vm = vm()
         withTimeout(5_000) { vm.state.first { it.enabled == true } }
         vm.play(track("aaaaaaaaaaa", "Night Ferry"))
-        assertEquals(R.string.online_needs_wifi, withTimeout(5_000) { vm.state.first { it.message != null } }.message)
+        val said = withTimeout(5_000) { vm.state.first { it.message != null } }
+        assertEquals(R.string.online_needs_wifi, said.message)
+        assertEquals("the song itself says it", "aaaaaaaaaaa", said.messageFor)
         assertEquals(null, player.value.currentSong)
     }
 }

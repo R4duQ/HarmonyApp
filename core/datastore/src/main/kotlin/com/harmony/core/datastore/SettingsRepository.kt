@@ -79,6 +79,8 @@ data class UserSettings(
     val onlineMixLossless: Boolean = false,
     /** Whether an online mix's song played to the end twice is kept in the library by itself. Off by default. */
     val onlineMixAutoKeep: Boolean = false,
+    /** The artists picked on the Online page, for recommendations until enough was played. */
+    val onlineArtists: List<String> = emptyList(),
     /**
      * Songs that have a Dolby Atmos version play from it when this phone has
      * a Dolby decoder. On by default; off plays every song from its own file.
@@ -145,6 +147,7 @@ class SettingsRepository @Inject constructor(
         val ONLINE_MIX_MOBILE = booleanPreferencesKey("online_mix_mobile_data")
         val ONLINE_MIX_LOSSLESS = booleanPreferencesKey("online_mix_lossless")
         val ONLINE_MIX_AUTO_KEEP = booleanPreferencesKey("online_mix_auto_keep")
+        val ONLINE_ARTISTS = stringPreferencesKey("online_artists")
         val DOLBY_PLAYBACK = booleanPreferencesKey("dolby_playback")
         val DOLBY_DOWNLOADS = booleanPreferencesKey("dolby_downloads")
         val SMART_SHUFFLE_STYLE = stringPreferencesKey("smart_shuffle_style_v2")
@@ -185,6 +188,7 @@ class SettingsRepository @Inject constructor(
             onlineMixOnMobileData = p[Keys.ONLINE_MIX_MOBILE] ?: false,
             onlineMixLossless = p[Keys.ONLINE_MIX_LOSSLESS] ?: false,
             onlineMixAutoKeep = p[Keys.ONLINE_MIX_AUTO_KEEP] ?: false,
+            onlineArtists = p[Keys.ONLINE_ARTISTS].orEmpty().lines().filter { it.isNotBlank() },
             dolbyPlayback = p[Keys.DOLBY_PLAYBACK] ?: true,
             dolbyDownloads = p[Keys.DOLBY_DOWNLOADS] ?: false,
         )
@@ -264,6 +268,7 @@ class SettingsRepository @Inject constructor(
     suspend fun setOnlineMixOnMobileData(on: Boolean) = edit { it[Keys.ONLINE_MIX_MOBILE] = on }
     suspend fun setOnlineMixLossless(on: Boolean) = edit { it[Keys.ONLINE_MIX_LOSSLESS] = on }
     suspend fun setOnlineMixAutoKeep(on: Boolean) = edit { it[Keys.ONLINE_MIX_AUTO_KEEP] = on }
+    suspend fun setOnlineArtists(names: List<String>) = edit { it[Keys.ONLINE_ARTISTS] = names.joinToString("\n") }
     suspend fun setDolbyPlayback(on: Boolean) = edit { it[Keys.DOLBY_PLAYBACK] = on }
     suspend fun setDolbyDownloads(on: Boolean) = edit { it[Keys.DOLBY_DOWNLOADS] = on }
     suspend fun setSmartShuffleStyle(style: String) = edit { it[Keys.SMART_SHUFFLE_STYLE] = style }

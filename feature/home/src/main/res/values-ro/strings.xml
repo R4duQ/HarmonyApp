@@ -42,7 +42,10 @@
         <item quantity="few">%d melodii</item>
         <item quantity="other">%d de melodii</item>
     </plurals>
-    <string name="online_title">Online pentru tine</string>
+    <string name="online_title">Online</string>
+    <string name="online_quick_picks">Alese rapid</string>
+    <string name="online_because">Pentru că asculți %s</string>
+    <string name="online_clear">Șterge căutarea</string>
     <string name="online_off_body">Melodii alese după ce asculți, chiar dacă nu ai nimic descărcat. Numele melodiilor ascultate se trimit la YouTube Music; fără cont.</string>
     <string name="online_turn_on">Activează</string>
     <string name="online_search">Caută o melodie sau un artist</string>
@@ -55,4 +58,19 @@
     <string name="online_song_unavailable">Melodia nu e disponibilă. Încearcă alta.</string>
     <string name="online_needs_wifi">Se așteaptă Wi-Fi. Poți permite datele mobile în Setări → Mixuri.</string>
     <string name="online_try_later">Melodia nu a putut fi pregătită acum. Încearcă din nou puțin mai târziu.</string>
+    <string name="online_because_picked">Pentru că ai ales %s</string>
+    <string name="online_pick_artists">Alege artiști care îți plac</string>
+    <string name="online_pick_artists_body">Primele melodii pornesc de la ei. Apoi, Online urmează ce asculți.</string>
+    <string name="online_no_internet">Fără internet</string>
+    <string name="online_no_internet_body">Recomandările noi au nevoie de conexiune. Melodiile de mai jos sunt deja pe telefon.</string>
+    <string name="online_no_internet_empty">Recomandările noi au nevoie de conexiune. Melodiile descărcate sunt în Bibliotecă.</string>
+    <string name="online_retry">Încearcă din nou</string>
+    <string name="online_ready">Gata de redat</string>
+    <string name="online_ready_body">Melodii online ascultate, încă pe telefon</string>
+    <string name="online_play_all">Redă tot</string>
+    <plurals name="online_start_with">
+        <item quantity="one">Continuă cu %d artist</item>
+        <item quantity="few">Continuă cu %d artiști</item>
+        <item quantity="other">Continuă cu %d de artiști</item>
+    </plurals>
 </resources>

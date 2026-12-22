@@ -41,7 +41,10 @@
         <item quantity="one">%d song</item>
         <item quantity="other">%d songs</item>
     </plurals>
-    <string name="online_title">Online for you</string>
+    <string name="online_title">Online</string>
+    <string name="online_quick_picks">Quick picks</string>
+    <string name="online_because">Because you play %s</string>
+    <string name="online_clear">Clear the search</string>
     <string name="online_off_body">Songs picked from what you listen to, even with nothing downloaded. The names of songs you play are sent to YouTube Music; no account.</string>
     <string name="online_turn_on">Turn on</string>
     <string name="online_search">Search a song or artist</string>
@@ -54,4 +57,18 @@
     <string name="online_song_unavailable">This song is not available. Try another one.</string>
     <string name="online_needs_wifi">Waiting for Wi-Fi. You can allow mobile data in Settings → Mixes.</string>
     <string name="online_try_later">Could not prepare this song now. Try again shortly.</string>
+    <string name="online_because_picked">Because you picked %s</string>
+    <string name="online_pick_artists">Pick artists you like</string>
+    <string name="online_pick_artists_body">Your first songs start from them. After that, Online follows what you play.</string>
+    <string name="online_no_internet">No internet</string>
+    <string name="online_no_internet_body">New recommendations need a connection. The songs below are already on your phone.</string>
+    <string name="online_no_internet_empty">New recommendations need a connection. Your downloaded songs are in Library.</string>
+    <string name="online_retry">Try again</string>
+    <string name="online_ready">Ready to play</string>
+    <string name="online_ready_body">Online songs you played, still on your phone</string>
+    <string name="online_play_all">Play all</string>
+    <plurals name="online_start_with">
+        <item quantity="one">Continue with %d artist</item>
+        <item quantity="other">Continue with %d artists</item>
+    </plurals>
 </resources>

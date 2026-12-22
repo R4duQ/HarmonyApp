@@ -2,8 +2,8 @@ package com.harmony.domain.online
 
 /**
  * The narrow edge between Harmony and an online music catalog: find a song,
- * and get the radio that follows it. Everything Harmony needs from YouTube
- * Music goes through these two calls, so a new catalog version (or another
+ * get the radio that follows it, and the country's top artists. Everything Harmony
+ * needs from YouTube Music goes through these calls, so a new catalog version (or another
  * implementation) changes one class, not the queue.
  *
  * Implementations never throw for a failed request: they say what went
@@ -19,7 +19,13 @@ interface OnlineCatalog {
      * in the catalog's order. The first track is usually [videoId] itself.
      */
     suspend fun radio(videoId: String, limit: Int = 25): CatalogResult<List<CatalogTrack>>
+
+    /** The most listened to artists in the listener's country, for someone to start from. */
+    suspend fun topArtists(): CatalogResult<List<CatalogArtist>> = CatalogResult.Ok(emptyList())
 }
+
+/** An artist and their portrait. */
+data class CatalogArtist(val name: String, val imageUrl: String?)
 
 /**
  * What a result is, as the catalog types it (ytmusicapi's `videoType`). Only

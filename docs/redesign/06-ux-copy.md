@@ -38,7 +38,7 @@ the core actions, as a guide for the translator.
 
 | Element | EN | RO |
 |---|---|---|
-| Bottom bar | Listen · Library · Add | Ascultă · Bibliotecă · Adaugă |
+| Bottom bar | Listen · Online · Library · Add | Ascultă · Online · Bibliotecă · Adaugă |
 | Top bar actions (a11y) | Activity · Sound · Settings | Activitate · Sunet · Setări |
 | Now Playing close | Close player | Închide playerul |
 | Library segments | Songs · Albums · Artists · Playlists | Melodii · Albume · Artiști · Playlisturi |

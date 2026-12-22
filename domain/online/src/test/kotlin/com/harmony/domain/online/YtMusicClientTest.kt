@@ -62,6 +62,17 @@ class YtMusicClientTest {
     private val nov11 = 1_794_398_400_000L // 2026-11-11T12:00:00Z
 
     @Test
+    fun topArtistsAreTheCountrysChartWithLargerPortraits() = runTest {
+        val t = ScriptedTransport(replies = mutableListOf(ok("derived/charts_artists.json")))
+        val artists = (YtMusicClient(t, clock = { nov11 }, location = "RO").topArtists() as CatalogResult.Ok).value
+        assertEquals("the chart's playlists are not artists", listOf("Florin Salam", "Tzanca Uraganu", "Nicolae Guta"), artists.map { it.name })
+        assertTrue(artists.all { it.imageUrl!!.startsWith("https://") && "=w360-h360" in it.imageUrl!! })
+        val post = t.requests.last()
+        assertEquals("https://music.youtube.com/youtubei/v1/browse?alt=json", post.url)
+        assertTrue(""""selectedValues":["RO"]""" in post.body!!.decodeToString())
+    }
+
+    @Test
     fun searchIsTheSongsFilteredCallYtmusicapiMakes() = runTest {
         val t = ScriptedTransport(replies = mutableListOf(ok("derived/search_songs_atv.json")))
         val client = YtMusicClient(t, clock = { nov11 }, location = "RO")

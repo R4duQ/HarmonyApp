@@ -58,7 +58,7 @@ listener's own library and history, with the reason for every pick shown.
 - Playlists with generated covers; Discover in three steps (Preferences,
   Songs, Playlist) with previews; Downloads (albums and tracks); Equalizer
   (graphic, Winamp-style, Clarity Live); Settings.
-- Navigation: Listen · Library · Add, with Activity, Sound and Settings in
+- Navigation: Listen · Online · Library · Add, with Activity, Sound and Settings in
   every top bar (docs/redesign/05-screens-and-flows.md).
 - Light and dark themes are both required.
 

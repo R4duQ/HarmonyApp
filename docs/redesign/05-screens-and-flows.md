@@ -46,7 +46,7 @@ Harmony
 
 | Element | Phone (< 600 dp) | ≥ 600 dp |
 |---|---|---|
-| Destinations | **Bottom bar**: Listen · Library · Add (icon + label, 80 dp tall) | **Navigation rail**, with the same 3 destinations plus Sound and Settings at the bottom |
+| Destinations | **Bottom bar**: Listen · Online · Library · Add (icon + label, 80 dp tall) | **Navigation rail**, with the same 4 destinations plus Sound and Settings at the bottom |
 | Mini player | Floats above the bottom bar: 72 dp tall, 8 dp margins | Docked at the bottom of the content pane |
 | Now Playing | Full screen, slides up from the mini player (shared artwork, `large` 450 ms) | Two-pane: record left, info and queue right |
 | Utilities | **Top app bar** on each destination: `[Activity pill] [Sound] [Settings]` | In the rail |

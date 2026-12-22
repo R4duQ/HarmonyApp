@@ -33,6 +33,7 @@ internal object YtmParsers {
     private val YEAR = Regex("^\\d{4}$")
     private val VIEWS_PREFIX = Regex("^\\D*?[\\s:\\uff1a\\u200e-\\u200f\\u202a-\\u202e]")
     private val LATIN = Regex("[a-zA-Z]")
+    private val IMAGE_SIZE = Regex("=w\\d+-h\\d+")
 
     // -- search(query, filter="songs") ---------------------------------------------------
 
@@ -251,6 +252,22 @@ internal object YtmParsers {
             total += term
         }
         return total
+    }
+
+    // -- charts ---------------------------------------------------------------------------
+
+    /** The artists of a charts page: the shelf's rows that open an artist (its other rows are playlists). */
+    fun topArtists(root: JsonObject): List<CatalogArtist> {
+        val sections = nav(root, "contents", "singleColumnBrowseResultsRenderer", "tabs", 0, "tabRenderer", "content", "sectionListRenderer", "contents") as? JsonArray
+            ?: throw SchemaException("browse.sectionListRenderer")
+        return sections.flatMap { nav(it, "musicCarouselShelfRenderer", "contents") as? JsonArray ?: emptyList() }.mapNotNull { item ->
+            val data = nav(item, MRLIR) as? JsonObject ?: return@mapNotNull null
+            if (browseId(data)?.startsWith("UC") != true) return@mapNotNull null
+            val name = flexText(data, 0, 0)?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val images = nav(data, "thumbnail", "musicThumbnailRenderer", "thumbnail", "thumbnails") as? JsonArray
+            // The address names its size: 120 px is the largest listed, too small for a portrait.
+            CatalogArtist(name, text(nav(images?.lastOrNull(), "url"))?.replace(IMAGE_SIZE, "=w360-h360"))
+        }.distinctBy { it.name }
     }
 
     // -- navigation -----------------------------------------------------------------------
