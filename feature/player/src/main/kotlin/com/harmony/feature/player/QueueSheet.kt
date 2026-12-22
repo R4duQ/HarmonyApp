@@ -1033,7 +1033,7 @@ private fun OnlineMixPanel(
                 ) {
                     CircularProgressIndicator(Modifier.size(12.dp), color = palette.accent, strokeWidth = 1.8.dp)
                     Text(
-                        "Keeping $keptCount/$totalOnline…",
+                        "Downloading $keptCount/$totalOnline…",
                         style = com.harmony.core.ui.theme.RoomType.labelSmall,
                         color = palette.accent,
                         modifier = Modifier.padding(start = 5.dp),
@@ -1041,7 +1041,7 @@ private fun OnlineMixPanel(
                 }
             } else if (unkept > 0) {
                 Text(
-                    if (unkept == 1) "Keep" else "Keep all ($unkept)",
+                    if (unkept == 1) "Download" else "Download all ($unkept)",
                     style = com.harmony.core.ui.theme.RoomType.labelSmall,
                     color = palette.accent,
                     modifier = Modifier
@@ -1213,7 +1213,7 @@ private fun stageLabel(c: OnlineCandidate): String = when (c.stage) {
     CandidateStage.PREPARING -> "Preparing" + (c.progress?.let { " ${(it * 100).toInt()}%" } ?: "…")
     CandidateStage.READY -> "Ready" + (c.detail?.let { " · $it" } ?: "")
     CandidateStage.QUEUED -> "In the queue"
-    CandidateStage.NOT_AVAILABLE -> "Not available lossless"
+    CandidateStage.NOT_AVAILABLE -> "Not available" + (c.detail?.let { " · $it" } ?: "")
     CandidateStage.NOT_VERIFIED -> "Not verified" + (c.detail?.let { " · $it" } ?: "")
     CandidateStage.RETRY_LATER -> (if (c.retryAtMillis != null) "Retrying soon" else "Gave up") +
         (c.detail?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")
@@ -1360,8 +1360,8 @@ private fun Map<String, KeepStatus>.of(song: Song): KeepStatus? =
     OnlineSongs.keyOf(song.uri)?.let(OnlineSongs::videoIdOf)?.let(::get)
 
 /**
- * "Save to library": an online mix's song saved to the library. Its file is
- * already on the phone, so this is a copy, not a download. With [withLabel]
+ * "Download": an online mix's song saved to the library, as real FLAC when a
+ * download source has it. With [withLabel]
  * (the song playing) it is a text button that turns into "In library ✓";
  * in a queue row an icon that turns into a tick. A failure says why to a
  * screen reader and tries again on a tap.
@@ -1369,10 +1369,10 @@ private fun Map<String, KeepStatus>.of(song: Song): KeepStatus? =
 @Composable
 private fun KeepButton(song: Song, status: KeepStatus?, palette: PlayerPalette, onKeep: (Song) -> Unit, withLabel: Boolean = false) {
     val description = when (status) {
-        null -> "Save ${song.title} to your library"
-        KeepStatus.Keeping -> "Saving ${song.title} to your library"
+        null -> "Download ${song.title} to your library, as FLAC when available"
+        KeepStatus.Keeping -> "Downloading ${song.title} to your library"
         is KeepStatus.Kept -> "${song.title} is in your library"
-        is KeepStatus.Failed -> "Not saved: ${status.reason}. Tap to try again"
+        is KeepStatus.Failed -> "Not downloaded: ${status.reason}. Tap to try again"
     }
     val enabled = status == null || status is KeepStatus.Failed
     if (withLabel) {
@@ -1394,10 +1394,10 @@ private fun KeepButton(song: Song, status: KeepStatus?, palette: PlayerPalette, 
             Column(Modifier.padding(start = 5.dp).widthIn(max = 180.dp)) {
                 Text(
                     when (status) {
-                        null -> "Keep"
-                        KeepStatus.Keeping -> "Keeping…"
+                        null -> "Download"
+                        KeepStatus.Keeping -> "Downloading…"
                         is KeepStatus.Kept -> "In your library"
-                        is KeepStatus.Failed -> "Not saved · Try again"
+                        is KeepStatus.Failed -> "Not downloaded · Try again"
                     },
                     style = com.harmony.core.ui.theme.RoomType.labelSmall,
                     color = if (status is KeepStatus.Failed) palette.muted else palette.accent,

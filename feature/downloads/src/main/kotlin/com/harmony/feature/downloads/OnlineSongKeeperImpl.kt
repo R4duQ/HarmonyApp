@@ -10,6 +10,10 @@ import com.harmony.core.model.Song
 import com.harmony.domain.library.discovery.TrackIdentity
 import com.harmony.domain.library.repository.LibraryRepository
 import com.harmony.domain.library.usecase.ScanLibraryUseCase
+import com.harmony.domain.online.CatalogKind
+import com.harmony.domain.online.CatalogTrack
+import com.harmony.domain.online.OnlineMixFeed
+import com.harmony.domain.online.PrepareOutcome
 import com.harmony.domain.playback.KeepStatus
 import com.harmony.domain.playback.OnlineSongKeeper
 import com.harmony.domain.playback.OnlineSongs
@@ -34,8 +38,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Keeps online mix songs: the prepared FLAC in the online cache (tagged by
- * the engine, cover included, as any download) is copied, checked, and
+ * Keeps online mix songs: a mix plays YouTube's audio, so the same recording is
+ * first looked for as real FLAC through the download engine; only when no source
+ * has it is YouTube's own audio kept. The file in the online cache is copied, checked, and
  * published through the download folder like a download the user started;
  * the library scan then adds it, and it is analysed like any song.
  *
@@ -50,6 +55,8 @@ class OnlineSongKeeperImpl @Inject constructor(
     private val records: DownloadRecordDao,
     private val scan: ScanLibraryUseCase,
     private val library: LibraryRepository,
+    private val preparer: dagger.Lazy<OnlineMixPreparer>,
+    private val feed: dagger.Lazy<OnlineMixFeed>,
 ) : OnlineSongKeeper {
     private val prefs by lazy { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
     private val lock = Mutex()
@@ -69,17 +76,22 @@ class OnlineSongKeeperImpl @Inject constructor(
         lock.withLock {
             // Kept before (by hand or by itself), or the library has this recording already.
             (_status.value[videoId] as? KeepStatus.Kept)?.let { kept ->
-                librarySong(kept.uri, song)?.let { return@withLock it }
+                librarySong(kept.uri, song)?.let { return@withContext it }
                 // Saved, and the library hasn't listed it yet: not a second copy.
-                if (stillThere(kept.uri)) return@withLock null
+                if (stillThere(kept.uri)) return@withContext null
             }
+            if (_status.value[videoId] == KeepStatus.Keeping) return@withContext null
             libraryCopyOf(song)?.let { existing ->
                 remember(videoId, existing.uri)
-                return@withLock existing
+                return@withContext existing
             }
             set(videoId, KeepStatus.Keeping)
+        }
+        // Outside the lock: a FLAC download takes a while, and plays to the end are counted under it.
+        run {
             try {
-                val saved = copyIntoLibrary(videoId, song)
+                findLossless(videoId, song)
+                val saved = lock.withLock { copyIntoLibrary(videoId, song) }
                 // Saved either way: a song the library hasn't listed yet is still kept, never copied twice.
                 remember(videoId, saved.library?.uri ?: saved.fileUri)
                 DiagnosticsLog.line("KEEP", "kept video=$videoId inLibrary=${saved.library != null}")
@@ -112,31 +124,50 @@ class OnlineSongKeeperImpl @Inject constructor(
         }
     }
 
+    /** Brings the real FLAC of [song] into the online cache. Returns without it only when no source has it. */
+    private suspend fun findLossless(videoId: String, song: Song) {
+        if (OnlineSongs.fileFor(context.cacheDir, videoId).isFile) return
+        val track = feed.get().state.value.candidates.firstOrNull { it.videoId == videoId }?.track
+            ?: CatalogTrack(videoId, song.title, listOf(song.artist), song.album, null, song.durationMs, CatalogKind.SONG, null, null)
+        val outcome = preparer.get().prepareLossless(track)
+        DiagnosticsLog.line("KEEP", "lossless video=$videoId outcome=${outcome.javaClass.simpleName}")
+        throw KeepException(
+            when (outcome) {
+                is PrepareOutcome.Ready, is PrepareOutcome.NotAvailable, is PrepareOutcome.RejectedAudio -> return
+                // The FLAC may well exist: not settled with a lossy copy, a tap tries again.
+                is PrepareOutcome.NotVerified -> "FLAC: ${outcome.reason}"
+                is PrepareOutcome.TemporaryError -> "FLAC: ${outcome.reason}"
+                is PrepareOutcome.Held -> "FLAC: ${outcome.reason}"
+            },
+        )
+    }
+
     /** A kept file: where it was saved, and the library's song for it once the library lists it. */
     private class Saved(val fileUri: String, val library: Song?)
 
     private suspend fun copyIntoLibrary(videoId: String, song: Song): Saved {
         val downloads = downloadsLazy.get()
-        val source = OnlineSongs.fileFor(context.cacheDir, videoId)
+        val source = OnlineSongs.preparedFile(context.cacheDir, videoId)
         if (!source.isFile) throw KeepException("No longer on the phone: play it in a mix again to save it")
         val staging = File(context.cacheDir, STAGING).apply { mkdirs() }
-        val copy = File(staging, "$videoId.flac")
+        val copy = File(staging, source.name)
         try {
             source.copyTo(copy, overwrite = true)
+            val m4a = copy.extension == "m4a"
             val info = try {
-                downloads.validateStagedFlac(copy)
+                if (m4a) downloads.m4aDurationMs(copy).let { null } else downloads.validateStagedFlac(copy)
             } catch (e: HarmonyDownloadException) {
                 throw KeepException("The file is not whole: ${e.userMessage}")
             }
             val name = listOf(song.artist, song.title).filter { it.isNotBlank() }.joinToString(" - ").ifBlank { videoId }
             // From here on the file is the library's: no cancellation half-way through.
             val saved = withContext(NonCancellable) {
-                val published = downloads.publishStagedFlac(copy, name)
+                val published = if (m4a) downloads.publishStagedM4a(copy, name) else downloads.publishStagedFlac(copy, name)
                 records.upsert(
                     DownloadRecordEntity(
                         uri = published.uri.toString(), title = song.title, artist = song.artist,
-                        source = DownloadSource.SPOTIFLAC.name, provider = "online mix", format = "FLAC",
-                        bitDepth = info.bitDepth, sampleRateHz = info.sampleRateHz, fileSizeBytes = published.sizeBytes,
+                        source = (if (m4a) DownloadSource.YTCONVERTER else DownloadSource.SPOTIFLAC).name, provider = "online mix", format = if (m4a) downloads.m4aCodec(source) else "FLAC",
+                        bitDepth = info?.bitDepth, sampleRateHz = info?.sampleRateHz, fileSizeBytes = published.sizeBytes,
                         downloadedAt = System.currentTimeMillis(), soulseekUsername = null,
                         originalTrackId = OnlineSongs.keyFor(videoId), isrc = null,
                     ),

@@ -28,6 +28,23 @@ internal object OnlineSourceMatch {
             .firstOrNull()
     }
 
+    /** The ordinary YouTube video that is [track]'s recording, by the same rules; its length must be known and agree. */
+    fun pickVideo(track: CatalogTrack, listed: List<YouTubeVideo>): YouTubeVideo? {
+        val want = TrackIdentity.of(track.title, track.artists.firstOrNull().orEmpty())
+        if (want.artist.isBlank() || want.title.isBlank() || track.durationMs == null) return null
+        return listed.firstOrNull { v ->
+            val title = v.title.replace(VIDEO_LABEL, " ").trim()
+            // "Artist - Title", or the title alone on the artist's own channel.
+            val names = listOf(title to v.channel.removeSuffix(" - Topic"), title.substringAfter(" - ") to title.substringBefore(" - "))
+            v.id != track.videoId && v.durationMs > 0 && lengthAgrees(v.durationMs, track.durationMs) && names.any { (name, artist) ->
+                val have = TrackIdentity.of(name, artist)
+                have.artist == want.artist && have.title == want.title && have.versions == want.versions
+            }
+        }
+    }
+
+    private val VIDEO_LABEL = Regex("[(\\[](official|lyrics?|audio|video|visuali[sz]er)\\b[^)\\]]*[)\\]]", RegexOption.IGNORE_CASE)
+
     fun lengthAgrees(actual: Long?, expected: Long?): Boolean =
         actual == null || expected == null || actual <= 0 || expected <= 0 || abs(actual - expected) <= LENGTH_TOLERANCE_MS
 
@@ -59,7 +76,7 @@ internal class OnlineCache(private val dir: File) {
         require(incoming >= 0)
         if (incoming > LIMIT_BYTES) return false
         dir.mkdirs()
-        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".flac") }?.sortedBy { it.lastModified() } ?: return false
+        val files = dir.listFiles { f -> f.isFile && f.extension in EXTENSIONS }?.sortedBy { it.lastModified() } ?: return false
         var used = files.sumOf { it.length() }
         for (f in files) {
             if (used <= LIMIT_BYTES - incoming) break
@@ -98,13 +115,13 @@ internal class OnlineCache(private val dir: File) {
         }
     }
 
-    /** Deletes every cached online FLAC not currently in [inUse]; returns how many files were removed. */
+    /** Deletes every cached online song not currently in [inUse]; returns how many files were removed. */
     @Synchronized
     fun clearUnused(inUse: Set<String>): Int {
-        val files = dir.listFiles { f -> f.isFile && (f.name.endsWith(".flac") || f.name.endsWith(".part")) } ?: return 0
+        val files = dir.listFiles { f -> f.isFile && (f.extension in EXTENSIONS || f.name.endsWith(".part")) } ?: return 0
         var removed = 0
         for (f in files) {
-            val videoId = f.name.removeSuffix(".part").removeSuffix(".flac")
+            val videoId = f.name.substringBefore('.')
             if (videoId in inUse) continue
             if (f.delete()) removed++
         }
@@ -112,6 +129,10 @@ internal class OnlineCache(private val dir: File) {
     }
 
     companion object {
+        private val EXTENSIONS = setOf("flac", "m4a")
         const val LIMIT_BYTES = 1L * 1024 * 1024 * 1024
     }
 }
+
+/** One result of an ordinary YouTube search. */
+internal data class YouTubeVideo(val id: String, val title: String, val channel: String, val durationMs: Long)

@@ -517,7 +517,7 @@ class PlaybackConnection @Inject constructor(
                 if (videoId != null) {
                     val md = c.getMediaItemAt(i).mediaMetadata
                     // The prepared file is where the online cache keeps it (a rebuilt queue has no other address).
-                    val uri = "file://" + OnlineSongs.fileFor(context.cacheDir, videoId).path
+                    val uri = "file://" + OnlineSongs.preparedFile(context.cacheDir, videoId).path
                     songCache[id] = OnlineSongs.song(videoId, uri, md.title?.toString() ?: "", md.artist?.toString() ?: "", md.albumTitle?.toString() ?: "", md.durationMs ?: 0L)
                 }
             }

@@ -75,6 +75,8 @@ data class UserSettings(
     val onlineMixSource: String = "COMBINED",
     /** Whether online mixes may download over mobile data (metered networks); Wi-Fi only by default. */
     val onlineMixOnMobileData: Boolean = false,
+    /** Whether online mixes prepare lossless FLAC through the download engine; off, YouTube's own audio (faster, lossy). */
+    val onlineMixLossless: Boolean = false,
     /** Whether an online mix's song played to the end twice is kept in the library by itself. Off by default. */
     val onlineMixAutoKeep: Boolean = false,
     /**
@@ -141,6 +143,7 @@ class SettingsRepository @Inject constructor(
         val ONLINE_MIX = booleanPreferencesKey("online_mix_enabled")
         val ONLINE_MIX_SOURCE = stringPreferencesKey("online_mix_source")
         val ONLINE_MIX_MOBILE = booleanPreferencesKey("online_mix_mobile_data")
+        val ONLINE_MIX_LOSSLESS = booleanPreferencesKey("online_mix_lossless")
         val ONLINE_MIX_AUTO_KEEP = booleanPreferencesKey("online_mix_auto_keep")
         val DOLBY_PLAYBACK = booleanPreferencesKey("dolby_playback")
         val DOLBY_DOWNLOADS = booleanPreferencesKey("dolby_downloads")
@@ -180,6 +183,7 @@ class SettingsRepository @Inject constructor(
             onlineMixEnabled = p[Keys.ONLINE_MIX] ?: false,
             onlineMixSource = p[Keys.ONLINE_MIX_SOURCE] ?: "COMBINED",
             onlineMixOnMobileData = p[Keys.ONLINE_MIX_MOBILE] ?: false,
+            onlineMixLossless = p[Keys.ONLINE_MIX_LOSSLESS] ?: false,
             onlineMixAutoKeep = p[Keys.ONLINE_MIX_AUTO_KEEP] ?: false,
             dolbyPlayback = p[Keys.DOLBY_PLAYBACK] ?: true,
             dolbyDownloads = p[Keys.DOLBY_DOWNLOADS] ?: false,
@@ -258,6 +262,7 @@ class SettingsRepository @Inject constructor(
     suspend fun setOnlineMixEnabled(on: Boolean) = edit { it[Keys.ONLINE_MIX] = on }
     suspend fun setOnlineMixSource(name: String) = edit { it[Keys.ONLINE_MIX_SOURCE] = name }
     suspend fun setOnlineMixOnMobileData(on: Boolean) = edit { it[Keys.ONLINE_MIX_MOBILE] = on }
+    suspend fun setOnlineMixLossless(on: Boolean) = edit { it[Keys.ONLINE_MIX_LOSSLESS] = on }
     suspend fun setOnlineMixAutoKeep(on: Boolean) = edit { it[Keys.ONLINE_MIX_AUTO_KEEP] = on }
     suspend fun setDolbyPlayback(on: Boolean) = edit { it[Keys.DOLBY_PLAYBACK] = on }
     suspend fun setDolbyDownloads(on: Boolean) = edit { it[Keys.DOLBY_DOWNLOADS] = on }

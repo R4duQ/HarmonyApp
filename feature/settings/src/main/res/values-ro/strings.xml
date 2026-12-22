@@ -36,7 +36,7 @@
     <string name="settings_variety_low">Rămâne aproape</string>
     <string name="settings_variety_high">Se plimbă</string>
     <string name="settings_online">Continuă online (experimental)</string>
-    <string name="settings_online_body">Când se termină melodiile tale, mixurile adaugă melodii recomandate de YouTube Music, din bibliotecă dacă le ai, altfel pregătite ca FLAC fără pierderi. Fără cont. Ce se trimite: vezi Confidențialitate.</string>
+    <string name="settings_online_body">Când se termină melodiile tale, mixurile adaugă melodii recomandate de YouTube Music, din bibliotecă dacă le ai, altfel pregătite online. Fără cont. Ce se trimite: vezi Confidențialitate.</string>
     <string name="settings_mix_source">Mix din</string>
     <string name="settings_mix_library">Bibliotecă</string>
     <string name="settings_mix_combined">Combinat</string>
@@ -44,10 +44,13 @@
     <string name="settings_mix_library_body">Doar melodiile tale. Nu se cere nimic online.</string>
     <string name="settings_mix_combined_body">Biblioteca ta, cu cam o recomandare YouTube Music din trei.</string>
     <string name="settings_mix_online_body">Doar melodii recomandate de YouTube Music; biblioteca doar dacă nu vine niciuna.</string>
+    <string name="settings_mix_engine">Motor Online Mix</string>
+    <string name="settings_mix_youtube_body">Sunetul original din YouTube Music: rapid, cu pierderi. Descărcarea unei melodii caută FLAC-ul autentic.</string>
+    <string name="settings_mix_mornye_body">FLAC prin sursele de descărcare: mai lent, fără pierderi.</string>
     <string name="settings_mobile_data">Folosește datele mobile</string>
     <string name="settings_mobile_data_body">Oprit: melodiile online se pregătesc doar pe Wi-Fi</string>
     <string name="settings_auto_keep">Păstrează melodiile ascultate de două ori</string>
-    <string name="settings_auto_keep_body">O melodie online ascultată până la capăt de două ori intră singură în bibliotecă</string>
+    <string name="settings_auto_keep_body">O melodie online ascultată până la capăt de două ori se descarcă singură în bibliotecă, în FLAC dacă există</string>
     <string name="settings_library">Bibliotecă</string>
     <string name="settings_add_folder">Adaugă un dosar de muzică</string>
     <string name="settings_add_folder_body">Include un stick USB sau alt dosar în bibliotecă</string>

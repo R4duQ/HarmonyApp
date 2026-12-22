@@ -452,6 +452,18 @@ class OnlineMixCoordinatorTest {
         runCurrent()
         assertTrue("continuous buffering for busyGraceMs must cancel preparation", cancelled)
     }
+
+    @Test
+    fun aSongWaitingForVerificationDoesNotStopNewRecommendations() = runTest {
+        val preparer = FakePreparer {
+            if (it.videoId.startsWith("r1")) PrepareOutcome.NotVerified("sign in", blocksQueue = false) else FakePreparer.ready(it)
+        }
+        val (c, catalog, _) = coordinator(preparer = preparer)
+        c.start(key, MixSource.ONLINE, SEED) { emptySet() }
+        repeat(6) { testScheduler.advanceTimeBy(1_000); testScheduler.runCurrent(); c.take(key, 5) }
+        c.stop() // Before the check: a waiting song is retried for as long as the mix lives.
+        assertEquals(2, catalog.radios)
+    }
 }
 
 /** Whatever the platform throws, the online side reports it and the app goes on. */

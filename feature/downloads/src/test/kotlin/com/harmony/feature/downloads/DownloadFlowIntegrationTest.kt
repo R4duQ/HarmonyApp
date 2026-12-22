@@ -127,12 +127,12 @@ class DownloadFlowIntegrationTest {
         repository = MusicDownloadRepository(context) { engine }
     }
 
-    private fun mix(): OnlineMixPreparer {
+    private fun mix(lossless: Boolean = true): OnlineMixPreparer {
         val player = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(PlaybackController::class.java)) { _, method, _ ->
             check(method.name == "getPlayerState")
             MutableStateFlow(PlayerState())
         } as PlaybackController
-        return OnlineMixPreparer(context, { engine }, { repository }, SettingsRepository(context), player, { OnlineMixFeed.NONE })
+        return OnlineMixPreparer(context, { engine }, { repository }, SettingsRepository(context).also { runBlocking { it.setOnlineMixLossless(lossless) } }, player, { OnlineMixFeed.NONE })
     }
 
     /** File-backed Android destination. Records when a new song is made visible. */
@@ -251,6 +251,12 @@ class DownloadFlowIntegrationTest {
         shadowOf(connectivity).setActiveNetworkInfo(null)
         assertTrue(preparer.prepare(track) {} is PrepareOutcome.Ready)
         assertEquals(1, searches)
+    }
+
+    @Test fun aSongDownloadedFromAYouTubeMixIsRealFlac() = runBlocking {
+        connected(ConnectivityManager.TYPE_WIFI)
+        val outcome = mix(lossless = false).prepareLossless(track)
+        assertEquals("FLAC", (outcome as PrepareOutcome.Ready).audio.codec)
     }
 
     @Test fun aMeteredNetworkDefersBeforeAnySearchAndWifiLetsTheMixStart() = runBlocking {

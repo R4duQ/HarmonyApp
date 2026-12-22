@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /** Where keeping an online song stands. */
 sealed interface KeepStatus {
-    /** Being copied into the library. */
+    /** Being looked for as FLAC and copied into the library. */
     data object Keeping : KeepStatus
 
     /** In the library, at [uri]. */
@@ -18,10 +18,9 @@ sealed interface KeepStatus {
 }
 
 /**
- * Keeps a song an online mix prepared ([OnlineSongs]): its file, already
- * downloaded into the online cache (which deletes the oldest files when it is
- * full), is copied into the download folder and added to the library like any
- * download. Nothing is downloaded again.
+ * Keeps a song an online mix prepared ([OnlineSongs]): the same recording as
+ * FLAC when a download source has it, otherwise the file the mix played, is
+ * copied into the download folder and added to the library like any download.
  */
 interface OnlineSongKeeper {
     /** By video id: the songs being kept, kept, or that could not be. Kept ones are remembered. */

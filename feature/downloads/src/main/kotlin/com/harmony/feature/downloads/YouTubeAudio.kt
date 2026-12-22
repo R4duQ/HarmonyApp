@@ -1,5 +1,6 @@
 package com.harmony.feature.downloads
 
+import com.harmony.domain.online.PrepareOutcome
 import java.io.File
 import java.util.Locale
 
@@ -57,14 +58,39 @@ internal object YouTubeAudio {
     }
 
     /** Audio only, re-encoded to FLAC. A lossy source stays lossy inside the FLAC. */
-    fun ffmpegArguments(input: File, output: File, tags: YouTubeAudioTags): List<String> = buildList {
+    fun ffmpegArguments(input: File, output: File, tags: YouTubeAudioTags): List<String> = arguments(input, output, tags, "flac", "flac")
+
+    /** YouTube's own AAC (or Opus) moved into an ordinary M4A, not re-encoded. */
+    fun m4aArguments(input: File, output: File, tags: YouTubeAudioTags): List<String> = arguments(input, output, tags, "copy", "mp4").let { it.dropLast(1) + listOf("-strict", "experimental") + it.last() }
+
+    private fun arguments(input: File, output: File, tags: YouTubeAudioTags, codec: String, format: String): List<String> = buildList {
         addAll(listOf("-v", "error", "-nostdin", "-hide_banner", "-y", "-i", input.absolutePath))
-        addAll(listOf("-map", "0:a:0", "-vn", "-map_metadata", "-1", "-c:a", "flac"))
+        addAll(listOf("-map", "0:a:0", "-vn", "-map_metadata", "-1", "-c:a", codec))
         listOf("title" to tags.title, "artist" to tags.artist, "album" to tags.album, "date" to tags.year)
             .filter { (_, value) -> value.isNotBlank() }
             .forEach { (key, value) -> addAll(listOf("-metadata", "$key=$value")) }
-        addAll(listOf("-f", "flac", output.absolutePath))
+        addAll(listOf("-f", format, output.absolutePath))
     }
+
+    /** What a failed YouTube download means for an online mix. */
+    fun mixOutcome(details: String): PrepareOutcome {
+        val lower = details.lowercase(Locale.ROOT)
+        return when {
+            isOutOfSpace(lower) -> PrepareOutcome.Held("not enough free space")
+            // YouTube is limiting this connection: every song would meet it, so the whole mix waits.
+            "not a bot" in lower || "http error 429" in lower || "too many requests" in lower ||
+                "rate-limited" in lower || "try again later" in lower ->
+                PrepareOutcome.TemporaryError("YouTube is limiting requests", LIMITED_RETRY_MS, blocksQueue = true)
+            UNAVAILABLE_MARKERS.any(lower::contains) -> PrepareOutcome.NotAvailable("not available on YouTube")
+            else -> PrepareOutcome.TemporaryError("YouTube download failed")
+        }
+    }
+
+    private const val LIMITED_RETRY_MS = 15L * 60 * 1000
+    private val UNAVAILABLE_MARKERS = listOf(
+        "video unavailable", "age-restricted", "confirm your age", "members-only", "join this channel", "private video",
+        "available in your country", "geo restrict", "geo-restrict", "requested format is not available", "sign in", "drm protected",
+    )
 
     fun isOutOfSpace(text: String): Boolean {
         val lower = text.lowercase(Locale.ROOT)

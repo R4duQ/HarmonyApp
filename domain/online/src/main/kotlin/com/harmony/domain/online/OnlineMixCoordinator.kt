@@ -505,6 +505,16 @@ class OnlineMixCoordinator(
             val s = _state.value
             val now = clock()
             val readyAhead = s.candidates.count { it.stage == CandidateStage.READY }
+            // More recommendations while some are still left, so the queue never waits for them. A
+            // song waiting for its retry doesn't count; a held one means nothing can be prepared now.
+            val left = s.candidates.count { it.ready || it.stage == CandidateStage.FOUND }
+            val waiting = s.candidates.any { it.stage == CandidateStage.HELD || (it.blocksQueue && it.retryAtMillis != null) }
+            if (left <= lookahead && !waiting && expansions < maxExpansions) {
+                expansions++
+                radioLimit *= 2
+                if (!plan(gen, session, seed, seedId, radioLimit, avoid)) return
+                continue
+            }
             if (readyAhead >= lookahead) { sessionWake.receive(); continue }
             // Wait once if all sources require verification or a pause. When another
             // source answered for this recording it can still supply a different song.
@@ -535,12 +545,6 @@ class OnlineMixCoordinator(
                     }
                 }.minOrNull()
                 val nothingLeft = soonest == null && s.candidates.none { it.ready }
-                if (nothingLeft && expansions < maxExpansions) {
-                    expansions++
-                    radioLimit *= 2
-                    if (!plan(gen, session, seed, seedId, radioLimit, avoid)) return
-                    continue
-                }
                 if (nothingLeft) {
                     apply(gen) { it.copy(radioExhausted = true) }
                     if (s.candidates.isEmpty()) return

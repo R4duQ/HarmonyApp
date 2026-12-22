@@ -155,4 +155,20 @@ class OnlineMixSourcesTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `ordinary YouTube stands in only with the same recording`() {
+        val track = com.harmony.domain.online.CatalogTrack(
+            "aaaaaaaaaaa", "Night Ferry", listOf("Mira Sol"), null, null, 200_000, com.harmony.domain.online.CatalogKind.SONG, null, null,
+        )
+        fun pick(title: String, channel: String, ms: Long = 201_000, id: String = "bbbbbbbbbbb") =
+            OnlineSourceMatch.pickVideo(track, listOf(YouTubeVideo(id, title, channel, ms))) != null
+        org.junit.Assert.assertTrue(pick("Mira Sol - Night Ferry (Official Video)", "SomeLabel"))
+        org.junit.Assert.assertTrue(pick("Night Ferry", "Mira Sol - Topic"))
+        org.junit.Assert.assertFalse(pick("Mira Sol - Night Ferry (Live)", "Mira Sol"))
+        org.junit.Assert.assertFalse(pick("Night Ferry", "Juno Park"))
+        org.junit.Assert.assertFalse(pick("Night Ferry", "Mira Sol - Topic", ms = 260_000))
+        org.junit.Assert.assertFalse(pick("Night Ferry", "Mira Sol - Topic", ms = 0))
+        org.junit.Assert.assertFalse(pick("Night Ferry", "Mira Sol - Topic", id = "aaaaaaaaaaa"))
+    }
 }

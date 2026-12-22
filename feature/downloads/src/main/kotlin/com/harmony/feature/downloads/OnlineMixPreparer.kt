@@ -46,6 +46,10 @@ import kotlin.math.abs
  *     length within [OnlineSourceMatch.LENGTH_TOLERANCE_MS] of the catalog's.
  *     Then it moves into the online cache under its video id.
  *
+ * Unless the user asks for lossless mixes, 2 to 4 are replaced by YouTube's own
+ * audio of the recommended video ([fromYouTube]): lossy, but it needs neither
+ * the engine nor a matching provider.
+ *
  * Each failure keeps its meaning: nothing listed by the providers is
  * "not available"; a provider needing sign-in or verification is "not
  * verified" (nothing confirmed either way); the network, a busy engine or a
@@ -68,20 +72,30 @@ class OnlineMixPreparer @Inject constructor(
     private val engine: SpotiFlacDownloadEngine get() = engineLazy.get()
     private val downloads: MusicDownloadRepository get() = downloadsLazy.get()
 
-    override suspend fun prepare(track: CatalogTrack, onProgress: (Float?) -> Unit): PrepareOutcome = withContext(Dispatchers.IO) {
+    override suspend fun prepare(track: CatalogTrack, onProgress: (Float?) -> Unit): PrepareOutcome =
+        prepare(track, settings.settings.first().onlineMixLossless, onProgress)
+
+    /** The same recording as real FLAC through the download engine, whatever the mix itself uses: for the library. */
+    suspend fun prepareLossless(track: CatalogTrack): PrepareOutcome = prepare(track, lossless = true) {}
+
+    private suspend fun prepare(track: CatalogTrack, lossless: Boolean, onProgress: (Float?) -> Unit): PrepareOutcome = withContext(Dispatchers.IO) {
         inFlight.add(track.videoId)
         try {
-            prepareInternal(track, onProgress)
+            prepareInternal(track, lossless, onProgress)
         } finally {
             inFlight.remove(track.videoId)
         }
     }
 
-    private suspend fun prepareInternal(track: CatalogTrack, onProgress: (Float?) -> Unit): PrepareOutcome = withContext(Dispatchers.IO) {
+    private suspend fun prepareInternal(track: CatalogTrack, lossless: Boolean, onProgress: (Float?) -> Unit): PrepareOutcome = withContext(Dispatchers.IO) {
         val target = OnlineSongs.fileFor(context.cacheDir, track.videoId)
         cached(target, track)?.let { return@withContext PrepareOutcome.Ready(it) }
 
+        val quick = OnlineSongs.fileFor(context.cacheDir, track.videoId, "m4a")
+        if (!lossless) cachedM4a(quick, track)?.let { return@withContext PrepareOutcome.Ready(it) }
+
         held()?.let { return@withContext it }
+        if (!lossless) return@withContext fromYouTube(quick, track, onProgress)
         if (DownloadEngineGate.isBusyForBackground) {
             return@withContext PrepareOutcome.Held(OnlineMixCoordinator.ENGINE_BUSY_DETAIL, BUSY_RETRY_MS)
         }
@@ -143,6 +157,56 @@ class OnlineMixPreparer @Inject constructor(
             SpotiFlacStaging.discardHandedOff(staged)
         }
     }
+
+    /** The song straight from YouTube: its own yt-dlp process, so the user's downloads and this one never wait for each other. */
+    private suspend fun fromYouTube(target: File, track: CatalogTrack, onProgress: (Float?) -> Unit): PrepareOutcome {
+        val recommended = fromVideo(track.videoId, target, track, onProgress)
+        if (recommended !is PrepareOutcome.NotAvailable) return recommended
+        // YouTube Music's own video can't be had: the same recording on ordinary YouTube.
+        val other = try {
+            OnlineSourceMatch.pickVideo(track, downloads.searchYouTube(track))
+        } catch (e: HarmonyDownloadException) {
+            return YouTubeAudio.mixOutcome(e.technicalDetails.orEmpty())
+        } ?: return recommended
+        return fromVideo(other.id, target, track, onProgress)
+    }
+
+    private suspend fun fromVideo(videoId: String, target: File, track: CatalogTrack, onProgress: (Float?) -> Unit): PrepareOutcome = try {
+        downloads.prepareYouTubeM4a(track, videoId, onProgress) { file, durationMs ->
+            if (!OnlineSourceMatch.lengthAgrees(durationMs, track.durationMs)) {
+                return@prepareYouTubeM4a PrepareOutcome.RejectedAudio("length differs by ${abs(durationMs - (track.durationMs ?: 0)) / 1000} s")
+            }
+            if (!withContext(NonCancellable) { cache.store(file, target, inUse()) }) {
+                return@prepareYouTubeM4a PrepareOutcome.Held("online cache is in use")
+            }
+            PrepareOutcome.Ready(m4a(target, durationMs))
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: HarmonyDownloadException) {
+        YouTubeAudio.mixOutcome(e.technicalDetails.orEmpty())
+    } catch (e: BundledFfmpeg.Failure) {
+        YouTubeAudio.mixOutcome(e.details)
+    } catch (_: IOException) {
+        PrepareOutcome.Held("could not write the online cache")
+    }
+
+    private suspend fun cachedM4a(target: File, track: CatalogTrack): PreparedAudio? {
+        if (!target.isFile) return null
+        val durationMs = try {
+            downloads.m4aDurationMs(target)
+        } catch (_: HarmonyDownloadException) {
+            null
+        }
+        if (durationMs == null || !OnlineSourceMatch.lengthAgrees(durationMs, track.durationMs)) {
+            target.delete()
+            return null
+        }
+        target.setLastModified(System.currentTimeMillis())
+        return m4a(target, durationMs)
+    }
+
+    private fun m4a(file: File, durationMs: Long) = PreparedAudio(file.path, downloads.m4aCodec(file), null, null, durationMs, file.length(), null)
 
     /** A file prepared before for this video, still FLAC and of the right length. */
     private suspend fun cached(target: File, track: CatalogTrack): PreparedAudio? {

@@ -1,5 +1,8 @@
 package com.harmony.feature.downloads
 
+import kotlinx.coroutines.runInterruptible
+import android.graphics.BitmapFactory
+import android.graphics.Bitmap
 import com.harmony.domain.library.dolby.DolbyFolders
 import com.harmony.domain.online.CatalogTrack
 import kotlinx.coroutines.ensureActive
@@ -9,6 +12,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.os.Environment
 import android.os.SystemClock
@@ -336,60 +341,7 @@ class MusicDownloadRepository @Inject constructor(
         val workDir = File(context.cacheDir, "harmony-ytdlp/$jobId").apply { mkdirs() }
 
         try {
-            var attempt = 0
-            var lastFailure: Throwable? = null
-
-            while (attempt < 2) {
-                attempt += 1
-                val processId = "harmony-flac-$jobId-$attempt"
-
-                if (attempt == 2) {
-                    workDir.deleteRecursively()
-                    workDir.mkdirs()
-                    onProgress(0f, "YouTube changed its protocol. Updating yt-dlp and retrying…")
-                    val updateFailure = updateYtDlpNightly(force = true, onProgress = onProgress)
-                    if (updateFailure != null) {
-                        throw HarmonyDownloadException(
-                            userMessage = "Harmony couldn't update its YouTube downloader. Check your connection and try again.",
-                            technicalDetails = updateFailure.stackTraceToString().take(MAX_TECHNICAL_DETAILS),
-                            cause = updateFailure,
-                        )
-                    }
-                }
-
-                try {
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    executeYouTubeFlacRequest(
-                        youtubeUrl = youtubeUrl,
-                        workDir = workDir,
-                        processId = processId,
-                        onProgress = onProgress,
-                    )
-                    lastFailure = null
-                    break
-                } catch (e: CancellationException) {
-                    runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
-                    throw e
-                } catch (t: Throwable) {
-                    lastFailure = t
-                    runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    if (attempt >= 2 || !looksLikeYoutubeProtocolFailure(t)) break
-                }
-            }
-
-            if (lastFailure != null) {
-                throw friendlyYoutubeFailure(lastFailure)
-            }
-
-            val source = workDir.listFiles().orEmpty()
-                .filter { it.isFile && it.length() > 0L && it.extension.lowercase() !in NON_AUDIO_EXTENSIONS }
-                .maxByOrNull { it.length() }
-                ?: throw HarmonyDownloadException(
-                    userMessage = "The download finished, but YouTube sent no audio.",
-                    technicalDetails = "No audio file in ${workDir.absolutePath}: " +
-                        workDir.listFiles().orEmpty().joinToString { "${it.name} (${it.length()} B)" },
-                )
+            val source = fetchYouTubeAudio(youtubeUrl, workDir, "bestaudio/best", onProgress)
 
             onProgress(96f, "Converting to FLAC…")
             val flac = File(workDir, "harmony-converted.flac")
@@ -449,9 +401,185 @@ class MusicDownloadRepository @Inject constructor(
         }
     }
 
-    private fun executeYouTubeFlacRequest(
+    /** Downloads [format] of a video into [workDir], updating yt-dlp and trying once more when YouTube changed its protocol. */
+    private suspend fun fetchYouTubeAudio(
         youtubeUrl: String,
         workDir: File,
+        format: String,
+        onProgress: (progressPercent: Float, statusLine: String) -> Unit,
+    ): File {
+        var attempt = 0
+        var lastFailure: Throwable? = null
+
+        while (attempt < 2) {
+            attempt += 1
+            val processId = "harmony-flac-${workDir.name}-$attempt"
+
+            if (attempt == 2) {
+                workDir.deleteRecursively()
+                workDir.mkdirs()
+                onProgress(0f, "YouTube changed its protocol. Updating yt-dlp and retrying…")
+                val updateFailure = updateYtDlpNightly(force = true, onProgress = onProgress)
+                if (updateFailure != null) {
+                    throw HarmonyDownloadException(
+                        userMessage = "Harmony couldn't update its YouTube downloader. Check your connection and try again.",
+                        technicalDetails = updateFailure.stackTraceToString().take(MAX_TECHNICAL_DETAILS),
+                        cause = updateFailure,
+                    )
+                }
+            }
+
+            try {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                executeYouTubeFlacRequest(
+                    youtubeUrl = youtubeUrl,
+                    workDir = workDir,
+                    format = format,
+                    processId = processId,
+                    onProgress = onProgress,
+                )
+                lastFailure = null
+                break
+            } catch (e: CancellationException) {
+                runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+                throw e
+            } catch (t: Throwable) {
+                lastFailure = t
+                runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (attempt >= 2 || !looksLikeYoutubeProtocolFailure(t)) break
+            }
+        }
+
+        if (lastFailure != null) {
+            throw friendlyYoutubeFailure(lastFailure)
+        }
+
+        return workDir.listFiles().orEmpty()
+            .filter { it.isFile && it.length() > 0L && it.extension.lowercase() !in NON_AUDIO_EXTENSIONS }
+            .maxByOrNull { it.length() }
+            ?: throw HarmonyDownloadException(
+                userMessage = "The download finished, but YouTube sent no audio.",
+                technicalDetails = "No audio file in ${workDir.absolutePath}: " +
+                    workDir.listFiles().orEmpty().joinToString { "${it.name} (${it.length()} B)" },
+            )
+    }
+
+    /**
+     * An online mix's song straight from YouTube: its own AAC (or Opus, when there is no AAC), not
+     * re-encoded, in an M4A, tagged as the catalog lists it. [onReady] takes the file before it is deleted.
+     */
+    internal suspend fun <T> prepareYouTubeM4a(
+        track: CatalogTrack,
+        videoId: String = track.videoId,
+        onProgress: (Float?) -> Unit,
+        onReady: suspend (file: File, durationMs: Long) -> T,
+    ): T = withContext(Dispatchers.IO) {
+        ensureYtDlpReady { _, _ -> }
+        val workDir = File(context.cacheDir, "harmony-ytdlp/${UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            val source = fetchYouTubeAudio("https://www.youtube.com/watch?v=$videoId", workDir, "bestaudio[ext=m4a]/bestaudio[ext=webm]") { percent, _ ->
+                onProgress(percent / 100f)
+            }
+            val tags = YouTubeAudioTags(track.title, track.artists.joinToString(", "), track.album.orEmpty(), track.year.orEmpty())
+            val plain = File(workDir, "harmony-mix.mp4")
+            bundledFfmpeg.run(
+                arguments = YouTubeAudio.m4aArguments(source, plain, tags),
+                workDir = workDir,
+                timeoutMs = YOUTUBE_FLAC_TIMEOUT_MS,
+                succeeded = { plain.length() > 1_024L },
+            )
+            val cover = youTubeCover(videoId)
+            val tagged = File(workDir, "harmony-mix-tagged.mp4")
+            val written = cover != null && Mp4MetadataWriter.rewrite(
+                plain, tagged,
+                FlacMetadataWriter.Tags(title = tags.title, artist = tags.artist, album = tags.album, date = tags.year), cover,
+            )
+            val file = if (written) tagged else plain
+            onReady(file, m4aDurationMs(file))
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    /** What ordinary YouTube lists for [track]: names and lengths only, nothing is downloaded. */
+    internal suspend fun searchYouTube(track: CatalogTrack): List<YouTubeVideo> = withContext(Dispatchers.IO) {
+        ensureYtDlpReady { _, _ -> }
+        val request = YoutubeDLRequest("ytsearch5:${track.artists.firstOrNull().orEmpty()} ${track.title}").apply {
+            addOption("--flat-playlist")
+            addOption("--dump-json")
+            addOption("--no-update")
+        }
+        val out = try {
+            runInterruptible { YoutubeDL.getInstance().execute(request).out }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw friendlyYoutubeFailure(e)
+        }
+        out.lines().mapNotNull { line ->
+            runCatching {
+                val json = JSONObject(line)
+                YouTubeVideo(json.getString("id"), json.getString("title"), json.optString("channel"), (json.getDouble("duration") * 1000).toLong())
+            }.getOrNull()
+        }
+    }
+
+    /** "AAC" or "Opus", as the prepared file itself says. */
+    internal fun m4aCodec(file: File): String {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            if (extractor.getTrackFormat(0).getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_AUDIO_OPUS) "Opus" else "AAC"
+        } catch (_: Exception) {
+            "AAC"
+        } finally {
+            extractor.release()
+        }
+    }
+
+    /** Length of a prepared M4A; throws when Android can't read the file. */
+    internal suspend fun m4aDurationMs(file: File): Long = withContext(Dispatchers.IO) {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.takeIf { it > 0L }
+                ?: throw HarmonyDownloadException("The audio from YouTube has no length.")
+        } catch (e: HarmonyDownloadException) {
+            throw e
+        } catch (e: RuntimeException) {
+            throw HarmonyDownloadException("Android couldn't read the audio from YouTube.", e.stackTraceToString().take(MAX_TECHNICAL_DETAILS), e)
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    /** The video's thumbnail cut to the square cover in its middle, or null: a song plays without it. */
+    private fun youTubeCover(videoId: String): FlacMetadataWriter.Artwork? {
+        for (name in listOf("maxresdefault", "hqdefault")) {
+            val bitmap = runCatching {
+                val connection = URL("https://i.ytimg.com/vi/$videoId/$name.jpg").openConnection() as HttpURLConnection
+                connection.connectTimeout = 10_000
+                connection.readTimeout = 10_000
+                try {
+                    if (connection.responseCode == 200) connection.inputStream.use(BitmapFactory::decodeStream) else null
+                } finally {
+                    connection.disconnect()
+                }
+            }.getOrNull() ?: continue
+            // hqdefault is 4:3 with black bars around the 16:9 picture.
+            val side = minOf(bitmap.height, bitmap.width * 9 / 16)
+            val square = Bitmap.createBitmap(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side)
+            val bytes = java.io.ByteArrayOutputStream().also { square.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
+            return FlacMetadataWriter.Artwork(bytes, "image/jpeg", side, side, 24)
+        }
+        return null
+    }
+
+    private suspend fun executeYouTubeFlacRequest(
+        youtubeUrl: String,
+        workDir: File,
+        format: String,
         processId: String,
         onProgress: (progressPercent: Float, statusLine: String) -> Unit,
     ) {
@@ -462,16 +590,19 @@ class MusicDownloadRepository @Inject constructor(
             addOption("--no-playlist")
             addOption("--no-mtime")
             addOption("--no-update")
-            addOption("-f", "bestaudio/best")
+            addOption("-f", format)
             addOption("--fixup", "never")
             addOption("--write-info-json")
             addOption("--no-write-playlist-metafiles")
             addOption("-o", File(workDir, "$YOUTUBE_SOURCE_NAME.%(ext)s").absolutePath)
         }
 
-        YoutubeDL.getInstance().execute(request, processId) { progress, _, line ->
-            val cleanStatus = compactYtDlpStatus(line.orEmpty(), progress)
-            onProgress(progress.coerceIn(0f, 95f), cleanStatus)
+        // Interruptible, so a cancelled download stops now instead of running to its end.
+        runInterruptible {
+            YoutubeDL.getInstance().execute(request, processId) { progress, _, line ->
+                val cleanStatus = compactYtDlpStatus(line.orEmpty(), progress)
+                onProgress(progress.coerceIn(0f, 95f), cleanStatus)
+            }
         }
     }
 
@@ -707,6 +838,12 @@ class MusicDownloadRepository @Inject constructor(
                 runCatching { SpotiFlacStaging.discardHandedOff(tempFile) }
             }
         }
+
+    /** Saves an online mix's YouTube song (AAC in M4A) through the same download folder. */
+    suspend fun publishStagedM4a(tempFile: File, suggestedFileName: String): ConvertedFlac = withContext(Dispatchers.IO) {
+        val name = sanitizeFileName(suggestedFileName) + ".m4a"
+        ConvertedFlac(publishAudio(tempFile, name, "audio/mp4", "M4A", emptyList()), name, tempFile.length())
+    }
 
     suspend fun validateStagedMp3(file: File): StagedAudioInfo = withContext(Dispatchers.IO) {
         val containerError = verifyMp3Container(file)

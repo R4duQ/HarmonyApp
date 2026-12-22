@@ -32,4 +32,18 @@ class OnlineSongsTest {
         assertNull(OnlineSongs.keyOf("file:///sdcard/Music/online-mix/../x.flac"))
         assertNull(OnlineSongs.videoIdOf("ytm:../../etc"))
     }
+
+    @Test
+    fun aYouTubeM4aIsTheSameSongAndTheLosslessFileComesFirst() {
+        val root = java.nio.file.Files.createTempDirectory("online").toFile()
+        try {
+            val m4a = OnlineSongs.fileFor(root, "ZrOKjDZOtkA", "m4a").apply { parentFile.mkdirs(); writeText("a") }
+            assertEquals("ytm:ZrOKjDZOtkA", OnlineSongs.keyOf("file://" + m4a.invariantSeparatorsPath))
+            assertEquals(m4a, OnlineSongs.preparedFile(root, "ZrOKjDZOtkA"))
+            val flac = OnlineSongs.fileFor(root, "ZrOKjDZOtkA").apply { writeText("b") }
+            assertEquals(flac, OnlineSongs.preparedFile(root, "ZrOKjDZOtkA"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

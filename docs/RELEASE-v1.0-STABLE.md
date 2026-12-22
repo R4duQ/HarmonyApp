@@ -4,6 +4,19 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 224 — Online mixes with their own engine
+
+Everything from build 223, plus, for online mixes:
+
+- **Their own engine**: songs are prepared from YouTube Music in their original AAC or Opus, apart
+  from the download sources, so a mix and your downloads no longer wait for each other. When a
+  video isn't available, the same recording is looked for on ordinary YouTube. This audio is lossy;
+  Settings → Mixes → Online mix engine → Mornye brings back lossless FLAC.
+- **Download gets the FLAC**: Download on a mix's song looks for the same recording as lossless FLAC
+  through the download sources, and saves YouTube's audio only when none of them has it.
+- **No more stalls**: one song waiting for a check no longer stops new recommendations, which are
+  now asked for while songs are still left.
+
 ## Build 223 — Vinyl scrub and Sage & Chalk
 
 Everything from build 222, plus:

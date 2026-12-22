@@ -36,7 +36,7 @@
     <string name="settings_variety_low">Stays close</string>
     <string name="settings_variety_high">Wanders</string>
     <string name="settings_online">Keep going online (experimental)</string>
-    <string name="settings_online_body">When your songs run out, mixes add songs YouTube Music recommends, from your library when you have them, otherwise prepared as lossless FLAC. No account. What is sent: see Privacy.</string>
+    <string name="settings_online_body">When your songs run out, mixes add songs YouTube Music recommends, from your library when you have them, otherwise prepared online. No account. What is sent: see Privacy.</string>
     <string name="settings_mix_source">Mix from</string>
     <string name="settings_mix_library">Library</string>
     <string name="settings_mix_combined">Combined</string>
@@ -44,10 +44,13 @@
     <string name="settings_mix_library_body">Your own songs only. Nothing is asked online.</string>
     <string name="settings_mix_combined_body">Your library, with about one YouTube Music pick in three.</string>
     <string name="settings_mix_online_body">Only songs YouTube Music recommends; your library only if none can come.</string>
+    <string name="settings_mix_engine">Online mix engine</string>
+    <string name="settings_mix_youtube_body">YouTube Music’s own audio: fast, lossy. Download on a song looks for the real FLAC.</string>
+    <string name="settings_mix_mornye_body">FLAC through the download sources: slower, lossless.</string>
     <string name="settings_mobile_data">Use mobile data</string>
     <string name="settings_mobile_data_body">Off: online songs are prepared on Wi-Fi only</string>
     <string name="settings_auto_keep">Keep songs you finish twice</string>
-    <string name="settings_auto_keep_body">An online song you play to the end twice goes into your library by itself</string>
+    <string name="settings_auto_keep_body">An online song you play to the end twice is downloaded into your library by itself, as FLAC when available</string>
     <string name="settings_library">Library</string>
     <string name="settings_add_folder">Add a music folder</string>
     <string name="settings_add_folder_body">Include a USB drive or another folder in your library</string>

@@ -1,5 +1,6 @@
 package com.harmony.feature.downloads
 
+import com.harmony.domain.online.PrepareOutcome
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -86,5 +87,23 @@ class YouTubeAudioTest {
         assertTrue(YouTubeAudio.isOutOfSpace("java.io.IOException: write failed: ENOSPC (No space left on device)"))
         assertTrue(YouTubeAudio.failureMessage("OSError: [Errno 28] No space left on device").contains("storage"))
         assertFalse(YouTubeAudio.isOutOfSpace("HTTP Error 403"))
+    }
+
+    @Test
+    fun `a mix song keeps YouTube's own audio`() {
+        val args = YouTubeAudio.m4aArguments(File("in.m4a"), File("out.mp4"), YouTubeAudioTags("Night Ferry"))
+        assertEquals("copy", args[args.indexOf("-c:a") + 1])
+        assertEquals(listOf("-f", "mp4", "-strict", "experimental", File("out.mp4").absolutePath), args.takeLast(5))
+    }
+
+    @Test
+    fun `a failed mix song is dropped, retried or makes the whole mix wait`() {
+        fun outcome(text: String) = YouTubeAudio.mixOutcome(text)
+        assertEquals(true, outcome("ERROR: Private video. Sign in if you've been granted access") is PrepareOutcome.NotAvailable)
+        assertEquals(true, outcome("ERROR: Requested format is not available") is PrepareOutcome.NotAvailable)
+        assertEquals(true, (outcome("Sign in to confirm you're not a bot") as PrepareOutcome.TemporaryError).blocksQueue)
+        assertEquals(true, (outcome("Video unavailable. This content isn't available, try again later.") as PrepareOutcome.TemporaryError).blocksQueue)
+        assertEquals(false, (outcome("connection reset") as PrepareOutcome.TemporaryError).blocksQueue)
+        assertEquals(true, outcome("write failed: ENOSPC") is PrepareOutcome.Held)
     }
 }
