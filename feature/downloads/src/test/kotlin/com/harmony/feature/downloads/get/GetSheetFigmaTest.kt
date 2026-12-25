@@ -39,12 +39,12 @@ import java.io.File
 class GetSheetFigmaTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
-    private fun render(target: OptionsFor, dark: Boolean, wifiDefault: Boolean = false, onGet: (GetChoice) -> Unit = {}): Bitmap {
+    private fun render(target: OptionsFor, dark: Boolean, wifiDefault: Boolean = false, choices: AlbumChoices = AlbumChoices(edition = "Original · 9 songs"), onGet: (GetChoice) -> Unit = {}): Bitmap {
         rule.mainClock.autoAdvance = false
         rule.setContent {
             HarmonyTheme(darkTheme = dark, dynamicColors = false, reducedMotion = true) {
                 Box(Modifier.width(393.dp).background(Room.surface)) {
-                    GetOptionsContent(target, SpotiFlacOutputFormat.FLAC_HI_RES_96, onGet, wifiDefault = wifiDefault)
+                    GetOptionsContent(target, SpotiFlacOutputFormat.FLAC_HI_RES_96, onGet, wifiDefault = wifiDefault, choices = choices)
                 }
             }
         }
@@ -104,11 +104,32 @@ class GetSheetFigmaTest {
         assertEquals(listOf(true, false), got.map { it.wifiOnly })
     }
 
+    @Test fun choosingSongsAndEditionTakeWhatWasPickedAlong() {
+        val asked = mutableListOf<Pair<String, GetChoice>>()
+        render(OptionsFor.Album(AddSamples.harbourLights), false, choices = AlbumChoices(
+            chosen = 6, edition = "Original · 9 songs", onChooseSongs = { asked += "songs" to it }, onEdition = { asked += "edition" to it },
+        ))
+        rule.mainClock.autoAdvance = true
+        rule.onNodeWithText("6 of 9", useUnmergedTree = true).assertExists()
+        rule.onNodeWithText("Get 6 songs").assertExists()
+        rule.onNodeWithText("CD quality").performClick()
+        rule.onNodeWithText("Choose songs").performClick()
+        rule.onNodeWithText("Edition").performClick()
+        val cd = GetChoice(format = SpotiFlacOutputFormat.FLAC_LOSSLESS)
+        assertEquals(listOf("songs" to cd, "edition" to cd), asked)
+    }
+
+    @Test fun oneEditionHasNoEditionRow() {
+        render(OptionsFor.Album(AddSamples.harbourLights), false, choices = AlbumChoices())
+        rule.onNodeWithText("Edition").assertDoesNotExist()
+        rule.onNodeWithText("All 9 songs", useUnmergedTree = true).assertExists()
+    }
+
     private fun assertClose(delta: FigmaDelta) = assertTrue(delta.toString(), delta.raw < RAW_LIMIT && delta.smooth < SMOOTH_LIMIT)
 
     private companion object {
         const val SONG_TOP = 21
-        const val ALBUM_TOP = 175
+        const val ALBUM_TOP = 79
         const val BUTTON_END = 894
         const val RAW_LIMIT = 9.0
         const val SMOOTH_LIMIT = 4.5

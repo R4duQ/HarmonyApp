@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.harmony.core.model.Song
 import com.harmony.feature.downloads.AlbumEdition
+import com.harmony.feature.downloads.AlbumEditionMatcher
+import com.harmony.feature.downloads.album.AlbumEditions
 import com.harmony.feature.downloads.DownloadSource
 import com.harmony.feature.downloads.SpotiFlacOutputFormat
 import com.harmony.feature.downloads.SpotiFlacSearchCandidate
@@ -54,6 +56,12 @@ interface GetBackend {
     /** The whole edition, the songs the library lacks; how many joined the queue. */
     suspend fun queueAlbum(edition: AlbumEdition, source: DownloadSource, format: SpotiFlacOutputFormat, wifiOnly: Boolean): Int
 }
+
+/** Same recording list, another release: what Get options offers under Edition (R7). */
+internal fun editionsOf(hit: AlbumHit, found: List<AlbumEdition>, library: List<Song>): List<AlbumHit> =
+    AlbumEditions.closestFirst(
+        listOf(hit.edition) + AlbumEditionMatcher.matching(found, hit.edition.title, hit.edition.artist), hit.edition.title,
+    ).map { AlbumHit(it, GetSearch.ownedOf(it, library)) }
 
 private val NoWifiRule = kotlinx.coroutines.flow.MutableStateFlow(false)
 
@@ -115,7 +123,12 @@ data class GetUiState(
     val added: AddedNote? = null,
     val ceiling: SpotiFlacOutputFormat = SpotiFlacOutputFormat.FLAC_HI_RES_96,
     val wifiOnly: Boolean = false,
+    /** Every album found, for the editions of one. */
+    val foundAlbums: List<AlbumEdition> = emptyList(),
+    val library: List<Song> = emptyList(),
 ) {
+    fun editionsOf(hit: AlbumHit): List<AlbumHit> = editionsOf(hit, foundAlbums, library)
+
     /** Text too short to search, and not a link. */
     val tooShort: Boolean get() = text.isNotBlank() && link == null && !GetSearch.searchable(text)
     val nothingFound: Boolean
@@ -335,6 +348,8 @@ class GetViewModel internal constructor(
             rows = rows(jobs, live) + r.askedAlbums.mapValues { (_, n) -> RowState.Queued(n) },
             added = r.added,
             ceiling = ceiling,
+            foundAlbums = r.albums,
+            library = library,
         )
     }
 

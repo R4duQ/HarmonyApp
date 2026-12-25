@@ -70,7 +70,9 @@ import com.harmony.feature.equalizer.EqualizerScreen
 import com.harmony.feature.home.HomeScreen
 import com.harmony.feature.home.OnlineScreen
 import com.harmony.feature.downloads.DownloadsScreen
-import com.harmony.feature.downloads.AlbumDownloadScreen
+import com.harmony.feature.downloads.album.AlbumPageArgs
+import com.harmony.feature.downloads.album.AlbumPageRoute
+import com.harmony.feature.downloads.album.AlbumPageScreen
 import com.harmony.feature.library.LibraryActionsHost
 import com.harmony.feature.library.LibraryActionsViewModel
 import com.harmony.feature.discover.provider.ShflAlbumCatalog
@@ -116,7 +118,7 @@ object Routes {
     const val ADD = "add"
     /** Everything being fetched, in full (the Activity sheet's "See all downloads"). */
     const val ACTIVITY = "downloads_activity"
-    const val ALBUM_DOWNLOAD = "album_download/{discoverId}"
+    const val ALBUM_DOWNLOAD = AlbumPageRoute.PATTERN
     const val SPOTIFY_TRANSFER = "spotify_playlist_transfer"
     const val SETTINGS = "settings"
     const val SOULSEEK_ACCOUNT = "settings/soulseek"
@@ -246,7 +248,7 @@ fun HarmonyApp(
         onCheck = { open(Routes.DOWNLOADS) },
         onConnectSoulseek = { open(Routes.SOULSEEK_ACCOUNT) },
         onOpenPlaylist = { open("playlist/$it") },
-        onOpenAlbum = { open("album_download/${android.net.Uri.encode(it)}") },
+        onOpenAlbum = { open(AlbumPageRoute.of(android.net.Uri.encode(it))) },
         onOpenDiscover = { open(Routes.DISCOVER) },
         onChooseFolder = { open(Routes.SETTINGS) },
     )
@@ -357,6 +359,7 @@ fun HarmonyApp(
                             onComputer = { open(Routes.NOW_PLAYING_PLAY_ON) },
                             onOpenDownloads = { open(Routes.ACTIVITY) },
                             onOpenImport = { open(Routes.SPOTIFY_TRANSFER) },
+                            onChooseSongs = { open(AlbumPageRoute.of(android.net.Uri.encode(it.id), it.choosing, it.choice)) },
                         ),
                         contentPadding = PaddingValues(bottom = chromeHeight),
                         topActions = topActions,
@@ -456,15 +459,26 @@ fun HarmonyApp(
                 }
                 page(
                     Routes.ALBUM_DOWNLOAD,
-                    arguments = listOf(navArgument("discoverId") { type = NavType.StringType }),
+                    arguments = listOf(navArgument(AlbumPageRoute.ID) { type = NavType.StringType }) +
+                        AlbumPageRoute.OPTIONAL.map { navArgument(it) { type = NavType.StringType; nullable = true; defaultValue = null } },
                     wideMaxWidth = TabletPageMaxWidth,
                 ) { entry ->
-                    val id = entry.arguments?.getString("discoverId").orEmpty()
+                    val id = entry.arguments?.getString(AlbumPageRoute.ID).orEmpty()
                     val album = ShflAlbumCatalog.albums.firstOrNull { it.id == id }
-                    AlbumDownloadScreen(id, album?.title ?: "Album", album?.artist.orEmpty(),
+                    val args = remember(entry) {
+                        AlbumPageArgs(
+                            id, album?.title.orEmpty(), album?.artist.orEmpty(), album?.artistAliases.orEmpty(),
+                            choosing = AlbumPageRoute.choosing { entry.arguments?.getString(it) },
+                            choice = AlbumPageRoute.choice { entry.arguments?.getString(it) },
+                        )
+                    }
+                    AlbumPageScreen(
+                        args,
                         onBack = { navController.popIfCurrent(entry) },
-                        onOpenDownloads = { open(Routes.DOWNLOADS) },
-                        onReview = libraryActions::openReview, artistAliases = album?.artistAliases.orEmpty())
+                        onOpenSources = { open(Routes.DOWNLOADS) },
+                        onOpenSoulseek = { open(Routes.SOULSEEK_ACCOUNT) },
+                        onReview = libraryActions::openReview,
+                    )
                 }
                 page(Routes.SETTINGS) { entry ->
                     SettingsScreen(

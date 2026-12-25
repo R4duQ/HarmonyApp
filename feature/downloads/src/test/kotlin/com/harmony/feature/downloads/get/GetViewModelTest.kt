@@ -264,6 +264,19 @@ class GetViewModelTest {
         assertEquals("", vm.state.value.text)
     }
 
+    @Test fun theOtherEditionsOfAnAlbumCountTheirOwnMissingSongs() = runTest {
+        val plain = album("1", "Harbour Lights")
+        val deluxe = album("2", "Harbour Lights (Deluxe Edition)", tracks = 12)
+        backend.albums["harbour"] = listOf(plain, deluxe, album("9", "Another Album"))
+        backend.library.value = listOf(mine(1, "Night Ferry"))
+        val vm = vm()
+        vm.setText("harbour")
+        advanceTimeBy(GetViewModel.DEBOUNCE_MS + 1)
+        runCurrent()
+        val editions = vm.state.value.editionsOf(AlbumHit(plain, 1))
+        assertEquals(listOf("1", "2"), editions.map { it.edition.id })
+    }
+
     private class FakeBackend : GetBackend {
         val songs = mutableMapOf<String, List<SpotiFlacSearchCandidate>>()
         val albums = mutableMapOf<String, List<AlbumEdition>>()

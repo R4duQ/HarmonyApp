@@ -256,10 +256,10 @@ private fun Cover(url: String?, size: Dp) {
 
 /** The line under a title that says where a result stands (Figma ReasonLine). */
 @Composable
-private fun ReasonLine(text: String, icon: ImageVector, color: Color) {
+internal fun ReasonLine(text: String, icon: ImageVector, color: Color, maxLines: Int = 2) {
     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Icon(icon, null, tint = color, modifier = Modifier.padding(top = 1.dp).size(16.dp))
-        Text(text, style = RoomType.caption.copy(lineHeightStyle = FigmaLine), color = color, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(text, style = RoomType.caption.copy(lineHeightStyle = FigmaLine), color = color, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -358,7 +358,7 @@ private fun RowScope.ButtonFace(icon: ImageVector, label: String, color: Color) 
 
 /** The 20 dp progress ring of the Getting button. */
 @Composable
-private fun Ring(fraction: Float) {
+internal fun Ring(fraction: Float) {
     val r = Room
     val track = r.line
     val done = r.amber

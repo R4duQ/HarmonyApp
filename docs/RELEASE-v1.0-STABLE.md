@@ -4,6 +4,25 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 232 — The album page
+
+Everything from build 231, plus an album now takes one tap:
+
+- **Harmony picks the edition.** The album opens on the closest match with its songs, and
+  **Get** fetches the ones your library lacks. "Original · 9 songs" opens **Which edition?**
+  when there are others (Deluxe, a remaster).
+- **Choose songs** puts checkboxes on the page. It is in Get options, on the album page and
+  on Add, next to **Edition**.
+- **One card says how far it is:** Getting song 4 of 9, paused, or waiting for the album
+  before it, with Pause and Resume. A song that hasn't started can be skipped.
+- **When songs are missing** the page says how many came, names what didn't and why, and
+  retries one song or all of them. A source's browser check is one button, and the album
+  continues by itself after it.
+- **Done** offers Play and Shuffle.
+- The page is now in Romanian too, the reasons and the Dolby Atmos notes included.
+- Fixed: an album asked for only on Wi-Fi keeps that after Pause and Resume, or Retry.
+  Before, it could continue on mobile data.
+
 ## Build 231 — Get music from Add
 
 Everything from build 230, plus getting music now starts in one search field on Add:

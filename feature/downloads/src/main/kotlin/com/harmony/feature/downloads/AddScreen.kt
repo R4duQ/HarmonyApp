@@ -1,5 +1,10 @@
 package com.harmony.feature.downloads
 
+import com.harmony.feature.downloads.get.GetChoice
+import com.harmony.feature.downloads.get.AlbumChoices
+import com.harmony.feature.downloads.album.editionLine
+import com.harmony.feature.downloads.album.EditionSheet
+import com.harmony.feature.downloads.album.AlbumPageArgs
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -69,6 +74,8 @@ class AddActions(
     val onOpenDownloads: () -> Unit = {},
     /** Playlist import with a pasted playlist link. */
     val onOpenImport: (String) -> Unit = {},
+    /** The album page, with its songs' checkboxes. */
+    val onChooseSongs: (AlbumPageArgs) -> Unit = {},
 )
 
 /**
@@ -129,12 +136,37 @@ fun AddScreen(
             )
         }
     }
+    var kept by remember { mutableStateOf<GetChoice?>(null) }
+    var pickEdition by remember { mutableStateOf<OptionsFor.Album?>(null) }
     options?.let { target ->
-        GetOptionsSheet(target, state.ceiling, onDismiss = { options = null }, wifiDefault = state.wifiOnly) { choice ->
+        val album = (target as? OptionsFor.Album)?.hit
+        val editions = album?.let(state::editionsOf).orEmpty()
+        GetOptionsSheet(
+            target, state.ceiling, onDismiss = { options = null; kept = null }, wifiDefault = state.wifiOnly, initial = kept,
+            choices = AlbumChoices(
+                edition = album?.takeIf { editions.size > 1 }?.let { editionLine(it.edition) },
+                onChooseSongs = { choice ->
+                    options = null
+                    kept = null
+                    album?.edition?.let { e ->
+                        actions.onChooseSongs(AlbumPageArgs(downloadsAlbumId(e.id), e.title, e.artist, choosing = true, choice = choice))
+                    }
+                },
+                onEdition = { choice -> kept = choice; pickEdition = target as? OptionsFor.Album; options = null },
+            ),
+        ) { choice ->
             when (target) {
                 is OptionsFor.Song -> viewModel.get(target.hit, choice)
                 is OptionsFor.Album -> viewModel.get(target.hit, choice)
             }
+        }
+    }
+    pickEdition?.let { target ->
+        val editions = state.editionsOf(target.hit)
+        // Picked or not, back to Get options with what was already chosen there.
+        EditionSheet(editions.map { it.edition }, target.hit.edition.id, onDismiss = { options = target; pickEdition = null }) { picked ->
+            options = OptionsFor.Album(editions.first { it.edition.id == picked.id })
+            pickEdition = null
         }
     }
 }

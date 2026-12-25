@@ -3,6 +3,7 @@ package com.harmony.feature.downloads
 import android.content.Context
 import android.content.SharedPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
+import com.harmony.domain.library.repository.AlbumJourney
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,4 +38,19 @@ class WifiOnly internal constructor(private val prefs: SharedPreferences) : Wifi
         const val PREFERENCES = "harmony_download_network"
         const val KEY = "wifi_only"
     }
+}
+
+/**
+ * Each album's own "Only on Wi-Fi", as it was when the listener asked for the
+ * album, so Pause and Resume, Retry or a stopped job never move it to mobile
+ * data. An album from before this was kept follows the setting.
+ */
+internal class AlbumWifi(private val prefs: SharedPreferences, private val default: StateFlow<Boolean>) {
+    fun set(albumId: String, on: Boolean) = prefs.edit().putBoolean(albumId, on).apply()
+    fun of(albumId: String): Boolean = prefs.getBoolean(albumId, default.value)
+
+    /** What the job needs: it runs the oldest queued album first. */
+    fun next(albums: List<AlbumJourney>): Boolean = AlbumBatches.processingId(albums)?.let(::of) ?: default.value
+
+    companion object { const val PREFERENCES = "harmony_album_wifi" }
 }

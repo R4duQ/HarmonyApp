@@ -1,5 +1,8 @@
 package com.harmony.feature.downloads.get
 
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +59,16 @@ sealed interface OptionsFor {
 /** The quality choices of R7; Atmos only for a song. */
 internal enum class QualityChoice { HI_RES, CD, MP3, ATMOS }
 
+/** The rows only an album has: which songs, which edition. Both hand over what the sheet holds so far. */
+class AlbumChoices(
+    /** Songs a Get would fetch, when some were left out; null: the ones the library lacks. */
+    val chosen: Int? = null,
+    /** "Original · 9 songs"; null when there is no other edition. */
+    val edition: String? = null,
+    val onChooseSongs: (GetChoice) -> Unit = {},
+    val onEdition: (GetChoice) -> Unit = {},
+)
+
 /** Get options as a sheet over Add (R7). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,6 +77,8 @@ fun GetOptionsSheet(
     ceiling: SpotiFlacOutputFormat,
     onDismiss: () -> Unit,
     wifiDefault: Boolean = false,
+    choices: AlbumChoices = AlbumChoices(),
+    initial: GetChoice? = null,
     onGet: (GetChoice) -> Unit,
 ) {
     ModalBottomSheet(
@@ -72,7 +87,7 @@ fun GetOptionsSheet(
         containerColor = Room.surface,
         dragHandle = null,
     ) {
-        GetOptionsContent(target, ceiling, onGet = { onGet(it); onDismiss() }, wifiDefault = wifiDefault)
+        GetOptionsContent(target, ceiling, onGet = { onGet(it); onDismiss() }, wifiDefault = wifiDefault, choices = choices, initial = initial)
     }
 }
 
@@ -88,17 +103,28 @@ fun GetOptionsContent(
     onGet: (GetChoice) -> Unit,
     modifier: Modifier = Modifier,
     wifiDefault: Boolean = false,
+    choices: AlbumChoices = AlbumChoices(),
+    /** What was chosen before (the album page keeps it); null: the defaults. */
+    initial: GetChoice? = null,
 ) {
     val r = Room
-    val default = when (ceiling) {
-        SpotiFlacOutputFormat.FLAC_HI_RES_96 -> QualityChoice.HI_RES
-        SpotiFlacOutputFormat.FLAC_LOSSLESS -> QualityChoice.CD
-        SpotiFlacOutputFormat.MP3_320 -> QualityChoice.MP3
-    }
-    var quality by remember(target) { mutableStateOf(default) }
-    var source by remember(target) { mutableStateOf(GetSource.AUTOMATIC) }
-    var anyway by remember(target) { mutableStateOf(false) }
-    var wifi by remember(target) { mutableStateOf(wifiDefault) }
+    val default = quality(ceiling)
+    var quality by remember(target) { mutableStateOf(initial?.format?.let(::quality) ?: default) }
+    var source by remember(target) { mutableStateOf(initial?.source ?: GetSource.AUTOMATIC) }
+    var anyway by remember(target) { mutableStateOf(initial?.evenIfOwned ?: false) }
+    var wifi by remember(target) { mutableStateOf(initial?.wifiOnly ?: wifiDefault) }
+    fun choice() = GetChoice(
+        format = when (quality) {
+            QualityChoice.HI_RES -> SpotiFlacOutputFormat.FLAC_HI_RES_96
+            QualityChoice.CD -> SpotiFlacOutputFormat.FLAC_LOSSLESS
+            QualityChoice.MP3 -> SpotiFlacOutputFormat.MP3_320
+            QualityChoice.ATMOS -> null
+        }?.takeIf { it != ceiling },
+        atmosOnly = quality == QualityChoice.ATMOS,
+        source = source,
+        evenIfOwned = anyway,
+        wifiOnly = wifi,
+    )
     val song = target as? OptionsFor.Song
     val album = target as? OptionsFor.Album
     val title = song?.hit?.candidate?.title ?: album!!.hit.edition.title
@@ -137,7 +163,7 @@ fun GetOptionsContent(
         }
 
         Heading(stringResource(R.string.get_options_source))
-        Radio(stringResource(R.string.get_s_auto), stringResource(R.string.get_s_auto_body), source == GetSource.AUTOMATIC) { source = GetSource.AUTOMATIC }
+        Radio(stringResource(R.string.get_s_auto), stringResource(if (song != null) R.string.get_s_auto_body else R.string.get_s_auto_album), source == GetSource.AUTOMATIC) { source = GetSource.AUTOMATIC }
         // A song: Harmony searches Soulseek for it by itself. An album goes song by song, so no single search to name.
         Radio(stringResource(R.string.get_s_soulseek), if (song != null) stringResource(R.string.get_s_soulseek_body, title) else null, source == GetSource.SOULSEEK) { source = GetSource.SOULSEEK }
         if (song != null) {
@@ -151,38 +177,40 @@ fun GetOptionsContent(
                 stringResource(if (song.hit.owned != null) R.string.get_o_anyway_body else R.string.get_o_anyway_body_new),
                 anyway,
             ) { anyway = it }
-        } else {
+        } else if (album != null) {
+            val total = album.hit.total
+            val chosen = choices.chosen ?: album.hit.missing
+            Chevron(
+                stringResource(R.string.get_o_songs),
+                when {
+                    total == 0 -> null
+                    chosen == total -> stringResource(R.string.get_o_songs_all, total)
+                    else -> stringResource(R.string.get_o_songs_some, chosen, total)
+                },
+            ) { choices.onChooseSongs(choice()) }
+            choices.edition?.let { Chevron(stringResource(R.string.get_o_edition), it) { choices.onEdition(choice()) } }
             Toggle(stringResource(R.string.get_o_wifi), stringResource(R.string.get_o_wifi_body), wifi) { wifi = it }
         }
 
         Box(Modifier.fillMaxWidth().padding(vertical = 12.dp).height(1.dp).background(r.line))
         Text(stringResource(R.string.get_options_footer), style = RoomType.bodySmall.copy(lineHeightStyle = FigmaLine), color = r.muted)
-        val label = album?.let { a -> if (a.hit.missing > 0) stringResource(R.string.get_options_get_songs, a.hit.missing) else null }
-            ?: stringResource(R.string.get_options_do)
+        val count = album?.let { choices.chosen ?: it.hit.missing } ?: 0
+        val label = if (count > 0) pluralStringResource(R.plurals.album_get_songs, count, count) else stringResource(R.string.get_options_do)
         RoomButton(
             label,
-            onClick = {
-                onGet(
-                    GetChoice(
-                        format = when (quality) {
-                            QualityChoice.HI_RES -> SpotiFlacOutputFormat.FLAC_HI_RES_96
-                            QualityChoice.CD -> SpotiFlacOutputFormat.FLAC_LOSSLESS
-                            QualityChoice.MP3 -> SpotiFlacOutputFormat.MP3_320
-                            QualityChoice.ATMOS -> null
-                        }?.takeIf { it != ceiling },
-                        atmosOnly = quality == QualityChoice.ATMOS,
-                        source = source,
-                        evenIfOwned = anyway,
-                        wifiOnly = wifi,
-                    ),
-                )
-            },
+            onClick = { onGet(choice()) },
             modifier = Modifier.padding(top = 16.dp),
             kind = RoomButtonKind.Filled,
             prominent = true,
             fillWidth = true,
         )
     }
+}
+
+private fun quality(format: SpotiFlacOutputFormat): QualityChoice = when (format) {
+    SpotiFlacOutputFormat.FLAC_HI_RES_96 -> QualityChoice.HI_RES
+    SpotiFlacOutputFormat.FLAC_LOSSLESS -> QualityChoice.CD
+    SpotiFlacOutputFormat.MP3_320 -> QualityChoice.MP3
 }
 
 @Composable
@@ -214,6 +242,25 @@ private fun OptionText(title: String, body: String?, modifier: Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(title, style = RoomType.label.copy(lineHeightStyle = FigmaLine), color = Room.ink)
         if (body != null) Text(body, style = RoomType.bodySmall.copy(lineHeightStyle = FigmaLine), color = Room.muted)
+    }
+}
+
+/** Figma OptionRow, chevron: the name, what it is now, and one tap further. */
+@Composable
+private fun Chevron(title: String, value: String?, onClick: () -> Unit) {
+    val r = Room
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick).padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text(title, style = RoomType.label.copy(lineHeightStyle = FigmaLine), color = r.ink, modifier = Modifier.weight(1f))
+        Row(Modifier.weight(1.4f, fill = false), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (value != null) {
+                Text(value, style = RoomType.bodySmall.copy(lineHeightStyle = FigmaLine), color = r.muted, modifier = Modifier.weight(1f, fill = false))
+            }
+            Icon(Icons.Rounded.ChevronRight, null, tint = r.muted, modifier = Modifier.size(20.dp))
+        }
     }
 }
 

@@ -42,6 +42,8 @@ object AlbumTrackMatcher {
         "(?:remaster(?:ed)?(?:\\s+\\d{4})?|deluxe(?:\\s+edition)?|expanded(?:\\s+edition)?|" +
         "(?:\\d+(?:st|nd|rd|th)?\\s+)?anniversary(?:\\s+edition)?)[\\])]?$" )
 
+    private val BETWEEN_SUFFIXES = Regex("[)\\]]\\s*[-–—]?\\s*[(\\[]")
+
     private fun isAscii(value: String): Boolean {
         for (i in value.indices) {
             if (value[i].code >= 128) return false
@@ -58,11 +60,19 @@ object AlbumTrackMatcher {
         return nonAlnum.replace(base.lowercase(Locale.ROOT), " ").trim()
     }
 
-    fun albumKey(value: String): String {
+    fun albumKey(value: String): String = key(withoutEdition(value))
+
+    private fun withoutEdition(value: String): String {
         var title = value.trim()
         repeat(3) { title = editionSuffix.replace(title, "").trim() }
-        return key(title)
+        return title
     }
+
+    /** What [albumKey] leaves out of a title: "Deluxe Edition", "2022 Remaster"; null when it is the plain one. */
+    fun editionSuffix(value: String): String? = value.trim().drop(withoutEdition(value).length)
+        .replace(BETWEEN_SUFFIXES, " · ")
+        .trim { it.isWhitespace() || it in "()[]-–—" }
+        .takeIf { it.isNotBlank() }
 
     /** Precomputed library index for O(N + T) matching across an album's tracks. */
     class Index internal constructor(

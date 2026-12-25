@@ -104,7 +104,7 @@ private data class Line(val text: String, val tone: Tone, val icon: ImageVector)
 internal fun clock(ms: Long): String = DateFormat.getTimeFormat(LocalContext.current).format(java.util.Date(ms))
 
 @Composable
-private fun reason(problem: DownloadReason.Problem): String? = when (problem) {
+internal fun reason(problem: DownloadReason.Problem): String? = when (problem) {
     DownloadReason.Problem.NOT_FOUND -> stringResource(R.string.dl_why_not_found)
     DownloadReason.Problem.NOTHING_ANYWHERE -> stringResource(R.string.dl_why_nothing_anywhere)
     DownloadReason.Problem.TIMEOUT -> stringResource(R.string.dl_why_timeout)
@@ -255,7 +255,7 @@ private fun Leading(item: ActivityItem) {
 
 /** 3 dp, rounded, on the hairline colour, as in the Figma row. */
 @Composable
-private fun Bar(fraction: Float) {
+internal fun Bar(fraction: Float) {
     val r = Room
     val shape = RoundedCornerShape(2.dp)
     Box(Modifier.fillMaxWidth().height(3.dp).clip(shape).background(r.line)) {
