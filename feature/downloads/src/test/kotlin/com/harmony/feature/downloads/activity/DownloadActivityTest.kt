@@ -249,4 +249,24 @@ class DownloadActivityTest {
         )
         assertEquals(ActivityState.Getting(null, "Soulseek"), peer.gettingNow.single().state)
     }
+
+    @Test fun aLossyCopyWaitsUnderNeedsYouAndASongNowhereInLosslessOffersYouTube() {
+        val a = build(
+            listOf(
+                job(1, DownloadJobState.NEEDS_YOU, "Low Tide", reason = DownloadWaits.ONLY_LOSSY, message = "320"),
+                job(2, DownloadJobState.FAILED, "Night Ferry", reason = "NOTHING_ANYWHERE"),
+                job(3, DownloadJobState.FAILED, "Last Boat Home", reason = "INTEGRITY"),
+                job(4, DownloadJobState.FAILED, "Clip", reason = "NOT_FOUND").copy(kind = DownloadJobKind.YOUTUBE),
+            ),
+        )
+        a.needsYou.single().let {
+            assertEquals(ActivityState.OnlyLossy(320), it.state)
+            assertEquals(ActivityAction.GET_ANYWAY, it.action)
+        }
+        assertEquals(
+            mapOf("Night Ferry" to ActivityAction.TRY_YOUTUBE, "Last Boat Home" to ActivityAction.RETRY, "Clip" to ActivityAction.RETRY),
+            a.didntWork.associate { it.title to it.action },
+        )
+        assertTrue("a lossy copy is not a check: no banner", a.notices.isEmpty())
+    }
 }

@@ -4,6 +4,7 @@ import com.harmony.feature.downloads.ActiveDownload
 import com.harmony.feature.downloads.AlbumDownloadQueue
 import com.harmony.feature.downloads.DownloadStatusCenter
 import com.harmony.feature.downloads.queue.DownloadJobRepository
+import com.harmony.feature.downloads.queue.DownloadedFiles
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -41,11 +42,14 @@ class DownloadActivitySource internal constructor(
     private val scope: CoroutineScope,
     private val clock: () -> Long,
     ticks: Flow<Long>,
+    /** Removes a skipped lossy file. */
+    private val discard: suspend (String) -> Unit = {},
 ) {
     @Inject constructor(
         queue: DownloadJobRepository,
         albums: AlbumDownloadQueue,
         statusCenter: DownloadStatusCenter,
+        files: DownloadedFiles,
     ) : this(
         queue,
         object : AlbumControl {
@@ -58,6 +62,7 @@ class DownloadActivitySource internal constructor(
         CoroutineScope(SupervisorJob() + Dispatchers.Default),
         System::currentTimeMillis,
         flow { while (true) { emit(System.currentTimeMillis()); delay(TICK_MS) } },
+        { uri -> files.delete(uri) },
     )
 
     /** The mirror's transfers that neither the queue nor the album queue already shows. */
@@ -120,9 +125,17 @@ class DownloadActivitySource internal constructor(
                 t.groupId != null -> queue.retryGroup(t.groupId)
                 t.albumId != null -> albums.resume(t.albumId)
             }
+            ActivityAction.TRY_YOUTUBE -> t.jobId?.let { queue.tryYouTube(it) }
+            ActivityAction.GET_ANYWAY -> t.jobId?.let { queue.keepLossy(it) }
             ActivityAction.CHECK, ActivityAction.CONNECT_SOULSEEK, ActivityAction.PLAY,
             ActivityAction.OPEN, ActivityAction.NONE -> Unit
         }
+    }
+
+    /** "Skip" on a lossy-only song (R12): the row ends and its file goes. */
+    fun skip(item: ActivityItem) = act {
+        val id = item.target.jobId ?: return@act
+        queue.skipLossy(id)?.let { discard(it) }
     }
 
     private fun act(block: suspend () -> Unit) {

@@ -211,13 +211,12 @@ class DownloadsViewModel @Inject constructor(
             val initial = withContext(Dispatchers.IO) {
                 val folderLabel = repository.downloadFolderLabel()
                 val savedUsername = soulseekClient.savedUsername()
-                val lastSource = repository.lastDownloadSource()
                 val outputFormat = SpotiFlacOutputFormat.fromName(
                     spotiFlacUiPrefs.getString(KEY_SPOTIFLAC_OUTPUT_FORMAT, null),
                 )
                 val playsAtmos = dolby.phonePlaysAtmos()
                 val atmosMode = playsAtmos && spotiFlacUiPrefs.getBoolean(KEY_DOLBY_ATMOS_MODE, false)
-                InitialPrefs(folderLabel, savedUsername, lastSource, outputFormat, playsAtmos, atmosMode)
+                InitialPrefs(folderLabel, savedUsername, DownloadSource.SPOTIFLAC, outputFormat, playsAtmos, atmosMode)
             }
             _state.update { current ->
                 current.copy(
@@ -443,7 +442,6 @@ class DownloadsViewModel @Inject constructor(
         val source = _state.value.selectedDownloadSource
         pendingDownload = null
         userSetSource = true
-        viewModelScope.launch(Dispatchers.IO) { repository.rememberDownloadSource(source) }
         _state.update {
             it.copy(
                 showDownloadSourceSelector = false,

@@ -61,6 +61,12 @@ internal object ActivitySamples {
 
     val failed = DownloadActivity(
         didntWork = listOf(
+            // Not in lossless, not on Soulseek: the card that offers YouTube (R11).
+            ActivityItem(
+                key = "song:night-ferry-failed", kind = ActivityKind.SONG, title = "Night Ferry", artworkUrl = "cover",
+                state = ActivityState.Failed(com.harmony.feature.downloads.queue.DownloadReason.Problem.NOTHING_ANYWHERE),
+                action = ActivityAction.TRY_YOUTUBE, target = ActivityTarget(jobId = 77, songId = 1),
+            ),
             ActivityItem(
                 key = "album:lowtide", kind = ActivityKind.ALBUM, title = "Low Tide Choir", artworkUrl = "cover",
                 state = ActivityState.Partial(8, 9), action = ActivityAction.RETRY, target = ActivityTarget(albumId = "lowtide"),
@@ -69,6 +75,15 @@ internal object ActivitySamples {
         ),
         doneToday = listOf(song("Night Ferry", ActivityState.Added(), ActivityAction.PLAY)),
         notices = listOf(ActivityNotice.FolderLost),
+    )
+
+    /** Only a lossy copy came (R12): kept until Get it anyway or Skip. */
+    val lossy = DownloadActivity(
+        needsYou = listOf(song("Low Tide", ActivityState.OnlyLossy(320), ActivityAction.GET_ANYWAY)),
+        doneToday = listOf(
+            song("Salt & Static", ActivityState.Added(lower = "CD"), ActivityAction.PLAY),
+            song("Night Ferry", ActivityState.Added(), ActivityAction.PLAY),
+        ),
     )
 
     val nothing = DownloadActivity(addedLately = 48, failedLately = 2)

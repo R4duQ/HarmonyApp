@@ -74,34 +74,20 @@ import com.harmony.core.ui.component.animatedEditorialPalette
 import com.harmony.core.ui.component.LocalFloatingChromeHeight
 import com.harmony.domain.analysis.model.SpectralReport
 
+/**
+ * Sources: the provider check (Tidal, Qobuz, Amazon…) and a SpotiFLAC search,
+ * opened from a download that needs a check. Getting music itself is on Add.
+ */
 @Composable
 fun DownloadsScreen(
-    onOpenAlbum: (String) -> Unit = {},
     onOpenRecognize: () -> Unit = {},
-    /** A search typed on Add: run once, with the preferred source, when the page opens. */
-    initialQuery: String? = null,
     onBack: (() -> Unit)? = null,
-    /** Where the folders are chosen now (Settings › Adding music). */
-    onOpenSettings: () -> Unit = {},
     viewModel: DownloadsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    var handedQuery by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(initialQuery) {
-        val q = initialQuery?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
-        if (handedQuery == q) return@LaunchedEffect
-        handedQuery = q
-        // A pasted YouTube link goes to the converter, anything else to the
-        // preferred source (docs/redesign/05 §2.9).
-        if (looksLikeYouTube(q)) viewModel.selectPreferredDownloadSource(DownloadSource.YTCONVERTER)
-        viewModel.setQuery(q)
-        viewModel.searchSelectedSource()
-    }
     val context = LocalContext.current
 
-    LaunchedEffect(state.preferredDownloadSource) {
-        if (state.preferredDownloadSource == DownloadSource.SPOTIFLAC) viewModel.prepareSpotiFlacVerification()
-    }
+    LaunchedEffect(Unit) { viewModel.prepareSpotiFlacVerification() }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
@@ -111,19 +97,6 @@ fun DownloadsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Songs, Albums or a YouTube link. The link mode arms the converter; leaving
-    // it goes back to the source the listener had before.
-    var albumsMode by rememberSaveable { mutableStateOf(false) }
-    var lastSongSource by rememberSaveable { mutableStateOf(DownloadSource.SPOTIFLAC) }
-    if (state.preferredDownloadSource != DownloadSource.YTCONVERTER) lastSongSource = state.preferredDownloadSource
-    val mode = when {
-        state.preferredDownloadSource == DownloadSource.YTCONVERTER -> GetMusicMode.YouTube
-        albumsMode -> GetMusicMode.Albums
-        else -> GetMusicMode.Songs
-    }
-    var sourceSheet by rememberSaveable { mutableStateOf(false) }
-    var pickedSource by rememberSaveable { mutableStateOf(state.preferredDownloadSource) }
-
     val actions = GetMusicActions(
         onQueryChange = viewModel::setQuery,
         onSearch = viewModel::searchSelectedSource,
@@ -131,24 +104,17 @@ fun DownloadsScreen(
         onGet = viewModel::downloadSpotiFlacSearchResult,
         onGetIdentified = viewModel::requestDownloadForIdentifiedTrack,
         onCancelSpotiFlac = viewModel::cancelSpotiFlacDownload,
-        onFormat = viewModel::setSpotiFlacOutputFormat,
-        onDolbyAtmos = viewModel::selectDolbyAtmosMode,
         onOpenVerification = { url ->
             if (openProviderVerificationBrowser(context, url)) viewModel.providerVerificationOpened()
             else viewModel.providerVerificationLaunchFailed()
         },
         onCheckAndRetry = viewModel::checkProviderVerificationAndRetry,
         onRetry = viewModel::retryFailedEngineDownload,
-        onOtherSource = viewModel::requestAlternativeDownloadSource,
         onToggleDetails = viewModel::toggleErrorDetails,
-        onRetryYouTube = viewModel::retryYouTubeDownload,
-        onConvertYouTube = viewModel::downloadYouTubeAsFlac,
         onRecognize = onOpenRecognize,
-        onOpenSourceSheet = { pickedSource = lastSongSource; sourceSheet = true },
         onGetAnyway = viewModel::getAnyway,
         onVerifyAllProviders = viewModel::verifyAllProvidersManually,
     )
-    val palette = com.harmony.core.ui.component.catalogPalette()
 
     Column(
         Modifier
@@ -161,88 +127,8 @@ fun DownloadsScreen(
             androidx.compose.ui.res.stringResource(R.string.get_title),
             onBack = onBack,
         )
-        GetMusicBody(
-            state = state,
-            mode = mode,
-            onMode = { next ->
-                when (next) {
-                    GetMusicMode.YouTube -> viewModel.selectPreferredDownloadSource(DownloadSource.YTCONVERTER)
-                    else -> {
-                        albumsMode = next == GetMusicMode.Albums
-                        if (state.preferredDownloadSource == DownloadSource.YTCONVERTER) {
-                            viewModel.selectPreferredDownloadSource(lastSongSource)
-                        }
-                    }
-                }
-            },
-            actions = actions,
-            soulseek = {
-                SoulseekSongs(
-                    state, actions,
-                    SoulseekActions(
-                        onUsername = viewModel::setSoulseekUsername,
-                        onPassword = viewModel::setSoulseekPassword,
-                        onConnect = viewModel::connectSoulseek,
-                        onDisconnect = viewModel::disconnectSoulseek,
-                        onSearchMode = viewModel::setSoulseekSearchMode,
-                        onFormat = viewModel::setSoulseekFormatPreference,
-                        onOnlyFreeSlots = viewModel::setSoulseekOnlyFreeSlots,
-                        onGet = viewModel::downloadSoulseek,
-                        onGetBest = viewModel::downloadBestSoulseek,
-                        onCancel = viewModel::cancelSoulseekDownload,
-                        onOpenFolders = onOpenSettings,
-                    ),
-                )
-            },
-            albums = {
-                val soulseekArmed = state.preferredDownloadSource == DownloadSource.SOULSEEK
-                val soulseekReady = state.soulseekConnection.status == SoulseekConnectionStatus.CONNECTED
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    if (soulseekArmed && !soulseekReady) {
-                        SoulseekSignIn(state, SoulseekActions(
-                            onUsername = viewModel::setSoulseekUsername,
-                            onPassword = viewModel::setSoulseekPassword,
-                            onConnect = viewModel::connectSoulseek,
-                        ))
-                    } else {
-                        AlbumSearchSection(
-                            source = state.preferredDownloadSource,
-                            format = if (soulseekArmed) {
-                                if (state.soulseekFormatPreference.preferredExtension == "mp3") SpotiFlacOutputFormat.MP3_320
-                                else SpotiFlacOutputFormat.FLAC_LOSSLESS
-                            } else state.spotiFlacOutputFormat,
-                            onOpenAlbum = onOpenAlbum,
-                        )
-                    }
-                    AlbumDownloadsShelf(onOpenAlbum)
-                }
-            },
-        )
+        SourcesBody(state, actions)
     }
-
-    if (sourceSheet) {
-        SourceSheet(
-            selected = pickedSource,
-            onSelect = { pickedSource = it },
-            onConfirm = { viewModel.selectPreferredDownloadSource(pickedSource); sourceSheet = false },
-            onDismiss = { sourceSheet = false },
-        )
-    }
-    // A failed download asked to try the other engine: the same sheet, committing on confirm.
-    if (state.showDownloadSourceSelector) {
-        SourceSheet(
-            selected = state.selectedDownloadSource,
-            onSelect = viewModel::selectPendingDownloadSource,
-            onConfirm = viewModel::confirmDownloadSource,
-            onDismiss = viewModel::dismissDownloadSourceSelector,
-        )
-    }
-}
-
-/** A YouTube or YouTube Music address, so Add can hand it to the converter. */
-internal fun looksLikeYouTube(text: String): Boolean {
-    val t = text.trim().lowercase()
-    return t.startsWith("http") && (t.contains("youtube.com/") || t.contains("youtu.be/"))
 }
 
 internal fun openProviderVerificationBrowser(context: Context, authUrl: String): Boolean {

@@ -24,7 +24,7 @@ import java.io.File
 /**
  * The Downloads layouts under DownloadsScreen's header, with fixed synthetic
  * state, in one tall window so the order of the blocks shows: SpotiFLAC
- * ready with results, SpotiFLAC downloading, Soulseek signed in.
+ * ready with results, SpotiFLAC downloading, a check needed and a failure (the Sources page).
  * Output: build/shots/dl-*.png.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -55,8 +55,7 @@ class DownloadsDesignShots {
     }
 
     @Composable
-    private fun SpotiFlac(state: DownloadsViewModel.State, mode: GetMusicMode = GetMusicMode.Songs) =
-        GetMusicBody(state = state, mode = mode, onMode = {}, actions = GetMusicActions())
+    private fun SpotiFlac(state: DownloadsViewModel.State) = SourcesBody(state, GetMusicActions())
 
     @Test fun spotiflacReady() = shot("dl-spotiflac-ready") {
         SpotiFlac(DownloadsViewModel.State(query = "night ferry", spotiFlacPreflightReady = true, spotiFlacSearchResults = results))
@@ -94,36 +93,5 @@ class DownloadsDesignShots {
                 errorDetails = "provider chain: tidal=404 qobuz=404 deezer=404 amazon=timeout",
             ),
         )
-    }
-
-    @Test fun youtubeLink() = shot("dl-youtube") {
-        SpotiFlac(
-            DownloadsViewModel.State(
-                query = "https://youtu.be/abc", preferredDownloadSource = DownloadSource.YTCONVERTER,
-                identifiedTrack = IdentifiedTrack(artist = "Mira Sol", title = "Night Ferry (Official Audio)", sourceTitle = "Night Ferry"),
-            ),
-            mode = GetMusicMode.YouTube,
-        )
-    }
-
-    @Test fun soulseekSignedIn() = shot("dl-soulseek") {
-        SpotiFlac(
-            DownloadsViewModel.State(
-                preferredDownloadSource = DownloadSource.SOULSEEK, query = "night ferry",
-                soulseekConnection = SoulseekConnectionState(SoulseekConnectionStatus.CONNECTED, "radu", "Connected"),
-                soulseekResults = listOf(
-                    SoulseekSearchCandidate("a", "vinylcat", "Music\\Mira Sol\\Night Ferry.flac", 41_000_000, "flac",
-                        durationSeconds = 168, sampleRate = 96_000, bitDepth = 24, freeUploadSlot = true,
-                        averageSpeedBytesPerSecond = 2_000_000, queueLength = 0, score = 98, recommendation = ""),
-                    SoulseekSearchCandidate("b", "harbour", "Mira Sol - Night Ferry.mp3", 7_000_000, "mp3",
-                        durationSeconds = 168, bitrateKbps = 320, freeUploadSlot = false,
-                        averageSpeedBytesPerSecond = 400_000, queueLength = 4, score = 60, recommendation = ""),
-                ),
-            ),
-        )
-    }
-
-    @Test fun soulseekSignIn() = shot("dl-soulseek-signin") {
-        SpotiFlac(DownloadsViewModel.State(preferredDownloadSource = DownloadSource.SOULSEEK, soulseekUsername = "radu"))
     }
 }

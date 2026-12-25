@@ -109,7 +109,7 @@ object Routes {
     const val ONLINE = "online"
     /** Owned by :feature:discover so the route string lives with the screen. */
     const val DISCOVER = DiscoverRoute.ROUTE
-    /** The download sources page; Add hands it a search as `downloads?q=…`. */
+    /** The download sources page (checks, Soulseek); a `downloads?q=…` search goes to Add. */
     const val DOWNLOADS = "downloads"
     const val DOWNLOADS_PATTERN = "downloads?q={q}"
     /** Every way music comes in: one search and four doors. */
@@ -119,6 +119,7 @@ object Routes {
     const val ALBUM_DOWNLOAD = "album_download/{discoverId}"
     const val SPOTIFY_TRANSFER = "spotify_playlist_transfer"
     const val SETTINGS = "settings"
+    const val SOULSEEK_ACCOUNT = "settings/soulseek"
     const val NOW_PLAYING = "now_playing"
     /** Now Playing with the Play on sheet open (Add › From your computer). */
     const val NOW_PLAYING_PLAY_ON = "now_playing?playOn=true"
@@ -219,6 +220,8 @@ fun HarmonyApp(
     var librarySearchSignal by rememberSaveable { mutableIntStateOf(0) }
     var librarySearchText by rememberSaveable { mutableStateOf<String?>(null) }
     var librarySearchResetSignal by rememberSaveable { mutableIntStateOf(0) }
+    // A search handed to Add from elsewhere (`downloads?q=…`), read once by Add.
+    var pendingAddQuery by rememberSaveable { mutableStateOf<String?>(null) }
     var showActivity by rememberSaveable { mutableStateOf(false) }
 
     fun goTo(route: String) {
@@ -238,10 +241,10 @@ fun HarmonyApp(
     }
 
     val counts = rememberActivityCounts()
-    // Where the download rows lead: the check and the Soulseek account live on Get music for now (C3).
+    // Where the download rows lead. The provider check still opens the sources page, where its verification lives.
     val activityCallbacks = com.harmony.feature.downloads.activity.ActivityCallbacks(
         onCheck = { open(Routes.DOWNLOADS) },
-        onConnectSoulseek = { open(Routes.DOWNLOADS) },
+        onConnectSoulseek = { open(Routes.SOULSEEK_ACCOUNT) },
         onOpenPlaylist = { open("playlist/$it") },
         onOpenAlbum = { open("album_download/${android.net.Uri.encode(it)}") },
         onOpenDiscover = { open(Routes.DISCOVER) },
@@ -348,15 +351,20 @@ fun HarmonyApp(
                 page(Routes.ADD, wideMaxWidth = TabletPageMaxWidth) {
                     AddScreen(
                         actions = AddActions(
-                            onSearch = { q -> open("downloads?q=${android.net.Uri.encode(q)}") },
                             onIdentify = { open(Routes.RECOGNIZE) },
                             onSpotify = { open(Routes.SPOTIFY_TRANSFER) },
                             onDiscover = { open(Routes.DISCOVER) },
                             onComputer = { open(Routes.NOW_PLAYING_PLAY_ON) },
+                            onOpenDownloads = { open(Routes.ACTIVITY) },
+                            onOpenImport = { open(Routes.SPOTIFY_TRANSFER) },
                         ),
                         contentPadding = PaddingValues(bottom = chromeHeight),
                         topActions = topActions,
+                        activityCallbacks = activityCallbacks,
+                        initialQuery = pendingAddQuery,
                     )
+                    // Read once: Back and returning to the tab keep the field as the listener left it.
+                    LaunchedEffect(pendingAddQuery) { pendingAddQuery = null }
                 }
                 page(Routes.DISCOVER, wideMaxWidth = TabletPageMaxWidth) {
                     DiscoverScreen(
@@ -423,12 +431,19 @@ fun HarmonyApp(
                     arguments = listOf(navArgument("q") { type = NavType.StringType; nullable = true; defaultValue = null }),
                     wideMaxWidth = TabletPageMaxWidth,
                 ) { entry ->
+                    // A search handed here (old links, `downloads?q=`) goes to Add's one search (R5).
+                    val handed = entry.arguments?.getString("q")
+                    if (!handed.isNullOrBlank()) {
+                        LaunchedEffect(handed) {
+                            pendingAddQuery = handed
+                            navController.popIfCurrent(entry)
+                            goTo(Routes.ADD)
+                        }
+                        return@page
+                    }
                     DownloadsScreen(
-                        onOpenAlbum = { if (it.isNotBlank()) open("album_download/${android.net.Uri.encode(it)}") },
                         onOpenRecognize = { open(Routes.RECOGNIZE) },
-                        initialQuery = entry.arguments?.getString("q"),
                         onBack = { navController.popIfCurrent(entry) },
-                        onOpenSettings = { open(Routes.SETTINGS) },
                     )
                 }
                 page(Routes.ACTIVITY, wideMaxWidth = TabletPageMaxWidth) { entry ->
@@ -458,10 +473,12 @@ fun HarmonyApp(
                         onOpenEqualizer = { open(Routes.EQUALIZER) },
                         onBack = { navController.popIfCurrent(entry) },
                         storageSection = {
-                            // The Soulseek account still lives on Get music until it moves here (C3).
-                            com.harmony.feature.downloads.settings.StorageSettingsSection(onConnectSoulseek = { open(Routes.DOWNLOADS) })
+                            com.harmony.feature.downloads.settings.AddingMusicSettings(onOpenSoulseekAccount = { open(Routes.SOULSEEK_ACCOUNT) })
                         },
                     )
+                }
+                page(Routes.SOULSEEK_ACCOUNT) { entry ->
+                    com.harmony.feature.downloads.settings.SoulseekAccountScreen(onBack = { navController.popIfCurrent(entry) })
                 }
                 page(Routes.RECOGNIZE) { entry ->
                     com.harmony.feature.downloads.RecognizeScreen(

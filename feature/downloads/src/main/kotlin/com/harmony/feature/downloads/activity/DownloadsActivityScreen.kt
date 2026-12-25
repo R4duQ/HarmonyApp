@@ -67,7 +67,7 @@ fun DownloadsActivityScreen(
     val activity by viewModel.activity.collectAsStateWithLifecycle()
     DownloadsActivityContent(
         activity = activity,
-        callbacks = callbacks.copy(onAct = viewModel::act, onPlay = viewModel::play),
+        callbacks = callbacks.copy(onAct = viewModel::act, onPlay = viewModel::play, onSkip = viewModel::skip),
         onBack = onBack,
         onOpenAdd = onOpenAdd,
         onOpenSources = onOpenSources,
@@ -126,7 +126,8 @@ fun DownloadsActivityContent(
 private fun SummaryRow(activity: DownloadActivity, onBulk: (BulkAction) -> Unit) {
     val bulk = activity.bulkAction()
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(bottom = 4.dp),
+        // Figma: 48 tall with a bulk button, one line of text without.
+        Modifier.fillMaxWidth().then(if (bulk != null) Modifier.heightIn(min = 52.dp).padding(bottom = 4.dp) else Modifier.heightIn(min = 24.dp)),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {

@@ -1,5 +1,7 @@
 package com.harmony.feature.downloads.queue
 
+import com.harmony.feature.downloads.SpotiFlacOutputFormat
+
 import com.harmony.core.common.crash.DiagnosticsLog
 import com.harmony.core.database.dao.DownloadJobDao
 import com.harmony.core.database.entity.DownloadGroupEntity
@@ -31,6 +33,9 @@ internal interface QueueEngine {
 
     /** Stops the engine's transfer on [route]; its files are tidied as for any cancel. */
     fun stop(route: DownloadPlanner.Route)
+
+    /** The quality Harmony asks for when a job names none (Settings › Adding music). */
+    fun ceiling(): SpotiFlacOutputFormat = SpotiFlacOutputFormat.FLAC_LOSSLESS
 }
 
 /** What the queue asks the library (RealQueueLibrary). */
@@ -219,11 +224,18 @@ internal class DownloadQueueRunner @Inject constructor(
                         .onFailure { if (it is CancellationException) throw it }
                         .getOrNull()
                 } else null
-                val lower = job.format
-                    ?.takeIf { outcome.route == DownloadPlanner.Route.LOSSLESS }
-                    ?.let { DownloadReasons.fromResult(it, saved.lossless, saved.bitDepth, saved.sampleRateHz, saved.bitrateKbps) }
-                    as? DownloadReason.AddedLower
+                val judged = qualityOf(job, outcome.route, saved)
+                val lower = judged as? DownloadReason.AddedLower
+                // Lossless was asked for and only a lossy copy came: the listener decides (R12).
+                val lossy = (judged as? DownloadReason.OnlyLossy)?.takeIf { job.groupId == null }
                 val updated = updateIfState(job.id, DownloadJobState.RUNNING) {
+                    if (lossy != null) return@updateIfState it.copy(
+                        state = DownloadJobState.NEEDS_YOU.name,
+                        resultUri = saved.uri,
+                        provider = saved.provider ?: saved.soulseekUsername ?: it.provider,
+                        reason = DownloadWaits.ONLY_LOSSY,
+                        message = lossy.bitrateKbps?.toString(),
+                    )
                     it.copy(
                         state = DownloadJobState.DONE.name,
                         resultUri = saved.uri,
@@ -252,6 +264,19 @@ internal class DownloadQueueRunner @Inject constructor(
                 publishCancelledIfNeeded(job.id)
             }
         }
+    }
+
+    /**
+     * What arrived against what was asked (R10, R12), for the ways that aim
+     * at lossless: the lossless sources, and Soulseek when Harmony chose it.
+     * Null for the rest (a link, an MP3 asked for, Dolby Atmos).
+     */
+    private fun qualityOf(job: DownloadJob, route: DownloadPlanner.Route, saved: SongDownloader.Saved): DownloadReason? {
+        val aimsLossless = route == DownloadPlanner.Route.LOSSLESS ||
+            (route == DownloadPlanner.Route.SOULSEEK && job.kind == DownloadJobKind.AUTO)
+        if (!aimsLossless) return null
+        val asked = DownloadPlanner.format(job.format, engine.ceiling())
+        return DownloadReasons.fromResult(asked, saved.lossless, saved.bitDepth, saved.sampleRateHz, saved.bitrateKbps)
     }
 
     private suspend fun recordFailure(job: DownloadJob, reason: DownloadReason, failure: Throwable, offline: MutableSet<Long>): Boolean {

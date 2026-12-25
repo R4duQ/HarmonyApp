@@ -108,10 +108,12 @@ class DownloadsPageFigmaTest {
     // Nothing running: from under the top bar to the bottom of the History card.
     @Test fun emptyLight() = assertClose(page(nothing, false, "downloads_empty_light.png", 660))
     @Test fun emptyDark() = assertClose(page(nothing, true, "downloads_empty_dark.png", 660))
-    // Didn't work, from the first row to the end of the folder card. The card above it
-    // ("Couldn't find … in lossless", Try YouTube) arrives with C3's lossy fallback.
-    @Test fun failedLight() = assertClose(page(failed, false, "downloads_failed_light.png", 640, figmaTop = 340, actualTop = 164))
-    @Test fun failedDark() = assertClose(page(failed, true, "downloads_failed_dark.png", 640, figmaTop = 340, actualTop = 164))
+    // Didn't work: the YouTube card (R11), the rows, the folder card.
+    @Test fun failedLight() = assertClose(page(failed, false, "downloads_failed_light.png", 640))
+    @Test fun failedDark() = assertClose(page(failed, true, "downloads_failed_dark.png", 640))
+    // Only a lossy copy came (R12): Get it anyway or Skip, then what came in today.
+    @Test fun lossyLight() = assertClose(page(ActivitySamples.lossy, false, "downloads_added_lower_light.png", 590))
+    @Test fun lossyDark() = assertClose(page(ActivitySamples.lossy, true, "downloads_added_lower_dark.png", 590))
     @Test fun sheetLight() = assertClose(sheet(false, "activity_sheet_light.png"))
     @Test fun sheetDark() = assertClose(sheet(true, "activity_sheet_dark.png"))
 

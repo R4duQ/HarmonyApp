@@ -71,6 +71,8 @@ object DownloadWaits {
     const val SOULSEEK_OFFLINE = "SOULSEEK_OFFLINE"
     /** Added below the quality asked for; message = "CD/HI_RES" (got/wanted). */
     const val ADDED_LOWER = "ADDED_LOWER"
+    /** Only a lossy copy came (R12); message = its bitrate in kbps; resultUri = the file, kept until the listener decides. */
+    const val ONLY_LOSSY = "ONLY_LOSSY"
 }
 
 /** A song in the queue, as the app reads it. */

@@ -144,6 +144,26 @@ class AlbumMetadataClient @Inject constructor() {
         return AlbumEditionMatcher.matching(editions, title, artist, artistAliases)
     }
 
+    /** The edition behind a pasted Deezer album link (R5), or null when Deezer has none. */
+    suspend fun edition(deezerAlbumId: String): AlbumEdition? = withContext(Dispatchers.IO) {
+        if (!deezerAlbumId.matches(DIGITS_ONLY)) return@withContext null
+        val a = runCatching { get("https://api.deezer.com/album/$deezerAlbumId") }.getOrNull() ?: return@withContext null
+        AlbumEdition(a.optLong("id").toString(), a.optString("title"), a.optJSONObject("artist")?.optString("name").orEmpty(),
+            a.optString("cover_big"), trackCount = a.optInt("nb_tracks", 0).coerceAtLeast(0),
+            recordType = a.optString("record_type").takeIf { it.length in 1..20 }.orEmpty(),
+            explicit = a.optBoolean("explicit_lyrics", false))
+            .takeIf { it.title.isNotBlank() && it.artist.isNotBlank() }
+    }
+
+    /** "Artist Title" for a pasted Deezer song link, to search the lossless sources by; null when Deezer has none. */
+    suspend fun songName(deezerTrackId: String): String? = withContext(Dispatchers.IO) {
+        if (!deezerTrackId.matches(DIGITS_ONLY)) return@withContext null
+        val t = runCatching { get("https://api.deezer.com/track/$deezerTrackId") }.getOrNull() ?: return@withContext null
+        val title = t.optString("title").trim()
+        val artist = t.optJSONObject("artist")?.optString("name").orEmpty().trim()
+        if (title.isBlank() || artist.isBlank()) null else "$artist $title"
+    }
+
     suspend fun load(shflId: String, edition: AlbumEdition): AlbumJourney = withContext(Dispatchers.IO) {
         require(edition.id.matches(DIGITS_ONLY))
         val album = get("https://api.deezer.com/album/${edition.id}")

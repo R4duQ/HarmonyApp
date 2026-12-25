@@ -19,6 +19,7 @@ class DownloadActivityViewModel @Inject constructor(
     val activity: StateFlow<DownloadActivity> = source.activity
 
     fun act(item: ActivityItem) = source.act(item)
+    fun skip(item: ActivityItem) = source.skip(item)
     fun pauseAll() = source.pauseAll()
     fun resumeAll() = source.resumeAll()
     fun retryAll() = source.retryAll()

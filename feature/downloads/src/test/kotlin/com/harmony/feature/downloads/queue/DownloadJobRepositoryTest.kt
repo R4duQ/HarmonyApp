@@ -198,4 +198,35 @@ class DownloadJobRepositoryTest {
         queue.forgetOld()
         assertTrue(dao.rows.value.isEmpty())
     }
+
+    @Test fun tryYouTubeRunsTheSameSongAgainAsAConversion() = runTest {
+        val id = queue.enqueue(request())
+        dao.update(dao.job(id)!!.copy(state = "FAILED", reason = "NOTHING_ANYWHERE", attempts = 2))
+        queue.tryYouTube(id)
+        dao.job(id)!!.let {
+            assertEquals("QUEUED", it.state)
+            assertEquals("YOUTUBE", it.kind)
+            assertEquals(0, it.attempts)
+            assertEquals(null, it.reason)
+        }
+        // Only a song that failed: a queued one is left alone.
+        val other = queue.enqueue(request("Blue Hour"))
+        queue.tryYouTube(other)
+        assertEquals("LOSSLESS", dao.job(other)!!.kind)
+    }
+
+    @Test fun aLossyCopyIsKeptOrSkippedAsTheListenerSays() = runTest {
+        val keep = queue.enqueue(request("Low Tide"))
+        val skip = queue.enqueue(request("High Tide"))
+        for (id in listOf(keep, skip)) {
+            dao.update(dao.job(id)!!.copy(state = "NEEDS_YOU", reason = DownloadWaits.ONLY_LOSSY, message = "320", resultUri = "content://$id"))
+        }
+        queue.keepLossy(keep)
+        assertEquals("DONE", dao.state(keep))
+        assertEquals("content://$keep", dao.job(keep)!!.resultUri)
+
+        assertEquals("the file to remove", "content://$skip", queue.skipLossy(skip))
+        assertEquals("CANCELLED", dao.state(skip))
+        assertEquals("only once", null, queue.skipLossy(skip))
+    }
 }

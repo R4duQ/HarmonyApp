@@ -148,6 +148,40 @@ class DownloadJobRepository @Inject internal constructor(
     }
 
     /** Pauses one song: a running one stops where it is; [retry] carries it on. */
+    /**
+     * "Try YouTube (lossy)" on a song the lossless sources and Soulseek did not
+     * have (R11): the same row runs again as a YouTube conversion, the video
+     * found by the song's name and length. Only for a song that failed.
+     */
+    suspend fun tryYouTube(id: Long) {
+        mutex.withLock {
+            val row = dao.job(id) ?: return
+            if (DownloadJobState.of(row.state) != DownloadJobState.FAILED) return
+            dao.update(
+                row.copy(
+                    kind = DownloadJobKind.YOUTUBE.name, state = DownloadJobState.QUEUED.name,
+                    reason = null, message = null, notBefore = 0, attempts = 0, updatedAt = clock(),
+                ),
+            )
+        }
+        wake()
+    }
+
+    /** "Get it anyway" on a song that came only as a lossy copy (R12): it is kept, as added. */
+    suspend fun keepLossy(id: Long) = mutex.withLock {
+        val row = dao.job(id) ?: return@withLock
+        if (row.state != DownloadJobState.NEEDS_YOU.name || row.reason != DownloadWaits.ONLY_LOSSY) return@withLock
+        dao.update(row.copy(state = DownloadJobState.DONE.name, reason = null, message = null, updatedAt = clock()))
+    }
+
+    /** "Skip" on a lossy-only song: the row ends and the file it saved is returned, for the caller to remove. */
+    suspend fun skipLossy(id: Long): String? = mutex.withLock {
+        val row = dao.job(id) ?: return@withLock null
+        if (row.state != DownloadJobState.NEEDS_YOU.name || row.reason != DownloadWaits.ONLY_LOSSY) return@withLock null
+        dao.update(row.copy(state = DownloadJobState.CANCELLED.name, reason = null, message = null, resultUri = null, updatedAt = clock()))
+        row.resultUri
+    }
+
     suspend fun pause(id: Long) {
         val paused = mutex.withLock {
             val row = dao.job(id) ?: return

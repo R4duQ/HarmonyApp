@@ -4,6 +4,28 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 231 — Get music from Add
+
+Everything from build 230, plus getting music now starts in one search field on Add:
+
+- **One field for words and links.** Typing searches songs and albums together; a song
+  you already have says so, with its quality. A Deezer, YouTube or Spotify link is
+  recognised at once and shown as a card.
+- **Get** puts the song or the album's missing songs in the download queue; the row then
+  follows it (Waiting, Getting…, Added) and a note at the bottom says it was added.
+- **Get options** (the arrow next to Get) picks the quality, the source (Automatic,
+  Soulseek, YouTube for a song), Get it anyway for a song you have, and Only on Wi-Fi for
+  an album — for that download only.
+- **YouTube is never saved without asking.** A YouTube link says it is lossy; a song only
+  found in lossy quality waits under Needs you with Get anyway.
+- **Settings › Adding music** now holds the defaults: where music is saved, **Quality**
+  (Hi-Res up to 24-bit / 96 kHz, CD or MP3 320), **Only on Wi-Fi** (downloads wait for
+  Wi-Fi; albums start with it ticked) and the **Soulseek account** (sign in or out; the
+  name is kept, never the password).
+- The old Get music page is now **Sources**: the provider check, for when a source asks for
+  one. Its Songs / Albums / YouTube switch, source picker and format chips are gone —
+  they live on Add, Get options and Settings.
+
 ## Build 230 — One place for downloads
 
 Everything from build 229, plus everything being fetched now shows in one place, whatever

@@ -5,6 +5,7 @@ import com.harmony.feature.downloads.ActiveDownload
 import com.harmony.feature.downloads.AlbumBatch
 import com.harmony.feature.downloads.AlbumBatchState
 import com.harmony.feature.downloads.queue.DownloadJob
+import com.harmony.feature.downloads.queue.DownloadJobKind
 import com.harmony.feature.downloads.queue.DownloadJobState
 import com.harmony.feature.downloads.queue.DownloadQueueRunner
 import com.harmony.feature.downloads.queue.DownloadReason
@@ -32,6 +33,8 @@ sealed interface ActivityState {
     /** A source wants a quick check in the browser. [page] is the check's address, when known. */
     data class NeedsCheck(val provider: String?, val page: String?) : ActivityState
     data object SoulseekOffline : ActivityState
+    /** Only a lossy copy came (R12): kept until the listener says [Get it anyway] or [Skip]. */
+    data class OnlyLossy(val bitrateKbps: Int?) : ActivityState
     data object Paused : ActivityState
     /** [lower] is set when it came in below the quality asked for ("CD" for CD quality). */
     data class Added(val lower: String? = null) : ActivityState
@@ -41,7 +44,14 @@ sealed interface ActivityState {
 }
 
 /** The one thing a row offers (R11: one action). */
-enum class ActivityAction { PAUSE, RESUME, CANCEL, CHECK, CONNECT_SOULSEEK, RETRY, PLAY, OPEN, NONE }
+enum class ActivityAction {
+    PAUSE, RESUME, CANCEL, CHECK, CONNECT_SOULSEEK, RETRY, PLAY, OPEN,
+    /** Not in lossless and not on Soulseek: the YouTube audio instead, said to be lossy (R11). */
+    TRY_YOUTUBE,
+    /** Keep the lossy copy (R12); its row also offers Skip. */
+    GET_ANYWAY,
+    NONE,
+}
 
 /** Where a row's actions go: one of these is set. */
 data class ActivityTarget(
@@ -108,6 +118,8 @@ data class DownloadActivity(
     companion object {
         val EMPTY = DownloadActivity()
         private const val DAY_MS = 24 * 60 * 60_000L
+        private val NOT_FOUND_ANYWHERE = setOf(DownloadReason.Problem.NOT_FOUND, DownloadReason.Problem.NOTHING_ANYWHERE)
+        private val YOUTUBE_CAN_REPLACE = setOf(DownloadJobKind.AUTO, DownloadJobKind.LOSSLESS)
 
         /** Album states that no longer show (nothing asked, or finished cleanly and kept by the album page). */
         private val HIDDEN_ALBUMS = setOf(AlbumBatchState.READY, AlbumBatchState.COMPLETED)
@@ -138,7 +150,7 @@ data class DownloadActivity(
 
             fun place(item: ActivityItem) {
                 when (item.state) {
-                    is ActivityState.NeedsCheck, ActivityState.SoulseekOffline -> needsYou += item
+                    is ActivityState.NeedsCheck, ActivityState.SoulseekOffline, is ActivityState.OnlyLossy -> needsYou += item
                     is ActivityState.Getting, is ActivityState.GroupGetting, ActivityState.Finding -> getting += item
                     // A slowed song that had started, or a group part way in, is still "getting" (Figma: Slowed).
                     is ActivityState.Slowed -> if (item.fraction != null || item.action == ActivityAction.PAUSE) getting += item else upNext += item
@@ -208,6 +220,7 @@ data class DownloadActivity(
                 }
                 DownloadJobState.NEEDS_YOU -> when (job.reason) {
                     DownloadWaits.SOULSEEK_OFFLINE -> base.copy(state = ActivityState.SoulseekOffline, action = ActivityAction.CONNECT_SOULSEEK)
+                    DownloadWaits.ONLY_LOSSY -> base.copy(state = ActivityState.OnlyLossy(job.message?.toIntOrNull()), action = ActivityAction.GET_ANYWAY)
                     else -> base.copy(state = ActivityState.NeedsCheck(job.provider, job.message), action = ActivityAction.CHECK)
                 }
                 DownloadJobState.PAUSED -> base.copy(state = ActivityState.Paused, action = ActivityAction.RESUME)
@@ -219,7 +232,12 @@ data class DownloadActivity(
                     state = ActivityState.Owned,
                     action = if (job.resultSongId != null) ActivityAction.PLAY else ActivityAction.NONE,
                 )
-                DownloadJobState.FAILED -> base.copy(state = ActivityState.Failed(problemOf(job.reason)), action = ActivityAction.RETRY)
+                DownloadJobState.FAILED -> {
+                    val problem = problemOf(job.reason)
+                    // Nowhere in lossless: YouTube is offered, never chosen (R3, R11).
+                    val offerYouTube = problem in NOT_FOUND_ANYWHERE && job.kind in YOUTUBE_CAN_REPLACE
+                    base.copy(state = ActivityState.Failed(problem), action = if (offerYouTube) ActivityAction.TRY_YOUTUBE else ActivityAction.RETRY)
+                }
                 DownloadJobState.CANCELLED -> null
             }
         }

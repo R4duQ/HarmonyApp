@@ -91,7 +91,7 @@ fun ActivitySheet(
     ) {
         ActivitySheetContent(
             activity = activity,
-            callbacks = callbacks.copy(onAct = viewModel::act, onPlay = viewModel::play),
+            callbacks = callbacks.copy(onAct = viewModel::act, onPlay = viewModel::play, onSkip = viewModel::skip),
             onOpenAll = { onDismiss(); onOpenAll() },
         )
     }
@@ -183,7 +183,7 @@ fun ActivityList(
             }
             return@Column
         }
-        val wired = callbacks.copy(onAct = viewModel::act, onPlay = viewModel::play)
+        val wired = callbacks.copy(onAct = viewModel::act, onPlay = viewModel::play, onSkip = viewModel::skip)
         rows.forEach { ActivityRow(it, wired, compact = true) }
     }
 }

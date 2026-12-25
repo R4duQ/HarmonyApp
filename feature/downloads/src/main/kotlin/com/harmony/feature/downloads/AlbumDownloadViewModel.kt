@@ -33,8 +33,12 @@ class AlbumDownloadViewModel @Inject constructor(
     private val spoti: SpotiFlacDownloadEngine,
     private val queue: AlbumDownloadQueue,
     soulseek: SoulseekClient,
+    wifiOnly: WifiOnly,
 ) : ViewModel() {
     val internet = InternetMonitor.get(context).state
+
+    /** Settings › Adding music › Only on Wi-Fi: where this page's Wi-Fi only chip starts. */
+    val wifiOnlyDefault: Boolean = wifiOnly.on.value
 
     /**
      * Soulseek's live connection state, surfaced so the screen can say up

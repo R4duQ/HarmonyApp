@@ -83,7 +83,7 @@ fun AlbumDownloadScreen(
     val otherActive = batches.any { it.albumId != albumId && it.active }
     var sourceName by rememberSaveable(albumId) { mutableStateOf(album?.source ?: "SPOTIFLAC") }
     var formatName by rememberSaveable(albumId) { mutableStateOf(album?.format ?: "FLAC_LOSSLESS") }
-    var wifiOnly by rememberSaveable(albumId) { mutableStateOf(false) }
+    var wifiOnly by rememberSaveable(albumId) { mutableStateOf(viewModel.wifiOnlyDefault) }
     var showOptions by rememberSaveable(albumId) { mutableStateOf(false) }
     var browserError by remember { mutableStateOf<String?>(null) }
     // Soulseek is the only engine here that can be chosen but unusable: the

@@ -80,12 +80,16 @@ data class ActivityCallbacks(
     val onOpenAlbum: (albumId: String) -> Unit = {},
     val onOpenDiscover: () -> Unit = {},
     val onChooseFolder: () -> Unit = {},
+    /** "Skip" on a song that came only as a lossy copy (R12). */
+    val onSkip: (ActivityItem) -> Unit = {},
+    /** "Search again" for a song nowhere in lossless: Add, with its name. */
+    val onSearchAgain: (query: String) -> Unit = {},
 )
 
-private enum class Tone { Amber, Muted, Slate, Moss, Wine }
+internal enum class Tone { Amber, Muted, Slate, Moss, Wine }
 
 @Composable
-private fun Tone.color(): Color = when (this) {
+internal fun Tone.color(): Color = when (this) {
     Tone.Amber -> Room.amberText
     Tone.Muted -> Room.muted
     Tone.Slate -> Room.slate
@@ -148,6 +152,10 @@ private fun line(item: ActivityItem, compact: Boolean): Line = when (val s = ite
         Line(base, Tone.Slate, Icons.Rounded.VerifiedUser)
     }
     ActivityState.SoulseekOffline -> Line(stringResource(R.string.dl_state_soulseek), Tone.Slate, Icons.Rounded.CloudOff)
+    is ActivityState.OnlyLossy -> Line(
+        s.bitrateKbps?.let { stringResource(R.string.dl_state_lossy, it) } ?: stringResource(R.string.dl_state_lossy_short),
+        Tone.Slate, Icons.Rounded.ErrorOutline,
+    )
     ActivityState.Paused -> Line(stringResource(R.string.dl_state_paused), Tone.Muted, Icons.Rounded.Pause)
     is ActivityState.Added -> Line(
         if (s.lower != null) stringResource(R.string.dl_state_added_lower, s.lower) else stringResource(R.string.dl_state_added),
@@ -264,6 +272,8 @@ private fun Trailing(item: ActivityItem, title: String, callbacks: ActivityCallb
             callbacks.onCheck((item.state as? ActivityState.NeedsCheck)?.page)
         }, kind = RoomButtonKind.Text)
         ActivityAction.CONNECT_SOULSEEK -> RoomButton(stringResource(R.string.dl_action_connect), callbacks.onConnectSoulseek, kind = RoomButtonKind.Text)
+        ActivityAction.TRY_YOUTUBE -> RoomButton(stringResource(R.string.dl_try_youtube_short), { callbacks.onAct(item) }, kind = RoomButtonKind.Text)
+        ActivityAction.GET_ANYWAY -> RoomButton(stringResource(R.string.dl_lossy_keep), { callbacks.onAct(item) }, kind = RoomButtonKind.Text)
         ActivityAction.PAUSE -> RoomIconButton(Icons.Rounded.Pause, stringResource(R.string.dl_do_pause, title), { callbacks.onAct(item) })
         ActivityAction.RESUME -> RoomIconButton(Icons.Rounded.PlayArrow, stringResource(R.string.dl_do_resume, title), { callbacks.onAct(item) })
         ActivityAction.CANCEL -> RoomIconButton(Icons.Rounded.Close, stringResource(R.string.dl_do_cancel, title), { callbacks.onAct(item) }, tint = r.muted)
@@ -319,7 +329,7 @@ fun ActivityNoticeCard(notice: ActivityNotice, callbacks: ActivityCallbacks, mod
 private val NoticeShape = RoundedCornerShape(12.dp)
 
 @Composable
-private fun NoticeCard(
+internal fun NoticeCard(
     tone: Tone,
     icon: ImageVector,
     title: String,
@@ -327,6 +337,8 @@ private fun NoticeCard(
     modifier: Modifier = Modifier,
     action: String? = null,
     onAction: (() -> Unit)? = null,
+    secondAction: String? = null,
+    onSecondAction: (() -> Unit)? = null,
 ) {
     val r = Room
     val color = tone.color()
@@ -347,19 +359,67 @@ private fun NoticeCard(
                 Text(title, style = RoomType.title.copy(lineHeightStyle = FigmaLine), color = r.ink)
                 Text(body, style = RoomType.bodySmall.copy(lineHeightStyle = FigmaLine), color = r.muted)
                 if (action != null && onAction != null) {
-                    Box(
-                        Modifier
-                            .heightIn(min = 48.dp)
-                            .clickable(role = Role.Button, onClick = onAction),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        Text(action, style = RoomType.label.copy(lineHeightStyle = FigmaLine), color = r.amberText)
+                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                        NoticeAction(action, onAction)
+                        if (secondAction != null && onSecondAction != null) NoticeAction(secondAction, onSecondAction)
                     }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun NoticeAction(label: String, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(label, style = RoomType.label.copy(lineHeightStyle = FigmaLine), color = Room.amberText)
+    }
+}
+
+/**
+ * A song that waits on the listener in more words than a row holds (R11,
+ * R12): nowhere in lossless, with [Try YouTube (lossy)] · [Search again],
+ * or only lossy, with [Get it anyway] · [Skip]. The page shows these as
+ * cards; the sheet keeps them as rows.
+ */
+@Composable
+fun ActivityItemCard(item: ActivityItem, callbacks: ActivityCallbacks, modifier: Modifier = Modifier) {
+    when (val s = item.state) {
+        is ActivityState.OnlyLossy -> NoticeCard(
+            Tone.Slate, Icons.Rounded.ErrorOutline,
+            title = s.bitrateKbps?.let { stringResource(R.string.dl_lossy_title, item.title, it) }
+                ?: stringResource(R.string.dl_lossy_title_short, item.title),
+            body = stringResource(R.string.dl_looked_everywhere),
+            action = stringResource(R.string.dl_lossy_keep),
+            onAction = { callbacks.onAct(item) },
+            secondAction = stringResource(R.string.dl_lossy_skip),
+            onSecondAction = { callbacks.onSkip(item) },
+            modifier = modifier,
+        )
+        is ActivityState.Failed -> NoticeCard(
+            Tone.Wine, Icons.Rounded.ErrorOutline,
+            title = stringResource(R.string.dl_not_found_title, item.title),
+            body = stringResource(
+                if (s.problem == DownloadReason.Problem.NOTHING_ANYWHERE) R.string.dl_looked_everywhere else R.string.dl_looked_lossless,
+            ),
+            action = stringResource(R.string.dl_try_youtube),
+            onAction = { callbacks.onAct(item) },
+            secondAction = stringResource(R.string.dl_search_again),
+            onSecondAction = { callbacks.onSearchAgain(item.title) },
+            modifier = modifier,
+        )
+        else -> ActivityRow(item, callbacks, modifier)
+    }
+}
+
+/** Shown as a card on the page (ActivityItemCard), not a row. */
+private val ActivityItem.asCard: Boolean
+    get() = action == ActivityAction.TRY_YOUTUBE || action == ActivityAction.GET_ANYWAY
 
 /**
  * The groups of §7 in order: Needs you, Getting now, Up next, Didn't work,
@@ -403,7 +463,9 @@ private fun Group(
     RoomSectionTitle(stringResource(title), Modifier.padding(vertical = 8.dp).heightIn(min = 24.dp))
     before.forEach { ActivityNoticeCard(it, callbacks) }
     items.take(limit ?: Int.MAX_VALUE).forEach { item ->
-        androidx.compose.runtime.key(item.key) { ActivityRow(item, callbacks, compact = compact) }
+        androidx.compose.runtime.key(item.key) {
+            if (!compact && item.asCard) ActivityItemCard(item, callbacks) else ActivityRow(item, callbacks, compact = compact)
+        }
     }
     after.forEach { ActivityNoticeCard(it, callbacks) }
 }
