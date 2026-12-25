@@ -74,6 +74,7 @@ import com.harmony.core.ui.room.RoomButton
 import com.harmony.core.ui.room.RoomButtonKind
 import com.harmony.core.ui.room.RoomChip
 import com.harmony.core.ui.room.RoomSectionTitle
+import com.harmony.core.ui.room.RoomSegmented
 import com.harmony.core.ui.room.StatusLine
 import com.harmony.core.ui.room.StatusTone
 import com.harmony.core.ui.theme.Room
@@ -93,6 +94,8 @@ import com.harmony.domain.analysis.model.SpectralReport
  */
 
 /** What the page is for right now: a song, an album, or a YouTube link. */
+enum class GetMusicMode { Songs, Albums, YouTube }
+
 internal class GetMusicActions(
     val onQueryChange: (String) -> Unit = {},
     val onSearch: () -> Unit = {},
@@ -100,11 +103,17 @@ internal class GetMusicActions(
     val onGet: (SpotiFlacSearchCandidate) -> Unit = {},
     val onGetIdentified: () -> Unit = {},
     val onCancelSpotiFlac: () -> Unit = {},
+    val onFormat: (SpotiFlacOutputFormat) -> Unit = {},
+    val onDolbyAtmos: () -> Unit = {},
     val onOpenVerification: (String) -> Unit = {},
     val onCheckAndRetry: () -> Unit = {},
     val onRetry: () -> Unit = {},
+    val onOtherSource: () -> Unit = {},
     val onToggleDetails: () -> Unit = {},
+    val onRetryYouTube: () -> Unit = {},
+    val onConvertYouTube: () -> Unit = {},
     val onRecognize: () -> Unit = {},
+    val onOpenSourceSheet: () -> Unit = {},
     val onGetAnyway: () -> Unit = {},
     val onVerifyAllProviders: () -> Unit = {},
 )
@@ -120,6 +129,42 @@ internal fun SpotiFlacOutputFormat.plainLabel(): Int = when (this) {
     else -> R.string.get_format_hires
 }
 
+@Composable
+internal fun ModeAndSource(
+    mode: GetMusicMode,
+    onMode: (GetMusicMode) -> Unit,
+    source: DownloadSource,
+    onOpenSourceSheet: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        RoomSegmented(
+            options = listOf(
+                stringResource(R.string.get_mode_songs),
+                stringResource(R.string.get_mode_albums),
+                stringResource(R.string.get_mode_youtube),
+            ),
+            selected = mode.ordinal,
+            onSelect = { onMode(GetMusicMode.entries[it]) },
+        )
+        if (mode != GetMusicMode.YouTube) {
+            // The source is an override (principle 1): one quiet line, a sheet to change it.
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClickLabel = stringResource(R.string.get_change_source), onClick = onOpenSourceSheet)
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(R.string.get_from), style = RoomType.bodySmall, color = Room.muted)
+                Spacer(Modifier.width(4.dp))
+                Text(source.displayName, style = RoomType.labelSmall, color = Room.amberText)
+                Icon(Icons.Rounded.ExpandMore, contentDescription = null, tint = Room.amberText, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+}
 
 /** The search field shared by songs, albums and links. */
 @Composable
@@ -256,6 +301,21 @@ internal fun SpotiFlacSongs(state: DownloadsViewModel.State, actions: GetMusicAc
                             fillWidth = true,
                         )
                     }
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.get_save_as), style = RoomType.labelSmall, color = r.muted)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                SpotiFlacOutputFormat.entries.forEach { format ->
+                    RoomChip(stringResource(format.plainLabel()), selected = !state.dolbyAtmosMode && state.spotiFlacOutputFormat == format, onClick = { actions.onFormat(format) })
+                }
+                // Its own request, only when chosen; only on a phone that can play it.
+                if (state.phonePlaysDolby) {
+                    RoomChip(stringResource(R.string.get_save_dolby), selected = state.dolbyAtmosMode, onClick = actions.onDolbyAtmos)
+                }
+            }
+            if (state.dolbyAtmosMode) {
+                Text(stringResource(R.string.get_save_dolby_body), style = RoomType.bodySmall, color = r.muted)
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -460,8 +520,14 @@ internal fun DownloadProblem(state: DownloadsViewModel.State, actions: GetMusicA
                 body = error,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (state.failedDownloadSource != null) {
+                if (state.canRetryYouTube) {
+                    RoomButton(stringResource(R.string.get_try_again), actions.onRetryYouTube, kind = RoomButtonKind.Tonal)
+                } else if (state.failedDownloadSource != null) {
                     RoomButton(stringResource(R.string.get_try_again), actions.onRetry, kind = RoomButtonKind.Tonal)
+                    RoomButton(
+                        stringResource(R.string.get_try_with, state.failedDownloadSource.alternative().displayName),
+                        actions.onOtherSource, kind = RoomButtonKind.Text,
+                    )
                     if (state.failedDownloadSource == DownloadSource.SPOTIFLAC) {
                         RoomButton(
                             stringResource(R.string.get_verify_all_sources),
@@ -606,6 +672,54 @@ private fun formatDuration(ms: Long): String {
     return "%d:%02d".format(s / 60, s % 60)
 }
 
+/**
+ * A YouTube link: paste, check the title, convert. YouTube audio is lossy;
+ * the page says so before converting, so the FLAC isn't mistaken for more.
+ */
+@Composable
+internal fun YouTubeLink(state: DownloadsViewModel.State, actions: GetMusicActions, modifier: Modifier = Modifier) {
+    val r = Room
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        GetSearchField(
+            value = state.query,
+            onValueChange = actions.onQueryChange,
+            onSearch = actions.onSearch,
+            label = stringResource(R.string.get_youtube_label),
+            leading = Icons.Rounded.Link,
+            enabled = !state.isConverting,
+        )
+        StatusLine(StatusTone.Info, title = stringResource(R.string.get_youtube_lossy))
+        state.identifiedTrack?.let { track ->
+            ResultRow(
+                title = track.title, subtitle = track.artist, artworkUrl = track.thumbnailUrl, durationMs = track.durationMs,
+                selected = true, busy = false, onSelect = {}, onGet = {}, showGet = false,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RoomButton(
+                stringResource(R.string.get_check_title), actions.onSearch, kind = RoomButtonKind.Tonal,
+                enabled = state.query.isNotBlank() && !state.isIdentifying && !state.isConverting, loading = state.isIdentifying,
+            )
+            RoomButton(
+                stringResource(R.string.get_convert), actions.onConvertYouTube,
+                enabled = state.query.isNotBlank() && !state.isConverting, loading = state.isConverting,
+            )
+        }
+        if (state.isConverting) {
+            TransferRow(
+                title = state.identifiedTrack?.title ?: stringResource(R.string.get_this_song),
+                detail = state.conversionStatus.ifBlank { stringResource(R.string.get_converting) },
+                fraction = state.conversionProgress.takeIf { it > 0f },
+                onStop = null,
+            )
+            KeepsGoing()
+        }
+        DownloadProblem(state, actions)
+        QueueNotes(state, actions)
+        state.report?.let { QualityVerdict(it) }
+        state.message?.takeIf { state.error == null }?.let { Text(it, style = RoomType.bodySmall, color = r.muted) }
+    }
+}
 
 /** The recent downloads, newest first, with where each came from and what it is. */
 @Composable
@@ -636,15 +750,79 @@ internal fun RecentDownloads(items: List<DownloadHistoryItem>) {
 }
 
 /**
- * Sources (the old Get music page): the provider check and a SpotiFLAC
- * search, for when a check is needed. Searching for music, links, albums,
- * the source and the quality all moved to Add, Get options and Settings ›
- * Adding music (C3).
+ * Choosing the source: a sheet with each engine said in plain words. The
+ * choice only changes when the listener confirms it; Harmony never switches
+ * sources on its own.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SourcesBody(state: DownloadsViewModel.State, actions: GetMusicActions, modifier: Modifier = Modifier) {
+internal fun SourceSheet(
+    selected: DownloadSource,
+    onSelect: (DownloadSource) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val r = Room
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = r.surface,
+        contentColor = r.ink,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(stringResource(R.string.get_source_title), style = RoomType.nameL, color = r.ink, modifier = Modifier.semantics { heading() })
+            Text(stringResource(R.string.get_source_body), style = RoomType.bodySmall, color = r.muted)
+            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    Triple(DownloadSource.SPOTIFLAC, R.string.get_source_spotiflac, R.string.get_source_spotiflac_body),
+                    Triple(DownloadSource.SOULSEEK, R.string.get_source_soulseek, R.string.get_source_soulseek_body),
+                ).forEach { (source, title, body) ->
+                    val on = source == selected
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (on) r.amberSoft else r.ground)
+                            .selectable(selected = on, role = Role.RadioButton, onClick = { onSelect(source) })
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            if (on) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                            contentDescription = null, tint = if (on) r.onAmberSoft else r.outline,
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(title), style = RoomType.title, color = if (on) r.onAmberSoft else r.ink)
+                            Text(stringResource(body), style = RoomType.bodySmall, color = if (on) r.onAmberSoft else r.muted)
+                        }
+                    }
+                }
+            }
+            RoomButton(stringResource(R.string.get_source_use), onConfirm, prominent = true, fillWidth = true)
+        }
+    }
+}
+
+/** The whole page below the top bar, for the app and for tests. */
+@Composable
+internal fun GetMusicBody(
+    state: DownloadsViewModel.State,
+    mode: GetMusicMode,
+    onMode: (GetMusicMode) -> Unit,
+    actions: GetMusicActions,
+    modifier: Modifier = Modifier,
+    soulseek: @Composable () -> Unit = { SoulseekSongs(state, actions, SoulseekActions()) },
+    albums: @Composable () -> Unit = {},
+) {
     Column(modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        SpotiFlacSongs(state, actions)
+        ModeAndSource(mode, onMode, state.preferredDownloadSource, actions.onOpenSourceSheet)
+        when {
+            mode == GetMusicMode.YouTube -> YouTubeLink(state, actions)
+            mode == GetMusicMode.Albums -> albums()
+            state.preferredDownloadSource == DownloadSource.SOULSEEK -> soulseek()
+            else -> SpotiFlacSongs(state, actions)
+        }
         RecentDownloads(state.downloadHistory)
         Text(stringResource(R.string.get_fair_use), style = RoomType.bodySmall, color = Room.muted)
     }

@@ -339,6 +339,8 @@ fun SettingsScreen(
                 stringResource(if (viewModel.phonePlaysDolby) R.string.settings_dolby_downloads_body else R.string.settings_dolby_no_decoder),
                 state.dolbyDownloads, viewModel::setDolbyDownloads,
             )
+            Text(stringResource(R.string.settings_sources_note), style = T.bodySmall, color = r.muted,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         }
 
         SettingsSection(stringResource(R.string.settings_tools)) {

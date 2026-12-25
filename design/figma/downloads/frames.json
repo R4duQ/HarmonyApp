@@ -196,21 +196,6 @@
       "name": "DL · Setări · Unde se salvează · Acces pierdut",
       "light": "218:6595",
       "dark": "218:7813"
-    },
-    "settings_quality": {
-      "name": "DL · Setări · Calitate",
-      "light": "260:11308",
-      "dark": "262:3630"
-    },
-    "soulseek_signed_out": {
-      "name": "DL · Setări · Cont Soulseek · Neconectat",
-      "light": "260:11504",
-      "dark": "262:3687"
-    },
-    "soulseek_connected": {
-      "name": "DL · Setări · Cont Soulseek · Conectat",
-      "light": "261:3639",
-      "dark": "262:3706"
     }
   },
   "variants": {

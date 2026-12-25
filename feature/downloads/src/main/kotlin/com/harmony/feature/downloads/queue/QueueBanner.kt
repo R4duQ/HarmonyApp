@@ -33,9 +33,6 @@ internal object QueueBanner {
                 step.line.ifBlank { "Converting…" } to (step.percent / 100f).coerceIn(0f, 1f)
             is SongDownloader.Step.Inspecting -> "Checking ${step.displayName}…" to null
         }
-        return ActiveDownload(
-            title = job.title.ifBlank { "Track" }, source = source, detail = detail, fraction = fraction,
-            origin = ActiveDownload.ORIGIN_QUEUE,
-        )
+        return ActiveDownload(title = job.title.ifBlank { "Track" }, source = source, detail = detail, fraction = fraction)
     }
 }

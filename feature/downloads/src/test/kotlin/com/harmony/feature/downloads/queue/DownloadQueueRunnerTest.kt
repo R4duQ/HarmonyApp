@@ -326,48 +326,6 @@ class DownloadQueueRunnerTest {
 
     // ── Fakes ──
 
-    @Test fun onlyALossyCopyWaitsForTheListenerWithTheFileKept() = runTest {
-        engine.answers["Low Tide"] = ArrayDeque(listOf(saved("Low Tide").copy(lossless = false, format = "MP3", bitDepth = null, bitrateKbps = 320)))
-        val id = add("Low Tide", kind = DownloadJobKind.AUTO, format = null)
-        assertEquals(DownloadQueueRunner.Idle.Empty, runner().run())
-        dao.job(id)!!.let {
-            assertEquals("NEEDS_YOU", it.state)
-            assertEquals(DownloadWaits.ONLY_LOSSY, it.reason)
-            assertEquals("320", it.message)
-            assertEquals("the file stays until the listener decides", "content://Low Tide", it.resultUri)
-        }
-    }
-
-    @Test fun anMp3AskedForIsSimplyAdded() = runTest {
-        engine.answers["Clip"] = ArrayDeque(listOf(saved("Clip").copy(lossless = false, format = "MP3", bitDepth = null, bitrateKbps = 320)))
-        val id = add("Clip", format = SpotiFlacOutputFormat.MP3_320)
-        runner().run()
-        assertEquals("DONE", dao.state(id))
-    }
-
-    @Test fun aSongWithNoFormatIsJudgedAgainstTheCeiling() = runTest {
-        // The engine's ceiling is CD here: a CD file is simply added, no "lower" note.
-        engine.answers["Night Ferry"] = ArrayDeque(listOf(saved("Night Ferry", bitDepth = 16, rate = 44_100)))
-        val id = add("Night Ferry", kind = DownloadJobKind.AUTO, format = null)
-        runner().run()
-        dao.job(id)!!.let {
-            assertEquals("DONE", it.state)
-            assertNull(it.reason)
-        }
-    }
-
-    @Test fun tryYouTubeWithNoLinkGoesToTheConverter() = runTest {
-        val id = dao.insert(
-            DownloadRequest(
-                track = IdentifiedTrack(artist = "Artist", title = "So What", sourceTitle = "So What"),
-                kind = DownloadJobKind.YOUTUBE, origin = DownloadOrigin.GET_MUSIC,
-            ).entity(DownloadJobState.QUEUED, 0),
-        )
-        runner().run()
-        assertEquals(listOf("So What" to Route.YOUTUBE), engine.calls)
-        assertEquals("DONE", dao.state(id))
-    }
-
     private fun saved(title: String, bitDepth: Int = 24, rate: Int = 96_000) = SongDownloader.Saved(
         uri = "content://$title", displayName = "$title.flac", sizeBytes = 1, source = DownloadSource.SPOTIFLAC,
         provider = "qobuz", format = "FLAC", lossless = true, bitDepth = bitDepth, sampleRateHz = rate,

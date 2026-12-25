@@ -1,12 +1,6 @@
 package com.harmony.feature.downloads.queue
 
-import com.harmony.feature.downloads.HarmonyDownloadException
-
-import com.harmony.feature.downloads.QualityCeiling
-
-
 import android.content.Context
-import android.net.ConnectivityManager
 import android.net.Uri
 import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkInfo
@@ -19,7 +13,6 @@ import com.harmony.domain.library.repository.LibraryRepository
 import com.harmony.domain.library.repository.PlaylistRepository
 import com.harmony.feature.downloads.DownloadStatusCenter
 import com.harmony.feature.downloads.SoulseekClient
-import com.harmony.feature.downloads.WifiOnly
 import com.harmony.feature.downloads.SoulseekConnectionStatus
 import com.harmony.feature.downloads.SoulseekFormatPreference
 import com.harmony.feature.downloads.SpotiFlacDownloadEngine
@@ -35,7 +28,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
@@ -52,11 +44,8 @@ internal class RealQueueEngine @Inject constructor(
     private val soulseek: SoulseekClient,
     private val settings: SettingsRepository,
     private val bus: DownloadProgressBus,
-    private val quality: QualityCeiling,
 ) : QueueEngine {
     override fun soulseekConnected() = soulseek.connectionState.value.status == SoulseekConnectionStatus.CONNECTED
-
-    override fun ceiling(): SpotiFlacOutputFormat = quality.ceiling.value
 
     override suspend fun fetch(job: DownloadJob, route: DownloadPlanner.Route, onStep: (SongDownloader.Step) -> Unit): SongDownloader.Saved {
         val p = job.payload
@@ -71,7 +60,7 @@ internal class RealQueueEngine @Inject constructor(
         return when (route) {
             DownloadPlanner.Route.LOSSLESS -> songs.spotiFlac(
                 track = job.track,
-                format = DownloadPlanner.format(job.format, ceiling()),
+                format = DownloadPlanner.format(job.format, SpotiFlacOutputFormat.fromName(null)),
                 owner = owner,
                 record = record.copy(title = record.title ?: job.track.sourceTitle),
                 checkIdentity = p.checkIdentity,
@@ -102,9 +91,7 @@ internal class RealQueueEngine @Inject constructor(
                 )
             }
             DownloadPlanner.Route.YOUTUBE -> songs.youTube(
-                // No link: "Try YouTube" after the lossless sources had nothing (R11). The video must be the same recording.
-                url = p.url ?: songs.findOnYouTube(job.track)
-                    ?: throw HarmonyDownloadException("YouTube has no video of this song that Harmony can be sure of."),
+                url = requireNotNull(p.url) { "This download has no link." },
                 baseName = p.baseName ?: job.track.displayName,
                 record = record,
                 scan = scan,
@@ -245,19 +232,11 @@ internal class RealQueueStarter @Inject constructor(
     private val bus: DownloadProgressBus,
     soulseek: SoulseekClient,
     spotiFlac: SpotiFlacDownloadEngine,
-    private val wifiOnly: WifiOnly,
 ) : QueueStarter {
     private val work = WorkManager.getInstance(context)
-    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     init {
-        // Only on Wi-Fi changed: a run waiting for the network gets the new rule
-        // at once. A running one is stopped (its song goes back to the queue)
-        // only when it now may not go on, on mobile data.
-        scope.launch {
-            wifiOnly.on.drop(1).distinctUntilChanged().collect { on -> applyNetworkRule(on) }
-        }
         scope.launch {
             soulseek.connectionState.map { it.status == SoulseekConnectionStatus.CONNECTED }.distinctUntilChanged().collect { connected ->
                 if (!connected) return@collect
@@ -290,26 +269,13 @@ internal class RealQueueStarter @Inject constructor(
             // Waiting to start (a slow-down's later run, or the network): start now instead.
             else -> ExistingWorkPolicy.REPLACE
         } ?: return@withContext
-        work.enqueueUniqueWork(DownloadQueueWorker.WORK, policy, DownloadQueueWorker.request(wifiOnly = wifiOnly.on.value))
+        work.enqueueUniqueWork(DownloadQueueWorker.WORK, policy, DownloadQueueWorker.request())
         Unit
     }
 
     override suspend fun startAt(atMs: Long) = withContext(Dispatchers.IO) {
         val delayMs = (atMs - System.currentTimeMillis()).coerceAtLeast(0)
-        work.enqueueUniqueWork(
-            DownloadQueueWorker.WORK, ExistingWorkPolicy.APPEND_OR_REPLACE,
-            DownloadQueueWorker.request(delayMs, wifiOnly = wifiOnly.on.value),
-        )
-        Unit
-    }
-
-    private suspend fun applyNetworkRule(on: Boolean) = withContext(Dispatchers.IO) {
-        val unfinished = work.getWorkInfosForUniqueWork(DownloadQueueWorker.WORK).get().filterNot { it.state.isFinished }
-        if (unfinished.isEmpty()) return@withContext
-        val running = unfinished.any { it.state == WorkInfo.State.RUNNING }
-        val metered = runCatching { connectivity?.isActiveNetworkMetered ?: false }.getOrDefault(false)
-        if (running && !(on && metered)) return@withContext
-        work.enqueueUniqueWork(DownloadQueueWorker.WORK, ExistingWorkPolicy.REPLACE, DownloadQueueWorker.request(wifiOnly = on))
+        work.enqueueUniqueWork(DownloadQueueWorker.WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, DownloadQueueWorker.request(delayMs))
         Unit
     }
 }

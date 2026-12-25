@@ -138,14 +138,8 @@ class DownloadQueueWorker @AssistedInject internal constructor(
         const val WORK = "harmony-downloads"
         private const val CHANNEL = "harmony_downloads"
 
-        /** [wifiOnly]: Settings › Adding music › Only on Wi-Fi, so the run waits for an unmetered network. */
-        fun request(delayMs: Long = 0, wifiOnly: Boolean = false): OneTimeWorkRequest = OneTimeWorkRequestBuilder<DownloadQueueWorker>()
-            .setConstraints(
-                Constraints.Builder()
-                    .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
-                    .setRequiresStorageNotLow(true)
-                    .build(),
-            )
+        fun request(delayMs: Long = 0): OneTimeWorkRequest = OneTimeWorkRequestBuilder<DownloadQueueWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).setRequiresStorageNotLow(true).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
             .addTag(WORK)

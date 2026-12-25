@@ -114,57 +114,6 @@ class DownloadJobRepositoryTest {
         assertEquals("QUEUED", dao.state(b))
     }
 
-    @Test fun pausingOneSongStopsOnlyThatSong() = runTest {
-        val a = queue.enqueue(request("A"))
-        val b = queue.enqueue(request("B"))
-        dao.update(dao.job(b)!!.copy(state = "RUNNING"))
-        val job = Job()
-        running.register(b, job) {}
-        queue.pause(b)
-        assertEquals("PAUSED", dao.state(b))
-        assertTrue(job.isCancelled)
-        assertEquals("QUEUED", dao.state(a))
-        dao.update(dao.job(a)!!.copy(state = "DONE"))
-        queue.pause(a)
-        assertEquals("a finished song is not paused", "DONE", dao.state(a))
-        queue.retry(b)
-        assertEquals("QUEUED", dao.state(b))
-    }
-
-    @Test fun aPausedPlaylistResumesAndOneThatPartlyWorkedRunsAgain() = runTest {
-        val group = queue.enqueueGroup("SPOTIFY_PLAYLIST", "Road trip", null, listOf(request("A"), request("B"), request("C")))
-        val (a, b, c) = dao.jobsInGroup(group)
-        dao.update(a.copy(state = "PAUSED"))
-        dao.update(b.copy(state = "DONE"))
-        dao.update(c.copy(state = "PAUSED"))
-        queue.resumeGroup(group)
-        assertEquals(listOf("QUEUED", "DONE", "QUEUED"), dao.jobsInGroup(group).map { it.state })
-
-        dao.update(dao.job(a.id)!!.copy(state = "FAILED", reason = "NOT_FOUND", attempts = 2))
-        dao.update(dao.job(c.id)!!.copy(state = "DONE"))
-        dao.updateGroup(dao.group(group)!!.copy(state = DownloadQueueRunner.GROUP_DONE))
-        val before = starter.starts
-        queue.retryGroup(group)
-        assertEquals(listOf("QUEUED", "DONE", "DONE"), dao.jobsInGroup(group).map { it.state })
-        assertEquals(0, dao.job(a.id)!!.attempts)
-        assertEquals("the playlist is finished again when the song is in", DownloadQueueRunner.GROUP_RUNNING, dao.group(group)!!.state)
-        assertEquals(before + 1, starter.starts)
-    }
-
-    @Test fun retryAllPutsBackEverySongThatDidNotWork() = runTest {
-        val single = queue.enqueue(request("Alone"))
-        val group = queue.enqueueGroup("SPOTIFY_PLAYLIST", "Road trip", null, listOf(request("A"), request("B")))
-        val (a, b) = dao.jobsInGroup(group)
-        dao.update(dao.job(single)!!.copy(state = "FAILED"))
-        dao.update(a.copy(state = "FAILED"))
-        dao.update(b.copy(state = "DONE"))
-        dao.updateGroup(dao.group(group)!!.copy(state = DownloadQueueRunner.GROUP_DONE))
-        queue.retryFailed()
-        assertEquals("QUEUED", dao.state(single))
-        assertEquals(listOf("QUEUED", "DONE"), dao.jobsInGroup(group).map { it.state })
-        assertEquals(DownloadQueueRunner.GROUP_RUNNING, dao.group(group)!!.state)
-    }
-
     @Test fun afterACheckOnlyTheSongsThatWaitedForItResume() = runTest {
         val check = queue.enqueue(request("A"))
         val soulseek = queue.enqueue(request("B"))
@@ -197,36 +146,5 @@ class DownloadJobRepositoryTest {
         now = DownloadJobRepository.DONE_KEPT_MS + 1
         queue.forgetOld()
         assertTrue(dao.rows.value.isEmpty())
-    }
-
-    @Test fun tryYouTubeRunsTheSameSongAgainAsAConversion() = runTest {
-        val id = queue.enqueue(request())
-        dao.update(dao.job(id)!!.copy(state = "FAILED", reason = "NOTHING_ANYWHERE", attempts = 2))
-        queue.tryYouTube(id)
-        dao.job(id)!!.let {
-            assertEquals("QUEUED", it.state)
-            assertEquals("YOUTUBE", it.kind)
-            assertEquals(0, it.attempts)
-            assertEquals(null, it.reason)
-        }
-        // Only a song that failed: a queued one is left alone.
-        val other = queue.enqueue(request("Blue Hour"))
-        queue.tryYouTube(other)
-        assertEquals("LOSSLESS", dao.job(other)!!.kind)
-    }
-
-    @Test fun aLossyCopyIsKeptOrSkippedAsTheListenerSays() = runTest {
-        val keep = queue.enqueue(request("Low Tide"))
-        val skip = queue.enqueue(request("High Tide"))
-        for (id in listOf(keep, skip)) {
-            dao.update(dao.job(id)!!.copy(state = "NEEDS_YOU", reason = DownloadWaits.ONLY_LOSSY, message = "320", resultUri = "content://$id"))
-        }
-        queue.keepLossy(keep)
-        assertEquals("DONE", dao.state(keep))
-        assertEquals("content://$keep", dao.job(keep)!!.resultUri)
-
-        assertEquals("the file to remove", "content://$skip", queue.skipLossy(skip))
-        assertEquals("CANCELLED", dao.state(skip))
-        assertEquals("only once", null, queue.skipLossy(skip))
     }
 }

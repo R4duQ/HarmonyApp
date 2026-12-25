@@ -70,9 +70,7 @@ import com.harmony.feature.equalizer.EqualizerScreen
 import com.harmony.feature.home.HomeScreen
 import com.harmony.feature.home.OnlineScreen
 import com.harmony.feature.downloads.DownloadsScreen
-import com.harmony.feature.downloads.album.AlbumPageArgs
-import com.harmony.feature.downloads.album.AlbumPageRoute
-import com.harmony.feature.downloads.album.AlbumPageScreen
+import com.harmony.feature.downloads.AlbumDownloadScreen
 import com.harmony.feature.library.LibraryActionsHost
 import com.harmony.feature.library.LibraryActionsViewModel
 import com.harmony.feature.discover.provider.ShflAlbumCatalog
@@ -111,17 +109,14 @@ object Routes {
     const val ONLINE = "online"
     /** Owned by :feature:discover so the route string lives with the screen. */
     const val DISCOVER = DiscoverRoute.ROUTE
-    /** The download sources page (checks, Soulseek); a `downloads?q=…` search goes to Add. */
+    /** The download sources page; Add hands it a search as `downloads?q=…`. */
     const val DOWNLOADS = "downloads"
     const val DOWNLOADS_PATTERN = "downloads?q={q}"
     /** Every way music comes in: one search and four doors. */
     const val ADD = "add"
-    /** Everything being fetched, in full (the Activity sheet's "See all downloads"). */
-    const val ACTIVITY = "downloads_activity"
-    const val ALBUM_DOWNLOAD = AlbumPageRoute.PATTERN
+    const val ALBUM_DOWNLOAD = "album_download/{discoverId}"
     const val SPOTIFY_TRANSFER = "spotify_playlist_transfer"
     const val SETTINGS = "settings"
-    const val SOULSEEK_ACCOUNT = "settings/soulseek"
     const val NOW_PLAYING = "now_playing"
     /** Now Playing with the Play on sheet open (Add › From your computer). */
     const val NOW_PLAYING_PLAY_ON = "now_playing?playOn=true"
@@ -222,8 +217,6 @@ fun HarmonyApp(
     var librarySearchSignal by rememberSaveable { mutableIntStateOf(0) }
     var librarySearchText by rememberSaveable { mutableStateOf<String?>(null) }
     var librarySearchResetSignal by rememberSaveable { mutableIntStateOf(0) }
-    // A search handed to Add from elsewhere (`downloads?q=…`), read once by Add.
-    var pendingAddQuery by rememberSaveable { mutableStateOf<String?>(null) }
     var showActivity by rememberSaveable { mutableStateOf(false) }
 
     fun goTo(route: String) {
@@ -243,15 +236,6 @@ fun HarmonyApp(
     }
 
     val counts = rememberActivityCounts()
-    // Where the download rows lead. The provider check still opens the sources page, where its verification lives.
-    val activityCallbacks = com.harmony.feature.downloads.activity.ActivityCallbacks(
-        onCheck = { open(Routes.DOWNLOADS) },
-        onConnectSoulseek = { open(Routes.SOULSEEK_ACCOUNT) },
-        onOpenPlaylist = { open("playlist/$it") },
-        onOpenAlbum = { open(AlbumPageRoute.of(android.net.Uri.encode(it))) },
-        onOpenDiscover = { open(Routes.DISCOVER) },
-        onChooseFolder = { open(Routes.SETTINGS) },
-    )
     val topActions: @Composable RowScope.() -> Unit = {
         ActivityPill(counts.running, counts.needsYou, counts.failed, onClick = { showActivity = true })
         if (!wide) {
@@ -353,21 +337,15 @@ fun HarmonyApp(
                 page(Routes.ADD, wideMaxWidth = TabletPageMaxWidth) {
                     AddScreen(
                         actions = AddActions(
+                            onSearch = { q -> open("downloads?q=${android.net.Uri.encode(q)}") },
                             onIdentify = { open(Routes.RECOGNIZE) },
                             onSpotify = { open(Routes.SPOTIFY_TRANSFER) },
                             onDiscover = { open(Routes.DISCOVER) },
                             onComputer = { open(Routes.NOW_PLAYING_PLAY_ON) },
-                            onOpenDownloads = { open(Routes.ACTIVITY) },
-                            onOpenImport = { open(Routes.SPOTIFY_TRANSFER) },
-                            onChooseSongs = { open(AlbumPageRoute.of(android.net.Uri.encode(it.id), it.choosing, it.choice)) },
                         ),
                         contentPadding = PaddingValues(bottom = chromeHeight),
                         topActions = topActions,
-                        activityCallbacks = activityCallbacks,
-                        initialQuery = pendingAddQuery,
                     )
-                    // Read once: Back and returning to the tab keep the field as the listener left it.
-                    LaunchedEffect(pendingAddQuery) { pendingAddQuery = null }
                 }
                 page(Routes.DISCOVER, wideMaxWidth = TabletPageMaxWidth) {
                     DiscoverScreen(
@@ -434,51 +412,25 @@ fun HarmonyApp(
                     arguments = listOf(navArgument("q") { type = NavType.StringType; nullable = true; defaultValue = null }),
                     wideMaxWidth = TabletPageMaxWidth,
                 ) { entry ->
-                    // A search handed here (old links, `downloads?q=`) goes to Add's one search (R5).
-                    val handed = entry.arguments?.getString("q")
-                    if (!handed.isNullOrBlank()) {
-                        LaunchedEffect(handed) {
-                            pendingAddQuery = handed
-                            navController.popIfCurrent(entry)
-                            goTo(Routes.ADD)
-                        }
-                        return@page
-                    }
                     DownloadsScreen(
+                        onOpenAlbum = { if (it.isNotBlank()) open("album_download/${android.net.Uri.encode(it)}") },
                         onOpenRecognize = { open(Routes.RECOGNIZE) },
+                        initialQuery = entry.arguments?.getString("q"),
                         onBack = { navController.popIfCurrent(entry) },
-                    )
-                }
-                page(Routes.ACTIVITY, wideMaxWidth = TabletPageMaxWidth) { entry ->
-                    com.harmony.feature.downloads.activity.DownloadsActivityScreen(
-                        onBack = { navController.popIfCurrent(entry) },
-                        onOpenAdd = { goTo(Routes.ADD) },
-                        onOpenSources = { open(Routes.DOWNLOADS) },
-                        callbacks = activityCallbacks,
+                        onOpenSettings = { open(Routes.SETTINGS) },
                     )
                 }
                 page(
                     Routes.ALBUM_DOWNLOAD,
-                    arguments = listOf(navArgument(AlbumPageRoute.ID) { type = NavType.StringType }) +
-                        AlbumPageRoute.OPTIONAL.map { navArgument(it) { type = NavType.StringType; nullable = true; defaultValue = null } },
+                    arguments = listOf(navArgument("discoverId") { type = NavType.StringType }),
                     wideMaxWidth = TabletPageMaxWidth,
                 ) { entry ->
-                    val id = entry.arguments?.getString(AlbumPageRoute.ID).orEmpty()
+                    val id = entry.arguments?.getString("discoverId").orEmpty()
                     val album = ShflAlbumCatalog.albums.firstOrNull { it.id == id }
-                    val args = remember(entry) {
-                        AlbumPageArgs(
-                            id, album?.title.orEmpty(), album?.artist.orEmpty(), album?.artistAliases.orEmpty(),
-                            choosing = AlbumPageRoute.choosing { entry.arguments?.getString(it) },
-                            choice = AlbumPageRoute.choice { entry.arguments?.getString(it) },
-                        )
-                    }
-                    AlbumPageScreen(
-                        args,
+                    AlbumDownloadScreen(id, album?.title ?: "Album", album?.artist.orEmpty(),
                         onBack = { navController.popIfCurrent(entry) },
-                        onOpenSources = { open(Routes.DOWNLOADS) },
-                        onOpenSoulseek = { open(Routes.SOULSEEK_ACCOUNT) },
-                        onReview = libraryActions::openReview,
-                    )
+                        onOpenDownloads = { open(Routes.DOWNLOADS) },
+                        onReview = libraryActions::openReview, artistAliases = album?.artistAliases.orEmpty())
                 }
                 page(Routes.SETTINGS) { entry ->
                     SettingsScreen(
@@ -487,12 +439,10 @@ fun HarmonyApp(
                         onOpenEqualizer = { open(Routes.EQUALIZER) },
                         onBack = { navController.popIfCurrent(entry) },
                         storageSection = {
-                            com.harmony.feature.downloads.settings.AddingMusicSettings(onOpenSoulseekAccount = { open(Routes.SOULSEEK_ACCOUNT) })
+                            // The Soulseek account still lives on Get music until it moves here (C3).
+                            com.harmony.feature.downloads.settings.StorageSettingsSection(onConnectSoulseek = { open(Routes.DOWNLOADS) })
                         },
                     )
-                }
-                page(Routes.SOULSEEK_ACCOUNT) { entry ->
-                    com.harmony.feature.downloads.settings.SoulseekAccountScreen(onBack = { navController.popIfCurrent(entry) })
                 }
                 page(Routes.RECOGNIZE) { entry ->
                     com.harmony.feature.downloads.RecognizeScreen(
@@ -609,21 +559,7 @@ fun HarmonyApp(
         }
     }
     if (showActivity) {
-        ActivitySheet(
-            onDismiss = { showActivity = false },
-            onOpenAll = { open(Routes.ACTIVITY) },
-            // Each of these leaves the sheet for its page.
-            callbacks = activityCallbacks.let { c ->
-                c.copy(
-                    onCheck = { showActivity = false; c.onCheck(it) },
-                    onConnectSoulseek = { showActivity = false; c.onConnectSoulseek() },
-                    onOpenPlaylist = { showActivity = false; c.onOpenPlaylist(it) },
-                    onOpenAlbum = { showActivity = false; c.onOpenAlbum(it) },
-                    onOpenDiscover = { showActivity = false; c.onOpenDiscover() },
-                    onChooseFolder = { showActivity = false; c.onChooseFolder() },
-                )
-            },
-        )
+        ActivitySheet(onDismiss = { showActivity = false }, onOpenAll = { open(Routes.DOWNLOADS) })
     }
     LibraryActionsHost(libraryActions)
 }

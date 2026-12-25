@@ -1,7 +1,5 @@
 package com.harmony.feature.downloads.queue
 
-import com.harmony.feature.downloads.OnlineSourceMatch
-
 import com.harmony.domain.analysis.model.SpectralReport
 import com.harmony.feature.downloads.ConvertedFlac
 import com.harmony.feature.downloads.DolbyCompanionDownloads
@@ -297,9 +295,6 @@ class SongDownloader @Inject internal constructor(
         return if (inspect) inspected(result, onStep) else result
     }
 
-    /** "Try YouTube" (R11): the video of [track]'s own recording, found by name and length. */
-    suspend fun findOnYouTube(track: IdentifiedTrack): String? = engines.findOnYouTube(track)
-
     /**
      * A YouTube video converted on the phone. The history row is written after
      * the spectral check, the first point where the file's real bit depth and
@@ -419,9 +414,6 @@ internal interface SongEngines {
     suspend fun soulseekDownload(candidate: SoulseekSearchCandidate, patience: SoulseekDownloadPatience): SoulseekDownloadedFile
 
     suspend fun youTube(url: String, baseName: String, onProgress: (Float, String) -> Unit): ConvertedFlac
-
-    /** The ordinary YouTube video that is [track]'s recording, or null when none can be told apart. */
-    suspend fun findOnYouTube(track: IdentifiedTrack): String? = null
     suspend fun validateFlacUrl(url: String): ValidatedFlac
     suspend fun directFlac(url: String, baseName: String, onProgress: (Float, String) -> Unit): ConvertedFlac
 
@@ -479,24 +471,6 @@ internal class RealSongEngines @Inject constructor(
 
     override suspend fun youTube(url: String, baseName: String, onProgress: (Float, String) -> Unit) =
         repository.downloadYouTubeAsFlac(youtubeUrl = url, preferredBaseName = baseName, onProgress = onProgress)
-
-    override suspend fun findOnYouTube(track: IdentifiedTrack): String? {
-        val title = track.title.ifBlank { track.sourceTitle }
-        if (title.isBlank() || track.artist.isBlank()) return null
-        val wanted = com.harmony.domain.online.CatalogTrack(
-            videoId = "",
-            title = title,
-            artists = listOf(track.artist),
-            album = track.album.ifBlank { null },
-            albumId = null,
-            durationMs = track.durationMs.takeIf { it > 0 },
-            kind = com.harmony.domain.online.CatalogKind.SONG,
-            explicit = null,
-            playable = null,
-        )
-        val video = OnlineSourceMatch.pickVideo(wanted, repository.searchYouTube(wanted)) ?: return null
-        return "https://www.youtube.com/watch?v=${video.id}"
-    }
 
     override suspend fun validateFlacUrl(url: String) = repository.validateFlacUrl(url)
 

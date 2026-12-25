@@ -13,7 +13,6 @@ import android.os.StatFs
 import androidx.core.app.NotificationCompat
 import androidx.hilt.work.HiltWorker
 import androidx.work.*
-import com.harmony.feature.downloads.album.AlbumTrackNote
 import com.harmony.core.database.dao.DownloadRecordDao
 import com.harmony.core.database.entity.DownloadRecordEntity
 import com.harmony.core.datastore.SettingsRepository
@@ -280,7 +279,7 @@ class AlbumDownloadWorker @AssistedInject constructor(
             val verification = failure is SpotiFlacException && failure.errorType.equals("verification_required", true)
             albums.updateTrack(album.id, track.id) {
                 it.copy(status = if (verification) AlbumTrackStatus.VERIFY else AlbumTrackStatus.NEEDS_RETRY,
-                    error = if (verification) null else AlbumTrackNote.ofFailure(failure, AlbumDownloadPolicy.source(album.source), System.currentTimeMillis()))
+                    error = if (verification) "Open provider verification, then resume this album." else failure.message?.take(240) ?: "Download failed")
             }
             if (verification) return TrackTurn(outcome = Outcome.STOP, stop = true)
             val retry = failure is IOException || failure.cause is IOException || failure is DownloadEngineBusyException
@@ -476,9 +475,7 @@ class AlbumDownloadWorker @AssistedInject constructor(
                     else downloads.publishStagedFlac(file, name, folders)
                 staged = null
                 albums.updateTrack(album.id, track.id) { it.copy(uri = saved.uri.toString(), downloaded = true,
-                    sizeBytes = saved.sizeBytes, status = AlbumTrackStatus.DOWNLOADED,
-                    // Hi-Res asked for, CD received: said quietly under the song (R12).
-                    error = AlbumTrackNote.ofSaved(SpotiFlacOutputFormat.fromName(album.format), extension != "mp3", info.bitDepth, info.sampleRateHz)) }
+                    sizeBytes = saved.sizeBytes, status = AlbumTrackStatus.DOWNLOADED, error = null) }
                 records.upsert(DownloadRecordEntity(uri = saved.uri.toString(), title = track.title, artist = track.artist,
                     source = album.source, provider = provider, format = extension.uppercase(Locale.ROOT), bitDepth = info.bitDepth,
                     sampleRateHz = info.sampleRateHz, fileSizeBytes = saved.sizeBytes,
@@ -493,7 +490,7 @@ class AlbumDownloadWorker @AssistedInject constructor(
                         trackId = track.id, bytesPerSecond = if (p.downloadedBytes > 0) speed.sample(p.downloadedBytes) else 0L))
                 }
                 // Shown under the downloaded song (AlbumBatches), so "why no Atmos?" has an answer.
-                if (outcome.note != null) albums.updateTrack(album.id, track.id) { it.copy(error = outcome.note) }
+                albums.updateTrack(album.id, track.id) { it.copy(error = outcome.note) }
             }
         } finally { staged?.let(SpotiFlacStaging::discardHandedOff) }
     }

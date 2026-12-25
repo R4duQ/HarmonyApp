@@ -42,9 +42,7 @@ class AlbumDownloadQueue @Inject constructor(
     private val albums: AlbumJourneyRepository,
     private val soulseek: SoulseekClient,
     statusCenter: DownloadStatusCenter,
-    wifi: WifiOnly,
 ) {
-    private val albumWifi = AlbumWifi(context.getSharedPreferences(AlbumWifi.PREFERENCES, Context.MODE_PRIVATE), wifi.on)
     private val work = WorkManager.getInstance(context)
     private val mutex = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -71,9 +69,7 @@ class AlbumDownloadQueue @Inject constructor(
         wifiOnly: Boolean = false,
         trackIds: Set<String> = emptySet(),
     ): Int = mutex.withLock {
-        queueLocked(albumId, source, format, wifiOnly, trackIds).also {
-            albumWifi.set(albumId, wifiOnly)
-        }
+        queueLocked(albumId, source, format, wifiOnly, trackIds)
     }
 
     private suspend fun queueLocked(
@@ -113,17 +109,17 @@ class AlbumDownloadQueue @Inject constructor(
         val album = album(albumId)
         // Still queued, its job stopped (the notification's Pause, or Android): just run the queue again.
         if (album.queuedAt > 0L) {
-            ensureWorker(albumWifi.next(albums.journeys.value))
+            ensureWorker(wifiOnly = false)
             return@withLock
         }
-        queueLocked(albumId, AlbumDownloadPolicy.source(album.source), SpotiFlacOutputFormat.fromName(album.format), albumWifi.of(albumId))
+        queueLocked(albumId, AlbumDownloadPolicy.source(album.source), SpotiFlacOutputFormat.fromName(album.format))
     }
 
     /** One track, back into the album (after a failure, or a skip). */
     suspend fun retryTrack(albumId: String, trackId: String): Unit = mutex.withLock {
         val album = album(albumId)
         check(album.queuedAt == 0L) { "Wait for this album to finish or pause it, then retry the track." }
-        queueLocked(albumId, AlbumDownloadPolicy.source(album.source), SpotiFlacOutputFormat.fromName(album.format), albumWifi.of(albumId), setOf(trackId))
+        queueLocked(albumId, AlbumDownloadPolicy.source(album.source), SpotiFlacOutputFormat.fromName(album.format), trackIds = setOf(trackId))
     }
 
     /**
@@ -144,7 +140,7 @@ class AlbumDownloadQueue @Inject constructor(
         }))
         if (processing) {
             work.cancelUniqueWork(AlbumDownloadWorker.WORK).result.awaitResult()
-            if (albums.journeys.value.any { it.queuedAt > 0L }) ensureWorker(albumWifi.next(albums.journeys.value))
+            if (albums.journeys.value.any { it.queuedAt > 0L }) ensureWorker(wifiOnly = false)
         }
     }
 
