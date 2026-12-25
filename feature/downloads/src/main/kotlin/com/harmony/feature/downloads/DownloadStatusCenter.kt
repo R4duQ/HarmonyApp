@@ -22,7 +22,17 @@ data class ActiveDownload(
     val bytesPerSecond: Long = 0L,
     /** The same album's other tracks downloading at the same time, each with its own track id and progress. */
     val parallel: List<ActiveDownload> = emptyList(),
-)
+    /** Who publishes it ([ORIGIN_QUEUE], [ORIGIN_DISCOVER]), so Activity can tell the engines apart; null for the older screens. */
+    val origin: String? = null,
+    /** For a run of several songs (Discover): the song coming in now, from 1, of [of]. 0 when not a run. */
+    val index: Int = 0,
+    val of: Int = 0,
+) {
+    companion object {
+        const val ORIGIN_QUEUE = "queue"
+        const val ORIGIN_DISCOVER = "discover"
+    }
+}
 
 /** A finished download, shown briefly and then dismissed. */
 data class DownloadOutcome(
@@ -70,6 +80,7 @@ class DownloadStatusCenter @Inject constructor() {
         if (download == null) owners.remove(owner) else owners[owner] = download
         _active.value = owners.entries.lastOrNull { it.key.startsWith("album:") }?.value
             ?: owners.values.lastOrNull()
+        _all.value = owners.values.toList()
     }
 
     @Synchronized private fun finish(owner: String, title: String, succeeded: Boolean, message: String?) {
@@ -81,6 +92,14 @@ class DownloadStatusCenter @Inject constructor() {
 
     /** Non-null while something is downloading. */
     val active: StateFlow<ActiveDownload?> = _active.asStateFlow()
+
+    private val _all = MutableStateFlow<List<ActiveDownload>>(emptyList())
+
+    /**
+     * Every transfer that is running, one per publisher, oldest first. Activity
+     * lists them all, so an album no longer hides the song next to it.
+     */
+    val all: StateFlow<List<ActiveDownload>> = _all.asStateFlow()
 
     private val _outcome = MutableStateFlow<DownloadOutcome?>(null)
 

@@ -114,6 +114,8 @@ object Routes {
     const val DOWNLOADS_PATTERN = "downloads?q={q}"
     /** Every way music comes in: one search and four doors. */
     const val ADD = "add"
+    /** Everything being fetched, in full (the Activity sheet's "See all downloads"). */
+    const val ACTIVITY = "downloads_activity"
     const val ALBUM_DOWNLOAD = "album_download/{discoverId}"
     const val SPOTIFY_TRANSFER = "spotify_playlist_transfer"
     const val SETTINGS = "settings"
@@ -236,6 +238,15 @@ fun HarmonyApp(
     }
 
     val counts = rememberActivityCounts()
+    // Where the download rows lead: the check and the Soulseek account live on Get music for now (C3).
+    val activityCallbacks = com.harmony.feature.downloads.activity.ActivityCallbacks(
+        onCheck = { open(Routes.DOWNLOADS) },
+        onConnectSoulseek = { open(Routes.DOWNLOADS) },
+        onOpenPlaylist = { open("playlist/$it") },
+        onOpenAlbum = { open("album_download/${android.net.Uri.encode(it)}") },
+        onOpenDiscover = { open(Routes.DISCOVER) },
+        onChooseFolder = { open(Routes.SETTINGS) },
+    )
     val topActions: @Composable RowScope.() -> Unit = {
         ActivityPill(counts.running, counts.needsYou, counts.failed, onClick = { showActivity = true })
         if (!wide) {
@@ -420,6 +431,14 @@ fun HarmonyApp(
                         onOpenSettings = { open(Routes.SETTINGS) },
                     )
                 }
+                page(Routes.ACTIVITY, wideMaxWidth = TabletPageMaxWidth) { entry ->
+                    com.harmony.feature.downloads.activity.DownloadsActivityScreen(
+                        onBack = { navController.popIfCurrent(entry) },
+                        onOpenAdd = { goTo(Routes.ADD) },
+                        onOpenSources = { open(Routes.DOWNLOADS) },
+                        callbacks = activityCallbacks,
+                    )
+                }
                 page(
                     Routes.ALBUM_DOWNLOAD,
                     arguments = listOf(navArgument("discoverId") { type = NavType.StringType }),
@@ -559,7 +578,21 @@ fun HarmonyApp(
         }
     }
     if (showActivity) {
-        ActivitySheet(onDismiss = { showActivity = false }, onOpenAll = { open(Routes.DOWNLOADS) })
+        ActivitySheet(
+            onDismiss = { showActivity = false },
+            onOpenAll = { open(Routes.ACTIVITY) },
+            // Each of these leaves the sheet for its page.
+            callbacks = activityCallbacks.let { c ->
+                c.copy(
+                    onCheck = { showActivity = false; c.onCheck(it) },
+                    onConnectSoulseek = { showActivity = false; c.onConnectSoulseek() },
+                    onOpenPlaylist = { showActivity = false; c.onOpenPlaylist(it) },
+                    onOpenAlbum = { showActivity = false; c.onOpenAlbum(it) },
+                    onOpenDiscover = { showActivity = false; c.onOpenDiscover() },
+                    onChooseFolder = { showActivity = false; c.onChooseFolder() },
+                )
+            },
+        )
     }
     LibraryActionsHost(libraryActions)
 }

@@ -37,6 +37,15 @@ class DiscoveryDownloadWorker @AssistedInject constructor(
     private val dolby: DolbyCompanionDownloads,
 ) : CoroutineWorker(context, parameters) {
     private val publisher = statusCenter.forOwner(album = true)
+
+    /** The playlist and the song coming in now, as Activity shows the run ("Getting song 2 of 9"). */
+    private class Run(val name: String, val index: Int, val of: Int) {
+        fun shown(source: String, detail: String?, fraction: Float?) = ActiveDownload(
+            title = name, source = source, detail = detail, fraction = fraction,
+            origin = ActiveDownload.ORIGIN_DISCOVER, index = index, of = of,
+        )
+    }
+    private var run = Run("", 0, 0)
     private val batchId get() = inputData.getString("batch") ?: error("Missing playlist selection")
     private fun batch() = discovery.state.value.batches.first { it.id == batchId }
     private suspend fun update(change: (DiscoveryBatch) -> DiscoveryBatch) = discovery.update { s ->
@@ -73,7 +82,8 @@ class DiscoveryDownloadWorker @AssistedInject constructor(
                 DiscoveryTransferProgress.report(snapshot.id, song.key, song.title, null)
                 (applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
                     .notify(DownloadNotificationIds.DISCOVERY, notification(snapshot.name, detail).notification)
-                publisher.publishActive(ActiveDownload(snapshot.name, source.name, detail))
+                run = Run(snapshot.name, index + 1, total)
+                publisher.publishActive(run.shown(source.name, song.title, null))
                 try {
                     // One track is staged at a time; allow for hi-res input plus transcoding and publishing.
                     check(StatFs(applicationContext.cacheDir.path).availableBytes >
@@ -162,7 +172,7 @@ class DiscoveryDownloadWorker @AssistedInject constructor(
             var fromEngine = false
             if (source == DownloadSource.SPOTIFLAC) {
                 val result = spoti.download(track, format, SpotiFlacRequestOwner.DISCOVERY_DOWNLOAD) { p ->
-                    publisher.publishActive(ActiveDownload(song.title, "SpotiFLAC", p.detail ?: p.stage.label, p.fraction))
+                    publisher.publishActive(run.shown("SpotiFLAC", p.detail ?: p.stage.label, p.fraction))
                     DiscoveryTransferProgress.report(batchId, song.key, song.title, p.fraction)
                 }
                 file = result.tempFile; extension = result.outputFormat.extension; provider = result.provider
@@ -202,7 +212,7 @@ class DiscoveryDownloadWorker @AssistedInject constructor(
             // The song is in the library; its Dolby version, when a source has one, comes next.
             if (fromEngine && extension == "flac") {
                 val outcome = dolby.fetch(track, savedUri, name, emptyList(), SpotiFlacRequestOwner.DISCOVERY_DOWNLOAD) { p ->
-                    publisher.publishActive(ActiveDownload(song.title, "SpotiFLAC", p.detail ?: "Dolby Atmos version…", p.fraction))
+                    publisher.publishActive(run.shown("SpotiFLAC", p.detail ?: "Dolby Atmos version…", p.fraction))
                 }
                 outcome.note?.let { android.util.Log.i("HarmonyDolby", "${song.title}: $it") }
             }

@@ -147,6 +147,61 @@ class DownloadJobRepository @Inject internal constructor(
         if (moved > 0) wake()
     }
 
+    /** Pauses one song: a running one stops where it is; [retry] carries it on. */
+    suspend fun pause(id: Long) {
+        val paused = mutex.withLock {
+            val row = dao.job(id) ?: return
+            val state = DownloadJobState.of(row.state)
+            if (state != DownloadJobState.QUEUED && state != DownloadJobState.RUNNING) return
+            dao.update(row.copy(state = DownloadJobState.PAUSED.name, updatedAt = clock()))
+            true
+        }
+        if (paused) {
+            running.stop(id)
+            bus.poke()
+        }
+    }
+
+    /** The paused songs of a group go back to the queue. */
+    suspend fun resumeGroup(groupId: Long) {
+        val moved = mutex.withLock {
+            dao.jobsInGroup(groupId).count { row ->
+                (DownloadJobState.of(row.state) == DownloadJobState.PAUSED).also { paused ->
+                    if (paused) dao.update(row.copy(state = DownloadJobState.QUEUED.name, updatedAt = clock()))
+                }
+            }
+        }
+        if (moved > 0) wake()
+    }
+
+    /**
+     * The songs of a group that didn't work go back to the queue, and the group
+     * runs again: its playlist is made (or completed) when they are in.
+     */
+    suspend fun retryGroup(groupId: Long) {
+        val moved = mutex.withLock {
+            val group = dao.group(groupId) ?: return
+            val failed = dao.jobsInGroup(groupId).filter { DownloadJobState.of(it.state) == DownloadJobState.FAILED }
+            if (failed.isEmpty()) return
+            failed.forEach {
+                dao.update(it.copy(state = DownloadJobState.QUEUED.name, reason = null, message = null, notBefore = 0, attempts = 0, updatedAt = clock()))
+            }
+            dao.updateGroup(group.copy(state = DownloadQueueRunner.GROUP_RUNNING, updatedAt = clock()))
+            failed.size
+        }
+        if (moved > 0) wake()
+    }
+
+    /** Every song that didn't work, on its own or in a group, goes back to the queue. */
+    suspend fun retryFailed() {
+        val (singles, groupIds) = mutex.withLock {
+            val failed = dao.jobsIn(listOf(DownloadJobState.FAILED.name))
+            failed.filter { it.groupId == null }.map { it.id } to failed.mapNotNull { it.groupId }.distinct()
+        }
+        singles.forEach { retry(it) }
+        groupIds.forEach { retryGroup(it) }
+    }
+
     /** Pause all: nothing downloads until [resumePaused]. */
     suspend fun pauseAll() {
         mutex.withLock {

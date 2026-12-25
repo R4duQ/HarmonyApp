@@ -4,6 +4,23 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 230 — One place for downloads
+
+Everything from build 229, plus everything being fetched now shows in one place, whatever
+started it (a song, an album, a Spotify playlist, Discover):
+
+- **The Activity pill** counts every download that is running or waiting. An album no
+  longer hides the song next to it.
+- **The Activity sheet** groups them: Needs you, Getting now, Up next (the first three),
+  Didn't work and Done today, each with its one action (Pause, Remove, Retry, Check, Play).
+  **See all downloads** opens the new Downloads page.
+- **The Downloads page** has the full lists, a summary line ("1 needs you · 1 getting ·
+  3 waiting") and Pause all, Resume all or Retry all. When a source asks for a check, slows
+  Harmony down or the music folder can't be reached, a card above the list says so once.
+  With nothing running, it says how many songs were added in the last 30 days.
+- A song that a source slowed down while it was downloading stays under Getting now and
+  says when it carries on.
+
 ## Build 229 — More on the Online page
 
 Everything from build 228, plus, on Online:
