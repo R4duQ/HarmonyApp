@@ -12,7 +12,7 @@ android {
 
     defaultConfig {
         applicationId = "com.harmony.app"
-        versionCode = 229
+        versionCode = 230
         versionName = "1.0"
         manifestPlaceholders["harmonyLabel"] = "@string/app_name"
 

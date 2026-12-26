@@ -145,6 +145,15 @@ class ConnectSession @Inject constructor(
     private var searchJob: Job? = null
     private var startJob: Job? = null
 
+    private val _held = MutableStateFlow(false)
+
+    /**
+     * Whether the phone stays awake for a computer: while that plays, and for a
+     * while into a pause. The service stays in the foreground meanwhile, or
+     * Android would freeze the paused app, locks and all.
+     */
+    val held: StateFlow<Boolean> = _held
+
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -1065,7 +1074,7 @@ class ConnectSession @Inject constructor(
     private fun coverFor(item: MediaItem): ByteArray? {
         val md = item.mediaMetadata
         md.artworkData?.let { return it }
-        val art = md.artworkUri ?: return null
+        val art = md.artworkUri ?: return files.sharedCover(item.mediaId) ?: item.localConfiguration?.uri?.let(::coverInside)
         val id = item.mediaId.toLongOrNull()
         if (id != null && art.authority == com.harmony.core.media.artwork.ArtworkProvider.AUTHORITY) {
             artworkCache.bytes(id, maxSize = 640, userArtwork = art.getQueryParameter("user") == "true")?.let { return it }
@@ -1395,6 +1404,7 @@ class ConnectSession @Inject constructor(
         val now = SystemClock.elapsedRealtime()
         if (wantPlay || pausedAt == 0L) pausedAt = if (wantPlay) 0L else now
         val hold = isActive && (wantPlay || now - pausedAt < PAUSED_HOLD_MS)
+        _held.value = hold
         lockJob?.cancel()
         if (hold && !wantPlay) {
             // Let go once the pause has lasted long enough.
@@ -1417,6 +1427,7 @@ class ConnectSession @Inject constructor(
     private fun releaseLocks() {
         lockJob?.cancel()
         pausedAt = 0L
+        _held.value = false
         runCatching {
             if (wifiLock?.isHeld == true) wifiLock?.release()
             if (wakeLock?.isHeld == true) wakeLock?.release()

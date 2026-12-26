@@ -66,6 +66,9 @@ internal class PhoneFileServer(private val context: Context, private val listene
         return "$base/track/$key?t=$secret" to (if (cover != null && cover.isNotEmpty()) "$base/art/$key?t=$secret" else null)
     }
 
+    /** [id]'s cover if it was shared lately, so it isn't read out of its file again. */
+    fun sharedCover(id: String): ByteArray? = covers[id]
+
     /** Makes only [id]'s cover fetchable (a song further down "up next"); null when it has none. */
     fun shareCover(id: String, cover: ByteArray?, host: String): String? {
         if (cover == null || cover.isEmpty()) return null
@@ -129,6 +132,22 @@ internal class PhoneFileServer(private val context: Context, private val listene
         }
     }
 }
+
+/** The cover inside an online song's prepared file (these have no artwork address); null for any other song. */
+internal fun coverInside(uri: Uri): ByteArray? {
+    if (com.harmony.domain.playback.OnlineSongs.keyOf(uri.toString()) == null) return null
+    val retriever = android.media.MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(uri.path)
+        retriever.embeddedPicture?.takeIf { it.size in 1..MAX_COVER_BYTES }
+    } catch (_: Exception) {
+        null // Gone from the cache, or not readable: the song plays without a picture.
+    } finally {
+        runCatching { retriever.release() }
+    }
+}
+
+private const val MAX_COVER_BYTES = 2_000_000
 
 /** A content:// document, readable from any offset. */
 private class ContentRangeSource(

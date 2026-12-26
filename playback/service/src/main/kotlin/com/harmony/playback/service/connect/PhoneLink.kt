@@ -452,7 +452,7 @@ class PhoneLink @Inject constructor(
 
     /** The song's cover, at most 640 px, as the Connect session sends it. */
     private fun cover(song: Song): ByteArray? {
-        val uri = song.artworkUri?.toUri() ?: return null
+        val uri = song.artworkUri?.toUri() ?: return coverInside(song.uri.toUri())
         if (uri.authority == ArtworkProvider.AUTHORITY) {
             artworkCache.bytes(song.id, maxSize = 640, userArtwork = uri.getQueryParameter("user") == "true")?.let { return it }
         }

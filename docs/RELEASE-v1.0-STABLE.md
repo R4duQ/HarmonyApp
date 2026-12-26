@@ -4,6 +4,14 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 230 — Steadier pauses on the computer
+
+Everything from build 229, plus, when music plays on your computer:
+
+- **Pausing no longer drops the link**: the phone keeps the session ready for ten minutes, so play
+  picks up where you left off. Harmony's notification stays on the phone in the meantime.
+- **Covers of online songs** now show on the computer too.
+
 ## Build 229 — More on the Online page
 
 Everything from build 228, plus, on Online:

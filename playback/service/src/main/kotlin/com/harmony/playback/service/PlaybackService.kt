@@ -25,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -114,6 +115,29 @@ class PlaybackService : MediaLibraryService() {
         // Through the session's player, so it also pauses a computer playing over Connect.
         sleepTimer.attach(connectPlayer, serviceScope)
         callback.attach(harmonyPlayer, sleepTimer)
+        // Into the foreground when a paused song moves to a computer, out of it when the pause has lasted.
+        // While playing, Media3 sees to it itself.
+        serviceScope.launch {
+            connect.held.drop(1).collect {
+                mediaSession?.takeIf { isSessionAdded(it) && !it.player.playWhenReady }?.let { onUpdateNotification(it, false) }
+            }
+        }
+    }
+
+    /**
+     * Media3 leaves the foreground at every pause; with the music on a computer
+     * the phone stays reachable for a while after one ([ConnectSession.held]).
+     */
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        if (!startInForegroundRequired && connect.held.value) {
+            try {
+                return super.onUpdateNotification(session, true)
+            } catch (e: IllegalStateException) {
+                // Android 12+ doesn't let every background app in; the pause is then as Media3 has it.
+                AutoDiagnostics.log("no foreground for the pause: ${e.javaClass.simpleName}")
+            }
+        }
+        super.onUpdateNotification(session, startInForegroundRequired)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
