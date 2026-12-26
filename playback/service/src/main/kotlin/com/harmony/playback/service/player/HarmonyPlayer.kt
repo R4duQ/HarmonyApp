@@ -2,6 +2,7 @@ package com.harmony.playback.service.player
 
 import android.content.Context
 import android.os.Build
+import android.os.Handler
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -14,7 +15,10 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -671,11 +675,23 @@ class HarmonyPlayer(
                 // Media3's own sink skips custom processors with float output,
                 // and truncates to 16 bits before them without it.
                 HiResEqAudioSink.create(context, equalizer)
+
+            /** The phone's own decoders, 16-bit FLAC asked for as it is; the app has no decoder extensions. */
+            override fun buildAudioRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                audioSink: AudioSink,
+                eventHandler: Handler,
+                eventListener: AudioRendererEventListener,
+                out: ArrayList<Renderer>,
+            ) {
+                out += FlacSafeAudioRenderer(
+                    context, codecAdapterFactory, mediaCodecSelector, enableDecoderFallback, eventHandler, eventListener, audioSink,
+                )
+            }
         }.apply {
-            // Prefer Media3's own decoders (FLAC, Opus, etc. via extensions if
-            // present) before falling back to MediaCodec, for consistent
-            // gapless behaviour across OEM codec implementations.
-            setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
             // A decoder that fails to start (or dies) hands over to the next one
             // that can play the format, instead of failing the song.
             setEnableDecoderFallback(true)

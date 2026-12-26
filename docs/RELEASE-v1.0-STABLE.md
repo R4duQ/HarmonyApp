@@ -4,15 +4,23 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
-## Build 231 — No more damaged songs
+## Build 232 — FLAC on Samsung phones
+
+Everything from build 231, plus:
+
+- **16-bit FLAC songs should no longer play as loud noise** on Samsung phones. Samsung's FLAC
+  decoder can say it sends one kind of sound and send another; Harmony now asks it for the
+  song's own 16 bits. Nothing is lost in quality, and 24-bit songs play as before.
+- Songs that sounded distorted for this reason are not damaged: no need to delete or download
+  them again.
+
+## Build 231 — Downloads checked whole
 
 Everything from build 230, plus, for downloads:
 
-- **Every FLAC is checked from start to end** before it is saved. A source can send a file that
-  starts right and is noise after that: loud distortion in one player, silence in another.
+- **Every FLAC is checked from start to end** before it is saved, so a damaged file is not kept.
 - **The next source is asked** when one sends a damaged file. If no other source has the song,
   Harmony says the file was damaged and saves nothing.
-- Songs saved damaged by an earlier build stay as they are: delete them and download them again.
 
 ## Build 230 — Steadier pauses on the computer
 
