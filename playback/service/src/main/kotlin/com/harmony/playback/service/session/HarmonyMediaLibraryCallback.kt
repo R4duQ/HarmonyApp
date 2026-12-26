@@ -216,6 +216,7 @@ class HarmonyMediaLibraryCallback @Inject constructor(
                     clarityBalance = com.harmony.core.model.EqClarity.balance(args.getFloat(ARG_EQ_CLARITY_BALANCE, 0f)),
                     studio = com.harmony.core.model.ClarityStudio.decode(args.getString(ARG_EQ_STUDIO))
                         ?: com.harmony.core.model.ClarityStudio(classic = true),
+                    pro = com.harmony.core.model.ProEq.decode(args.getString(ARG_EQ_PRO)),
                 )
             )
             else -> return Futures.immediateFuture(
@@ -669,5 +670,6 @@ class HarmonyMediaLibraryCallback @Inject constructor(
         const val ARG_EQ_CLARITY_INTENSITY = "eqClarityIntensity"
         const val ARG_EQ_CLARITY_BALANCE = "eqClarityBalance"
         const val ARG_EQ_STUDIO = "eqStudioV2"
+        const val ARG_EQ_PRO = "eqPro"
     }
 }

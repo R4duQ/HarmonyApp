@@ -1,5 +1,14 @@
 package com.harmony.feature.equalizer
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import com.harmony.core.model.PeqBand
+import com.harmony.core.model.PeqType
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
@@ -274,4 +283,114 @@ class EqualizerScreenTest {
     @Test fun shotModalClarityDark() = renderShot(true, EqTile.CLARITY, "eq-modal-clarity-dark.png")
     @Test fun shotModalAutoDark() = renderShot(true, EqTile.AUTO_LIVE, "eq-modal-auto-dark.png")
     @Test fun shotModalOutputDark() = renderShot(true, EqTile.OUTPUT, "eq-modal-output-dark.png")
+
+    private val proEq = com.harmony.core.model.ProEq(
+        on = true,
+        bands = listOf(
+            PeqBand(PeqType.LOW_SHELF, 105f, 5f, 0.7f),
+            PeqBand(PeqType.PEAK, 1_000f, -4f, 1.4f),
+            PeqBand(PeqType.PEAK, 3_200f, 3f, 2f),
+            PeqBand(PeqType.HIGH_PASS, 25f),
+        ),
+    )
+
+    private fun showPro(start: EqSettings, status: EqStatus = sampleStatus(), dark: Boolean = true, tile: EqTile? = EqTile.PRO): () -> EqSettings {
+        val state = mutableStateOf(start)
+        rule.mainClock.autoAdvance = false
+        val telemetry = sampleTelemetry()
+        rule.setContent {
+            HarmonyTheme(darkTheme = dark, dynamicColors = false, reducedMotion = true) {
+                EqualizerContent(
+                    eq = state.value,
+                    status = status,
+                    receiver = null,
+                    onBack = {},
+                    onSetEnabled = { state.value = state.value.copy(enabled = it) },
+                    onToggleEq = {},
+                    onToggleAuto = {},
+                    onBand = { _, _ -> },
+                    onApplyPreset = {},
+                    onFlat = {},
+                    onSetBitPerfect = {},
+                    onToggleClarity = {},
+                    onClarityIntensity = {},
+                    onClarityBalance = {},
+                    onStudio = {},
+                    onPro = { state.value = state.value.copy(pro = it, enabled = state.value.enabled || it.on) },
+                    telemetry = telemetry,
+                    initialTile = tile,
+                )
+            }
+        }
+        settle()
+        return { state.value }
+    }
+
+    @Test
+    fun proBandsAreAddedDraggedAndRemoved() {
+        val eq = showPro(sampleEq(enabled = false))
+        rule.onNodeWithTag("eq_pro_add").performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+        assertTrue(eq().proActive)
+        assertEquals(PeqBand(), eq().pro.bands.single())
+        settle() // the new band is drawn on the frame after
+
+        // 1 kHz sits at ln(50)/ln(1000) of the width; drag it up and to the right.
+        rule.onNodeWithTag("eq_pro_graph", useUnmergedTree = true).performTouchInput {
+            val from = Offset(width * (kotlin.math.ln(50f) / kotlin.math.ln(1000f)), height / 2f)
+            swipe(from, from + Offset(width * 0.1f, -height * 0.2f), 200)
+        }
+        settle()
+        val moved = eq().pro.bands.single()
+        assertEquals(1_000f * Math.pow(1000.0, 0.1).toFloat(), moved.freqHz, 40f)
+        assertEquals(6f, moved.gainDb, 0.3f)
+        assertEquals(-moved.gainDb, eq().pro.effectivePreampDb, 0.02f)
+
+        rule.onNodeWithTag("eq_pro_remove").performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+        assertTrue(eq().pro.bands.isEmpty())
+    }
+
+    @Test
+    fun proRestsTheSlidersAndTheirSwitchTakesThemBack() {
+        val eq = showPro(sampleEq().copy(pro = proEq), tile = EqTile.GRAPHIC_EQ)
+        rule.onNodeWithTag("eq_graphic_switch").assertIsOff().performClick()
+        settle()
+        assertTrue(eq().enabled)
+        assertFalse(eq().pro.on)
+        assertEquals(proEq.bands, eq().pro.bands)
+        assertTrue(eq().autoActive)
+        rule.onNodeWithTag("eq_graphic_switch").assertIsOn()
+    }
+
+    @Test
+    fun aPastedCurveReplacesTheBandsAndCanBeUndone() {
+        val clipboard = rule.activity.getSystemService(android.content.ClipboardManager::class.java)
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("eq", "Preamp: -2 dB\nFilter 1: ON PK Fc 105 Hz Gain -2.3 dB Q 1.4"))
+        val eq = showPro(sampleEq().copy(pro = proEq))
+        rule.onNodeWithTag("eq_pro_paste").performSemanticsAction(SemanticsActions.OnClick)
+        // Parsing runs off the main thread, outside the test clock.
+        for (i in 0 until 100) {
+            if (eq().pro.bands.size == 1) break
+            Thread.sleep(20)
+            settle()
+        }
+        settle()
+        assertEquals(105f, eq().pro.bands.single().freqHz, 0f)
+        rule.onNodeWithTag("eq_pro_undo").performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+        assertEquals(proEq, eq().pro)
+    }
+
+    @Test
+    fun bitPerfectSaysTheBandsAreNotHeard() {
+        showPro(sampleEq().copy(pro = proEq), sampleStatus(bitPerfect = true))
+        rule.onNodeWithTag("eq_pro_bit_perfect", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag("eq_pro_switch").assertIsOff()
+    }
+
+    @Test fun shotProDark() { showPro(sampleEq().copy(pro = proEq)); saveScreenshot("eq-modal-pro-dark.png") }
+    @Test fun shotProLight() { showPro(sampleEq().copy(pro = proEq), dark = false); saveScreenshot("eq-modal-pro-light.png") }
+    @Test fun shotProGrid() { showPro(sampleEq().copy(pro = proEq), tile = null)
+        saveScreenshot("eq-grid-pro.png") }
 }

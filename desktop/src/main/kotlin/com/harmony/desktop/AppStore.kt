@@ -170,14 +170,14 @@ data class DesktopSettings(
                     peq = eq.optJSONArray("peq")?.let { a ->
                         List(a.length()) { i ->
                             val b = a.getJSONObject(i)
-                            com.harmony.desktop.engine.PeqBand(
-                                type = runCatching { com.harmony.desktop.engine.PeqType.valueOf(b.optString("type")) }.getOrDefault(com.harmony.desktop.engine.PeqType.PEAK),
+                            com.harmony.core.model.PeqBand(
+                                type = runCatching { com.harmony.core.model.PeqType.valueOf(b.optString("type")) }.getOrDefault(com.harmony.core.model.PeqType.PEAK),
                                 freqHz = b.optDouble("f", 1000.0).toFloat().coerceIn(20f, 20_000f),
                                 gainDb = b.optDouble("g", 0.0).toFloat().coerceIn(-12f, 12f),
-                                q = b.optDouble("q", 1.0).toFloat().coerceIn(0.1f, 10f),
+                                q = b.optDouble("q", 1.0).toFloat().coerceIn(com.harmony.core.model.Parametric.MIN_Q, com.harmony.core.model.Parametric.MAX_Q),
                                 on = b.optBoolean("on", true),
                             )
-                        }.take(com.harmony.desktop.engine.Parametric.MAX_BANDS)
+                        }.take(com.harmony.core.model.Parametric.MAX_BANDS)
                     } ?: emptyList(),
                     peqOn = eq.optBoolean("peqOn"),
                     peqPreampDb = eq.optDouble("peqPreamp", 0.0).toFloat().coerceIn(-12f, 0f),

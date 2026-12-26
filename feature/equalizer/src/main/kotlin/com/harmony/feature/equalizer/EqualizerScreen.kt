@@ -92,6 +92,7 @@ import com.harmony.core.model.ClarityStudio
 import com.harmony.core.model.EqClarity
 import com.harmony.core.model.EqPresets
 import com.harmony.core.model.EqSettings
+import com.harmony.core.model.ProEq
 import com.harmony.core.model.StudioSession
 import com.harmony.core.ui.component.EditorialCircleButton
 import com.harmony.core.ui.component.EditorialPalette
@@ -108,6 +109,7 @@ import com.harmony.domain.playback.EqLive
 import com.harmony.domain.playback.EqOutput
 import com.harmony.domain.playback.EqStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -146,11 +148,15 @@ class EqualizerViewModel @Inject constructor(
     fun toggle() = update { it.copy(enabled = !it.enabled) }
 
     /** AUTO LIVE; switching it on switches the equalizer on too. */
-    fun toggleAuto() = update { it.copy(auto = !it.auto, enabled = it.enabled || !it.auto) }
+    fun toggleAuto() = update {
+        val on = !it.autoActive
+        it.copy(auto = on, enabled = it.enabled || on, pro = if (on) it.pro.copy(on = false) else it.pro)
+    }
 
     fun setBand(index: Int, gainDb: Float) = update { current ->
         current.copy(
             enabled = true,
+            pro = current.pro.copy(on = false),
             bandGainsDb = EqSettings.sanitize(
                 current.bandGainsDb.toMutableList().also {
                     it[index] = gainDb.coerceIn(-EqSettings.MAX_GAIN_DB, EqSettings.MAX_GAIN_DB)
@@ -161,7 +167,7 @@ class EqualizerViewModel @Inject constructor(
 
     fun applyPreset(name: String) {
         val preset = EqPresets.named(name) ?: return
-        update { it.copy(enabled = true, bandGainsDb = preset) }
+        update { it.copy(enabled = true, bandGainsDb = preset, pro = it.pro.copy(on = false)) }
     }
 
     /** FLAT: every slider and the preamp at 0. Auto keeps listening. */
@@ -179,15 +185,25 @@ class EqualizerViewModel @Inject constructor(
 
     fun setStudio(studio: ClarityStudio) = update { it.copy(studio = studio.safe()) }
 
+    /** Dragging a point changes this many times a second: only the newest is worth saving. */
+    private val proEdits = Channel<ProEq>(Channel.CONFLATED)
+
+    fun setPro(pro: ProEq) { proEdits.trySend(pro) }
+
+    init {
+        viewModelScope.launch {
+            for (pro in proEdits) save { it.copy(pro = pro, enabled = it.enabled || pro.on) }
+        }
+    }
+
     private val updateMutex = Mutex()
 
     private fun update(transform: (EqSettings) -> EqSettings) {
-        viewModelScope.launch {
-            updateMutex.withLock {
-                val current = settings.settings.first().eq
-                settings.setEq(transform(current))
-            }
-        }
+        viewModelScope.launch { save(transform) }
+    }
+
+    private suspend fun save(transform: (EqSettings) -> EqSettings) = updateMutex.withLock {
+        settings.setEq(transform(settings.settings.first().eq))
     }
 }
 
@@ -205,6 +221,7 @@ internal enum class EqTile(
     CLARITY("eq_tile_clarity", "Clarity", 0.76f, 0.30f),
     AUTO_LIVE("eq_tile_auto", "Auto live", 0.24f, 0.68f),
     OUTPUT("eq_tile_output", "Output", 0.76f, 0.68f),
+    PRO("eq_tile_pro", "Pro", 0.5f, 0.92f),
 }
 
 // =====================================================================
@@ -236,6 +253,7 @@ fun EqualizerScreen(
         onClarityIntensity = viewModel::setClarityIntensity,
         onClarityBalance = viewModel::setClarityBalance,
         onStudio = viewModel::setStudio,
+        onPro = viewModel::setPro,
     )
 }
 
@@ -256,6 +274,7 @@ internal fun EqualizerContent(
     onClarityIntensity: (Float) -> Unit,
     onClarityBalance: (Float) -> Unit,
     onStudio: (ClarityStudio) -> Unit,
+    onPro: (ProEq) -> Unit = {},
     telemetry: LiveDspTelemetry = rememberLiveDspTelemetry(),
     initialTile: EqTile? = null,
 ) {
@@ -264,6 +283,8 @@ internal fun EqualizerContent(
     val isReduced = reducedMotion
     val haptics = LocalHapticFeedback.current
     val sessionBypassed = rememberSessionBypassed()
+    // Pro rests the ten bands and Auto without touching what's saved for them.
+    val sliders = if (eq.pro.on) eq.copy(enabled = false, auto = false) else eq
 
     var selectedTile by remember { mutableStateOf(initialTile) }
     var lastTile by remember { mutableStateOf(initialTile) }
@@ -373,6 +394,7 @@ internal fun EqualizerContent(
                             status.bitPerfect -> "Bit-perfect · DAC gets the file untouched"
                             !eq.enabled -> "Off · music plays flat"
                             sessionBypassed -> "Session bypassed · tap Clarity to restore"
+                            eq.pro.on -> "Pro · ${proSummary(eq.pro)}"
                             eq.clarity -> "Clarity · ${if (eq.studio.classic) "Classic" else eq.studio.mode.name}"
                             eq.auto -> "Auto live · adaptive balance"
                             else -> EqPresets.matching(eq.bandGainsDb)?.let { "Preset · $it" } ?: "Active · custom curve"
@@ -445,7 +467,8 @@ internal fun EqualizerContent(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     GraphicEqTile(
-                        eq = eq,
+                        eq = sliders,
+                        proOn = eq.proActive,
                         status = status,
                         telemetry = telemetry,
                         room = room,
@@ -467,7 +490,7 @@ internal fun EqualizerContent(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     AutoLiveTile(
-                        eq = eq,
+                        eq = sliders,
                         status = status,
                         room = room,
                         onClick = { openTile(EqTile.AUTO_LIVE) },
@@ -481,8 +504,27 @@ internal fun EqualizerContent(
                     )
                 }
 
+                BentoSquareTile(
+                    tag = EqTile.PRO.tag,
+                    icon = Icons.Rounded.Tune,
+                    title = EqTile.PRO.title,
+                    subtitle = when {
+                        status.bitPerfect -> "Bypassed"
+                        eq.pro.bands.isEmpty() -> "Free bands · AutoEQ import"
+                        else -> proSummary(eq.pro)
+                    },
+                    badge = if (eq.proActive && !status.bitPerfect) "ON" else "OFF",
+                    active = eq.proActive && !status.bitPerfect,
+                    accent = room.amberText,
+                    room = room,
+                    onClick = { openTile(EqTile.PRO) },
+                    modifier = Modifier.fillMaxWidth().height(176.dp),
+                ) {
+                    ProPreview(eq.pro, eq.proActive && !status.bitPerfect, room)
+                }
+
                 Text(
-                    text = "Tap any square to zoom in and tune",
+                    text = "Tap any card to zoom in and tune",
                     style = RoomType.micro,
                     color = room.muted,
                     textAlign = TextAlign.Center,
@@ -500,6 +542,8 @@ internal fun EqualizerContent(
                 progress = progress,
                 isReduced = isReduced,
                 eq = eq,
+                sliders = sliders,
+                onPro = onPro,
                 status = status,
                 receiver = receiver,
                 palette = palette,
@@ -739,6 +783,7 @@ private fun BentoSquareTile(
 @Composable
 private fun GraphicEqTile(
     eq: EqSettings,
+    proOn: Boolean,
     status: EqStatus,
     telemetry: LiveDspTelemetry,
     room: RoomColors,
@@ -749,6 +794,7 @@ private fun GraphicEqTile(
     val preset = EqPresets.matching(eq.bandGainsDb)
     val subtitle = when {
         status.bitPerfect -> "Bypassed"
+        proOn -> "Resting · Pro is on"
         !eq.enabled -> "Flat · 10 bands"
         preset != null -> preset
         else -> "Custom curve"
@@ -1022,6 +1068,8 @@ private fun ZoomedTileOverlay(
     progress: Float,
     isReduced: Boolean,
     eq: EqSettings,
+    sliders: EqSettings,
+    onPro: (ProEq) -> Unit,
     status: EqStatus,
     receiver: String?,
     palette: EditorialPalette,
@@ -1101,6 +1149,7 @@ private fun ZoomedTileOverlay(
                         EqOutput.WIRED_HEADPHONES -> Icons.Rounded.Headphones
                         EqOutput.PHONE_SPEAKER -> Icons.Rounded.Speaker
                     } to status.output.label
+                    EqTile.PRO -> Icons.Rounded.Tune to "Up to 10 free bands · ±12 dB"
                 }
                 Box(
                     modifier = Modifier
@@ -1116,7 +1165,16 @@ private fun ZoomedTileOverlay(
                     Text(subtitle, style = RoomType.micro, color = room.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 when (tile) {
-                    EqTile.GRAPHIC_EQ -> EditorialSwitch(eq.enabled, onSetEnabled, palette)
+                    EqTile.GRAPHIC_EQ -> EditorialSwitch(
+                        checked = sliders.enabled,
+                        // Under Pro this hands the sound back to the sliders.
+                        onCheckedChange = {
+                            if (eq.pro.on) onPro(eq.pro.copy(on = false))
+                            onSetEnabled(it)
+                        },
+                        palette = palette,
+                        modifier = Modifier.testTag("eq_graphic_switch"),
+                    )
                     EqTile.CLARITY -> EditorialSwitch(
                         checked = eq.enabled && eq.clarity && !status.bitPerfect,
                         onCheckedChange = { if (!status.bitPerfect) onToggleClarity() },
@@ -1124,12 +1182,18 @@ private fun ZoomedTileOverlay(
                         modifier = Modifier.testTag("eq_clarity_switch"),
                     )
                     EqTile.AUTO_LIVE -> EditorialSwitch(
-                        checked = eq.enabled && eq.auto,
+                        checked = eq.autoActive,
                         onCheckedChange = { onToggleAuto() },
                         palette = palette,
                         modifier = Modifier.testTag("eq_auto_switch"),
                     )
                     EqTile.OUTPUT -> Unit
+                    EqTile.PRO -> EditorialSwitch(
+                        checked = eq.proActive && !status.bitPerfect,
+                        onCheckedChange = { if (!status.bitPerfect) onPro(eq.pro.copy(on = !eq.proActive)) },
+                        palette = palette,
+                        modifier = Modifier.testTag("eq_pro_switch"),
+                    )
                 }
                 Box(
                     modifier = Modifier
@@ -1158,8 +1222,15 @@ private fun ZoomedTileOverlay(
             ) {
                 when (tile) {
                     EqTile.GRAPHIC_EQ -> {
+                        if (eq.proActive) {
+                            Text(
+                                "Pro is on and takes the place of these bands. Moving one turns Pro off; its bands stay saved.",
+                                style = RoomType.bodySmall,
+                                color = room.amberText,
+                            )
+                        }
                         LiveEqualizerPanel(
-                            eq = eq,
+                            eq = sliders,
                             status = status,
                             telemetry = telemetry,
                             onToggleEq = onToggleEq,
@@ -1197,9 +1268,17 @@ private fun ZoomedTileOverlay(
                     )
 
                     EqTile.AUTO_LIVE -> AutoModalContent(
-                        eq = eq,
+                        eq = sliders,
                         status = status,
                         room = room,
+                    )
+
+                    EqTile.PRO -> ProModalContent(
+                        eq = eq,
+                        bitPerfect = status.bitPerfect,
+                        palette = palette,
+                        room = room,
+                        onPro = onPro,
                     )
 
                     EqTile.OUTPUT -> OutputModalContent(
@@ -1389,6 +1468,11 @@ private fun AutoModalContent(
         style = RoomType.bodySmall,
         color = room.muted,
     )
+}
+
+private fun proSummary(pro: ProEq): String {
+    val n = pro.bands.count { it.on }
+    return (if (n == 1) "1 band" else "$n bands") + if (pro.autoPreamp) " · auto preamp" else ""
 }
 
 private fun fmtMinus(text: String): String = text.replace('-', '−')

@@ -15,6 +15,7 @@ import com.harmony.core.model.EqAuto
 import com.harmony.core.model.EqClarity
 import com.harmony.core.model.ClarityStudio
 import com.harmony.core.model.EqSettings
+import com.harmony.core.model.ProEq
 import com.harmony.core.model.OutputForm
 import com.harmony.core.model.OutputForms
 import com.harmony.core.model.ReplayGainMode
@@ -142,6 +143,7 @@ class SettingsRepository @Inject constructor(
         val EQ_CLARITY_INTENSITY = floatPreferencesKey("eq_clarity_intensity")
         val EQ_CLARITY_BALANCE = floatPreferencesKey("eq_clarity_balance")
         val EQ_STUDIO = stringPreferencesKey("eq_clarity_studio")
+        val EQ_PRO = stringPreferencesKey("eq_pro")
         val ENERGY = floatPreferencesKey("energy_slider") // -1 sentinel = off
         val SOULSEEK_FORMAT = stringPreferencesKey("soulseek_format_preference")
         val ONLINE_MIX = booleanPreferencesKey("online_mix_enabled")
@@ -225,6 +227,7 @@ class SettingsRepository @Inject constructor(
                 p[Keys.EQ_CLARITY_INTENSITY] ?: EqClarity.DEFAULT_INTENSITY,
                 p[Keys.EQ_CLARITY_BALANCE] ?: 0f,
             ) else ClarityStudio(),
+            pro = ProEq.decode(p[Keys.EQ_PRO]),
         )
     }
 
@@ -403,6 +406,7 @@ class SettingsRepository @Inject constructor(
         it[Keys.EQ_CLARITY_INTENSITY] = EqClarity.intensity(eq.clarityIntensity)
         it[Keys.EQ_CLARITY_BALANCE] = EqClarity.balance(eq.clarityBalance)
         it[Keys.EQ_STUDIO] = eq.studio.encode()
+        it[Keys.EQ_PRO] = eq.pro.safe().encode()
     }
 
     private suspend inline fun edit(

@@ -175,7 +175,7 @@ class PlayerViewModel @Inject constructor(
 
     /** The equalizer's AUTO LIVE is calibrating to the music (the mini player says so). */
     val liveSpectralEq: StateFlow<Boolean> = settings.settings
-        .map { it.eq.enabled && it.eq.auto }
+        .map { it.eq.autoActive }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     fun setBrainHudVisible(visible: Boolean) = queueManager.setDebugOverlayVisible(visible)

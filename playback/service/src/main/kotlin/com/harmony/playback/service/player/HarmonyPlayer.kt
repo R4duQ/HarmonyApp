@@ -383,13 +383,17 @@ class HarmonyPlayer(
     fun setEqualizer(settings: EqSettings) {
         val before = eq
         eq = settings
-        val gains = EqSettings.sanitize(settings.bandGainsDb).toFloatArray()
+        // Pro takes the place of the ten sliders; they rest flat under it.
+        val pro = settings.pro.takeIf { settings.proActive }
+        val proPreamp = pro?.effectivePreampDb ?: 0f
+        val gains = EqSettings.sanitize(settings.bandGainsDb.takeIf { pro == null }).toFloatArray()
         for (engine in engines) {
             // The sliders; with Auto on, the engine adds its live offsets to them.
             engine.equalizer.setBandGains(gains)
-            engine.equalizer.setPreampDb(settings.preampDb)
+            engine.equalizer.setPreampDb(if (pro == null) settings.preampDb else 0f)
+            engine.equalizer.parametric.set(pro?.bands.orEmpty(), proPreamp)
             engine.equalizer.setEqEnabled(settings.enabled)
-            engine.equalizer.setAutoMode(settings.enabled && settings.auto)
+            engine.equalizer.setAutoMode(settings.autoActive)
             // Clarity Live runs while the EQ is on; the engine rests Auto while it does.
             val on = settings.enabled && settings.clarity
             engine.equalizer.setClarity(on && settings.studio.classic, settings.clarityIntensity, settings.clarityBalance)

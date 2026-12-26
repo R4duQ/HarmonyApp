@@ -4,6 +4,18 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 235 — Pro equalizer
+
+Everything from build 234, plus, on the Equalizer page:
+
+- **Pro**: up to ten free bands (20 Hz to 20 kHz, ±12 dB, Q 0.3 to 12) as peaks, shelves,
+  high-pass or low-pass. Drag them on a graph that shows each band and their sum.
+- **AutoEQ and Equalizer APO**: open or paste a headphone's file, with filters or a `GraphicEQ`
+  curve. Harmony says what it had to leave out, and Undo brings your bands back.
+- **Automatic preamp**: the level drops by the curve's highest point, so a boost doesn't clip.
+- Pro takes the place of the ten sliders and of Auto live; both keep their settings. Bit-perfect
+  USB still sends the file untouched, and the card says so.
+
 ## Build 234 — Mornye 5.6.0
 
 Everything from build 233, plus, for downloads:

@@ -4,8 +4,8 @@ import androidx.compose.ui.graphics.Color
 import com.harmony.desktop.DesktopApp
 import com.harmony.desktop.engine.AudioEngine
 import com.harmony.desktop.engine.EqConfig
-import com.harmony.desktop.engine.PeqBand
-import com.harmony.desktop.engine.PeqType
+import com.harmony.core.model.PeqBand
+import com.harmony.core.model.PeqType
 import com.harmony.desktop.library.LocalTrack
 import com.harmony.desktop.player.NowPlaying
 import java.util.Locale

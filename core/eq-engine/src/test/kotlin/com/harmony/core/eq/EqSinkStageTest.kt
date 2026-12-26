@@ -208,6 +208,36 @@ class EqSinkStageTest {
         assertTrue(!passStage.processing)
     }
 
+    /** Takes the Pro equalizer's float back to the counting numbers the other tests use. */
+    private class ToCount : BaseAudioProcessor() {
+        override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
+            assertEquals(C.ENCODING_PCM_FLOAT, inputAudioFormat.encoding)
+            return inputAudioFormat
+        }
+
+        override fun queueInput(inputBuffer: ByteBuffer) {
+            val out = replaceOutputBuffer(inputBuffer.remaining())
+            while (inputBuffer.hasRemaining()) out.putFloat(inputBuffer.getFloat() * 32_768f)
+            out.flip()
+        }
+    }
+
+    @Test
+    fun `the Pro equalizer ahead of the engine loses nothing across items and rates`() {
+        val sink = FakeSink(Random(8))
+        val stage = EqSinkStage(ToCount(), { true }, { false }, sink, first = ParametricAudioProcessor())
+        stage.configure(pcm16(48_000, delay = 100, padding = 200), 0, null)
+        play(stage, 0, 4800, 0, 48_000)
+        stage.configure(pcm16(48_000), 0, null)
+        play(stage, 10_000, 4800, 100_000, 48_000)
+        stage.configure(pcm16(96_000), 0, null)
+        play(stage, 20_000, 4800, 200_000, 96_000)
+        finish(stage)
+        assertEquals((100 until 4600).toList() + (10_000 until 14_800) + (20_000 until 24_800), sink.samples)
+        assertEquals(96_000, sink.format?.sampleRate)
+        assertTrue(stage.isIdle)
+    }
+
     @Test
     fun `a seek starts timing afresh and keeps the format`() {
         val sink = FakeSink(Random(6))

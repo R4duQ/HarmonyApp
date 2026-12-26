@@ -58,6 +58,9 @@ class CustomEqAudioProcessor : BaseAudioProcessor() {
     @Volatile
     var bitPerfectPassthrough: Boolean = false
 
+    /** The Pro equalizer; [HiResEqAudioSink] runs it just before this processor. */
+    val parametric = ParametricAudioProcessor()
+
     private var formatCode = 0
     @Volatile private var configuredRate = 0
     private var configuredChannels = 0

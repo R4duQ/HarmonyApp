@@ -28,6 +28,8 @@ internal class EqSinkStage(
     /** Bit-perfect mode: PCM goes straight down, untouched. */
     private val passthrough: () -> Boolean,
     private val downstream: Downstream,
+    /** Runs ahead of [equalizer], if there is one. */
+    first: AudioProcessor? = null,
 ) {
     interface Downstream {
         fun configure(format: Format, specifiedBufferSize: Int, outputChannels: IntArray?)
@@ -37,7 +39,7 @@ internal class EqSinkStage(
     private class Pending(val format: Format, val specifiedBufferSize: Int, val outputChannels: IntArray?)
 
     private val trimmer = GaplessTrimProcessor()
-    private val pipeline = AudioProcessingPipeline(ImmutableList.of(trimmer, equalizer))
+    private val pipeline = AudioProcessingPipeline(ImmutableList.copyOf(listOfNotNull(trimmer, first, equalizer)))
 
     private var configured = false
 

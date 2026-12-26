@@ -52,6 +52,7 @@ class HiResEqAudioSink(
             override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int) =
                 sink.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
         },
+        first = equalizer.parametric,
     )
 
     override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) {

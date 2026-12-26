@@ -21,6 +21,8 @@ The 60 fps UI is `feature/equalizer`'s `WinampLiveEqualizerScreen.kt`.
 
 ## Signal chain
 
+`ParametricAudioProcessor` (Kotlin: the Pro equalizer's free bands and preamp) runs just before this chain, so the limiter covers it too. While Pro is on, the 10 biquads are flat and Auto is off.
+
 ```
 input ─┬─▶ device high-pass ─▶ live preamp ─▶ 10 biquads (RBJ, DF2T) ─▶ soft-knee saturator ─▶ 2 ms lookahead limiter ─▶ output ─▶ SPSC ring ─▶ FFT (UI thread)
        │                          ▲                  ▲  ▲

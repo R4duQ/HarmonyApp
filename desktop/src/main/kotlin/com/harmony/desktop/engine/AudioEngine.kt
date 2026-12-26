@@ -2,6 +2,7 @@ package com.harmony.desktop.engine
 
 import com.harmony.desktop.dsp.ClaritySettings
 import com.harmony.core.model.ClarityStudio
+import com.harmony.core.model.PeqBand
 import com.harmony.core.model.StudioProcessor
 import com.harmony.core.model.StudioWave
 import com.harmony.core.model.StudioSession

@@ -67,7 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.harmony.desktop.DesktopApp
 import com.harmony.desktop.SleepTimer
-import com.harmony.desktop.engine.Parametric
+import com.harmony.core.model.Parametric
 import kotlinx.coroutines.delay
 import java.io.File
 import kotlin.math.roundToInt

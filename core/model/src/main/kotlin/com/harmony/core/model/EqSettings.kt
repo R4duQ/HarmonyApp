@@ -36,7 +36,13 @@ data class EqSettings(
     /** −1 holds back more of what pushes forward, +1 brings out more of what is covered up. */
     val clarityBalance: Float = 0f,
     val studio: ClarityStudio = ClarityStudio(),
+    /** While on, takes the place of the ten bands, their preamp and Auto; their stored values stay. */
+    val pro: ProEq = ProEq(),
 ) {
+    val proActive: Boolean get() = enabled && pro.on
+
+    val autoActive: Boolean get() = enabled && auto && !pro.on
+
     companion object {
         const val BAND_COUNT = 10
         const val MAX_GAIN_DB = 12f

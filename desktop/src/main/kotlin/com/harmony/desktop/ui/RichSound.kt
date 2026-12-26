@@ -61,9 +61,10 @@ import androidx.compose.ui.unit.sp
 import com.harmony.desktop.DesktopApp
 import com.harmony.desktop.OUTPUT_RATES
 import com.harmony.desktop.engine.EqConfig
-import com.harmony.desktop.engine.Parametric
-import com.harmony.desktop.engine.PeqBand
-import com.harmony.desktop.engine.PeqType
+import com.harmony.core.model.EqImport
+import com.harmony.core.model.Parametric
+import com.harmony.core.model.PeqBand
+import com.harmony.core.model.PeqType
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.log10
@@ -437,7 +438,7 @@ fun PeqPage(app: DesktopApp) {
                                     Box(Modifier.width(130.dp)) { RSelect(b.type.label, PeqType.entries.map { it.label }, { l -> put(bands.mapIndexed { j, x -> if (j == i) x.copy(type = PeqType.entries.first { it.label == l }) else x }) }) }
                                     Box(Modifier.width(110.dp)) { NumField(hz(b.freqHz).substringBefore(' '), { s -> parseHz(s, b.freqHz)?.let { f -> put(bands.mapIndexed { j, x -> if (j == i) x.copy(freqHz = f) else x }) } }, 86.dp, if (b.freqHz >= 1000) "kHz" else "Hz", i == sel, tag = "band_freq_$i") }
                                     Box(Modifier.width(110.dp)) { NumField(f1(b.gainDb), { s -> s.replace('−', '-').replace("+", "").toFloatOrNull()?.let { g -> put(bands.mapIndexed { j, x -> if (j == i) x.copy(gainDb = g.coerceIn(-18f, 18f)) else x }) } }, 86.dp, "dB", i == sel, tag = "band_gain_$i") }
-                                    Box(Modifier.width(80.dp)) { NumField(f1(b.q), { s -> s.toFloatOrNull()?.let { q -> put(bands.mapIndexed { j, x -> if (j == i) x.copy(q = q.coerceIn(0.1f, 10f)) else x }) } }, 52.dp, selected = i == sel, tag = "band_q_$i") }
+                                    Box(Modifier.width(80.dp)) { NumField(f1(b.q), { s -> s.toFloatOrNull()?.let { q -> put(bands.mapIndexed { j, x -> if (j == i) x.copy(q = q.coerceIn(Parametric.MIN_Q, Parametric.MAX_Q)) else x }) } }, 52.dp, selected = i == sel, tag = "band_q_$i") }
                                     Spacer(Modifier.weight(1f))
                                     SmallRound(RichIcons.X, "Remove band ${i + 1}", { put(bands.filterIndexed { j, _ -> j != i }); sel = -1 }, 26.dp, tag = "band_remove_$i")
                                 }
@@ -493,7 +494,7 @@ private fun decodePreset(v: String): Pair<List<PeqBand>, Float>? = runCatching {
         val type = runCatching { PeqType.valueOf(x[0]) }.getOrNull() ?: return@mapNotNull null
         val freq = x[1].toFloatOrNull()?.takeIf { it.isFinite() && it > 0f }?.coerceIn(20f, 20_000f) ?: return@mapNotNull null
         val gain = x[2].toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(-18f, 18f) ?: return@mapNotNull null
-        val q = x[3].toFloatOrNull()?.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.1f, 10f) ?: 0.71f
+        val q = x[3].toFloatOrNull()?.takeIf { it.isFinite() && it > 0f }?.coerceIn(Parametric.MIN_Q, Parametric.MAX_Q) ?: 0.71f
         PeqBand(type, freq, gain, q, x[4].toBoolean())
     }
     bands to pre
@@ -526,7 +527,7 @@ private fun PeqGraph(bands: List<PeqBand>, sel: Int, onSelect: (Int) -> Unit, on
         val halfH = (h / 2f - vPad).coerceAtLeast(1f)
         fun yOf(db: Float) = h / 2f - db / 12f * halfH
         fun dbOf(y: Float) = ((h / 2f - y) / halfH * 12f).coerceIn(-12f, 12f)
-        fun pointOf(b: PeqBand) = Offset(left + xOf(b.freqHz.toDouble(), gw), yOf(b.gainDb.coerceIn(-18f, 18f)))
+        fun pointOf(b: PeqBand) = Offset(left + xOf(b.freqHz.toDouble(), gw), yOf(if (b.type.hasGain) b.gainDb.coerceIn(-18f, 18f) else 0f))
         fun hit(p: Offset) = latest.value.indices.minByOrNull { (pointOf(latest.value[it]) - p).getDistance() }?.takeIf { (pointOf(latest.value[it]) - p).getDistance() < hitRadius } ?: -1
         Canvas(
             Modifier.fillMaxSize().testTag("peq_graph")
@@ -535,7 +536,7 @@ private fun PeqGraph(bands: List<PeqBand>, sel: Int, onSelect: (Int) -> Unit, on
                 .onPointerEvent(PointerEventType.Scroll) { e ->
                     val i = hit(e.changes.first().position).takeIf { it >= 0 } ?: return@onPointerEvent
                     val d = e.changes.first().scrollDelta.y
-                    latestOnChange.value(latest.value.mapIndexed { j, b -> if (j == i) b.copy(q = (b.q * if (d > 0) 0.9f else 1.1f).coerceIn(0.1f, 10f)) else b })
+                    latestOnChange.value(latest.value.mapIndexed { j, b -> if (j == i) b.copy(q = (b.q * if (d > 0) 0.9f else 1.1f).coerceIn(Parametric.MIN_Q, Parametric.MAX_Q)) else b })
                 }
                 .pointerInput(w, h, density) {
                     detectTapGestures(
@@ -571,7 +572,7 @@ private fun PeqGraph(bands: List<PeqBand>, sel: Int, onSelect: (Int) -> Unit, on
             // The selected band's width.
             if (sel in bands.indices) {
                 val b = bands[sel]
-                val safeQ = b.q.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.1f, 10f) ?: 0.71f
+                val safeQ = b.q.takeIf { it.isFinite() && it > 0f }?.coerceIn(Parametric.MIN_Q, Parametric.MAX_Q) ?: 0.71f
                 val safeFreq = b.freqHz.takeIf { it.isFinite() }?.coerceIn(20f, 20_000f) ?: 1_000f
                 val bw = (safeFreq / (2f * safeQ)).coerceAtLeast(5f)
                 val x0 = left + xOf((safeFreq - bw).coerceAtLeast(20f).toDouble(), gw)
@@ -626,38 +627,22 @@ private fun PeqGraph(bands: List<PeqBand>, sel: Int, onSelect: (Int) -> Unit, on
     }
 }
 
-/** Reads an Equalizer APO / AutoEQ file: "Preamp: -6 dB" and "Filter 1: ON PK Fc 105 Hz Gain 2.4 dB Q 0.70". */
+/** Reads an Equalizer APO / AutoEQ file: "Filter 1: ON PK Fc 105 Hz Gain 2.4 dB Q 0.70" or "GraphicEQ: 25 -1.2; ...". */
 private fun importApo(app: DesktopApp, eq: EqConfig, fx: PlayerFx) {
     val d = java.awt.FileDialog(null as java.awt.Frame?, "Import EQ", java.awt.FileDialog.LOAD).apply { isVisible = true }
     val f = d.file?.let { java.io.File(d.directory, it) } ?: return
     val text = runCatching { f.readText() }.getOrNull() ?: return fx.toast("Couldn't read ${f.name}", RichIcons.X)
-    var pre = 0f
-    val bands = mutableListOf<PeqBand>()
-    val num = """(-?\d+(?:\.\d+)?)"""
-    val preampRe = Regex("""Preamp:\s*$num""", RegexOption.IGNORE_CASE)
-    val filterRe = Regex("""Filter\s*\d*:\s*(ON|OFF)\s+(PK|PEQ|LS|LSC|HS|HSC)\s+Fc\s+$num\s*Hz\s+Gain\s+$num\s*dB(?:\s+Q\s+$num)?""", RegexOption.IGNORE_CASE)
-    text.lines().forEach { l ->
-        preampRe.find(l)?.groupValues?.get(1)?.toFloatOrNull()?.takeIf { it.isFinite() }?.let { pre = it }
-        val m = filterRe.find(l) ?: return@forEach
-        val freq = m.groupValues[3].toFloatOrNull()?.takeIf { it.isFinite() && it > 0f }?.coerceIn(20f, 20_000f) ?: return@forEach
-        val gain = m.groupValues[4].toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(-18f, 18f) ?: return@forEach
-        val q = (m.groupValues[5].toFloatOrNull()?.takeIf { it.isFinite() && it > 0f } ?: 0.71f).coerceIn(0.1f, 10f)
-        val type = when (m.groupValues[2].uppercase(Locale.ROOT)) { "LS", "LSC" -> PeqType.LOW_SHELF; "HS", "HSC" -> PeqType.HIGH_SHELF; else -> PeqType.PEAK }
-        bands += PeqBand(type, freq, gain, q, m.groupValues[1].equals("ON", true))
-    }
-    if (bands.isEmpty()) return fx.toast("No filters in ${f.name}", RichIcons.X)
-    app.setEq(eq.copy(enabled = true, peqOn = true, peq = bands.take(10), peqPreampDb = pre.coerceIn(-12f, 0f)))
-    fx.toast("Imported ${bands.size.coerceAtMost(10)} bands from ${f.name}", RichIcons.Eq)
+    val read = EqImport.parse(text) ?: return fx.toast("No filters in ${f.name}", RichIcons.X)
+    val pre = (read.preampDb ?: -Parametric.peakDb(read.bands)).coerceIn(-12f, 0f)
+    app.setEq(eq.copy(enabled = true, peqOn = true, peq = read.bands, peqPreampDb = pre))
+    val left = if (read.skipped > 0) ", ${read.skipped} left out" else ""
+    fx.toast((if (read.fitted) "Matched ${f.name} with ${read.bands.size} bands" else "Imported ${read.bands.size} bands from ${f.name}") + left, RichIcons.Eq)
 }
 
 private fun exportApo(eq: EqConfig, fx: PlayerFx) {
     val d = java.awt.FileDialog(null as java.awt.Frame?, "Export EQ", java.awt.FileDialog.SAVE).apply { file = "harmony-eq.txt"; isVisible = true }
     val f = d.file?.let { java.io.File(d.directory, it) } ?: return
-    val lines = listOf("Preamp: ${f1(eq.peqPreampDb)} dB") + eq.peq.mapIndexed { i, b ->
-        val t = when (b.type) { PeqType.LOW_SHELF -> "LSC"; PeqType.HIGH_SHELF -> "HSC"; PeqType.PEAK -> "PK" }
-        "Filter ${i + 1}: ${if (b.on) "ON" else "OFF"} $t Fc ${b.freqHz.toInt()} Hz Gain ${f1(b.gainDb)} dB Q ${String.format(Locale.ROOT, "%.2f", b.q)}"
-    }
-    runCatching { f.writeText(lines.joinToString("\r\n")) }
+    runCatching { f.writeText(EqImport.export(eq.peq, eq.peqPreampDb)) }
         .onSuccess { fx.toast("Saved ${f.name}", RichIcons.Download) }.onFailure { fx.toast("Couldn't save the file", RichIcons.X) }
 }
 

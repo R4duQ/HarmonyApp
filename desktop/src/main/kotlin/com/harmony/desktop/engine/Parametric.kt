@@ -1,86 +1,10 @@
 package com.harmony.desktop.engine
 
+import com.harmony.core.model.Parametric
+import com.harmony.core.model.PeqBand
+import com.harmony.core.model.PeqType
 import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.log10
 import kotlin.math.pow
-import kotlin.math.sin
-import kotlin.math.sqrt
-
-/** One band of the parametric equalizer (Sound studio, "Parametric EQ"). */
-data class PeqBand(
-    val type: PeqType = PeqType.PEAK,
-    val freqHz: Float = 1_000f,
-    val gainDb: Float = 0f,
-    val q: Float = 1f,
-    val on: Boolean = true,
-)
-
-enum class PeqType(val label: String) { LOW_SHELF("Low shelf"), PEAK("Peak"), HIGH_SHELF("High shelf") }
-
-/**
- * The parametric equalizer's filters (RBJ cookbook biquads), its curve for
- * the graph, and the crossfeed for headphones. All gains in dB.
- */
-object Parametric {
-    const val MAX_BANDS = 10
-    const val MAX_DB = 12f
-
-    /** b0, b1, b2, a1, a2 (a0 = 1). */
-    fun coefficients(band: PeqBand, sampleRate: Int): DoubleArray {
-        val f = band.freqHz.toDouble().coerceIn(10.0, sampleRate * 0.45)
-        val a = 10.0.pow(band.gainDb.coerceIn(-MAX_DB, MAX_DB) / 40.0)
-        val w0 = 2 * PI * f / sampleRate
-        val cw = cos(w0)
-        val alpha = sin(w0) / (2 * band.q.toDouble().coerceIn(0.1, 10.0))
-        val b0: Double; val b1: Double; val b2: Double; val a0: Double; val a1: Double; val a2: Double
-        when (band.type) {
-            PeqType.PEAK -> {
-                b0 = 1 + alpha * a; b1 = -2 * cw; b2 = 1 - alpha * a
-                a0 = 1 + alpha / a; a1 = -2 * cw; a2 = 1 - alpha / a
-            }
-            PeqType.LOW_SHELF -> {
-                val sa = 2 * sqrt(a) * alpha
-                b0 = a * ((a + 1) - (a - 1) * cw + sa); b1 = 2 * a * ((a - 1) - (a + 1) * cw); b2 = a * ((a + 1) - (a - 1) * cw - sa)
-                a0 = (a + 1) + (a - 1) * cw + sa; a1 = -2 * ((a - 1) + (a + 1) * cw); a2 = (a + 1) + (a - 1) * cw - sa
-            }
-            PeqType.HIGH_SHELF -> {
-                val sa = 2 * sqrt(a) * alpha
-                b0 = a * ((a + 1) + (a - 1) * cw + sa); b1 = -2 * a * ((a - 1) + (a + 1) * cw); b2 = a * ((a + 1) + (a - 1) * cw - sa)
-                a0 = (a + 1) - (a - 1) * cw + sa; a1 = 2 * ((a - 1) - (a + 1) * cw); a2 = (a + 1) - (a - 1) * cw - sa
-            }
-        }
-        return doubleArrayOf(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
-    }
-
-    /** The bands' summed response at [hz], without the preamp. */
-    fun responseDb(bands: List<PeqBand>, hz: Double, sampleRate: Int = 48_000): Float {
-        var db = 0.0
-        for (b in bands) if (b.on && b.gainDb != 0f) db += magnitudeDb(coefficients(b, sampleRate), hz, sampleRate)
-        return db.toFloat()
-    }
-
-    /** The highest point of the curve, for "Peak after preamp". */
-    fun peakDb(bands: List<PeqBand>): Float {
-        var peak = -100f
-        var hz = 20.0
-        while (hz <= 20_000.0) {
-            peak = maxOf(peak, responseDb(bands, hz))
-            hz *= 1.05
-        }
-        return peak
-    }
-
-    private fun magnitudeDb(c: DoubleArray, hz: Double, sampleRate: Int): Double {
-        val w = 2 * PI * hz / sampleRate
-        val c1 = cos(w); val s1 = sin(w); val c2 = cos(2 * w); val s2 = sin(2 * w)
-        val nr = c[0] + c[1] * c1 + c[2] * c2
-        val ni = -(c[1] * s1 + c[2] * s2)
-        val dr = 1 + c[3] * c1 + c[4] * c2
-        val di = -(c[3] * s1 + c[4] * s2)
-        return 10 * log10((nr * nr + ni * ni) / (dr * dr + di * di))
-    }
-}
 
 /** The parametric bands on both channels, then the crossfeed. Called on the audio thread. */
 internal class ParametricStage(private val sampleRate: Int) {
@@ -109,7 +33,7 @@ internal class ParametricStage(private val sampleRate: Int) {
 
     fun set(bands: List<PeqBand>, on: Boolean, preampDb: Float, headroomDb: Float) {
         val indexed = if (on) {
-            bands.mapIndexedNotNull { idx, b -> if (b.on && b.gainDb != 0f) idx to b else null }
+            bands.mapIndexedNotNull { idx, b -> if (b.active) idx to b else null }
                 .take(Parametric.MAX_BANDS)
         } else {
             emptyList()
