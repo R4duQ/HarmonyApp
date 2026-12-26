@@ -100,6 +100,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.LaunchedEffect
@@ -113,6 +114,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -123,6 +125,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -239,15 +242,16 @@ fun NowPlayingScreen(
 
     var showQueue by remember { mutableStateOf(false) }
     var showShuffleSheet by remember { mutableStateOf(false) }
-    var showSteer by remember { mutableStateOf(false) }
     val energy by viewModel.energySliderValue.collectAsStateWithLifecycle()
     val mood by viewModel.moodFilter.collectAsStateWithLifecycle()
+    val activeJourneyMood by viewModel.activeJourneyMood.collectAsStateWithLifecycle()
     val brain by viewModel.brainTelemetry.collectAsStateWithLifecycle()
     var showLyrics by remember { mutableStateOf(false) }
     var showPlayOn by rememberSaveable { mutableStateOf(openPlayOn) }
     val connectState by viewModel.connectState.collectAsStateWithLifecycle()
     val linkVolumeFeedback by viewModel.linkVolumeFeedback.collectAsStateWithLifecycle()
     val mix by viewModel.mix.collectAsStateWithLifecycle()
+    val showVinylSeekHint by viewModel.showVinylSeekHint.collectAsStateWithLifecycle()
     val activeVolumeText = remember(connectState.active, connectState.volumeFeedback, linkVolumeFeedback) {
         val fb = if (connectState.active != null) connectState.volumeFeedback else linkVolumeFeedback
         fb?.let {
@@ -426,7 +430,6 @@ fun NowPlayingScreen(
     // (accessibility A4), so the transport is never pushed off screen.
     val largeText = LocalDensity.current.fontScale > 1.3f && !landscape
     val steer = SteerCallbacks(
-        steerable = mix != null || state.shuffleMode == ShuffleMode.SMART,
         energy = energy,
         mood = mood,
         onEnergy = viewModel::onEnergySliderChange,
@@ -514,6 +517,10 @@ fun NowPlayingScreen(
             steer = steer,
             scrollable = largeText,
             progressProvider = { dragFraction ?: progressAnim.value },
+            showVinylSeekHint = showVinylSeekHint,
+            onVinylScrubUsed = viewModel::onVinylScrubUsed,
+            activeJourneyMood = activeJourneyMood,
+            mixSeedTitle = mix?.seedTitle,
             cb = NowPlayingCallbacks(
                 onBack = onBack,
                 onQueue = { showQueue = true },
@@ -530,7 +537,7 @@ fun NowPlayingScreen(
                 onScrub = { dragFraction = it },
                 onScrubFinished = onSeekCommit,
                 onScrubCancel = { dragFraction = null },
-                onSteer = { showSteer = true },
+                onSteer = { showShuffleSheet = true },
             ),
         )
     }
@@ -560,14 +567,18 @@ fun NowPlayingScreen(
     }
     }
 
-    if (showSteer) SteerSheet(steer, onDismiss = { showSteer = false })
-
     if (showQueue) {
         ModalBottomSheet(
             onDismissRequest = { showQueue = false },
             sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
-            QueueSheet(viewModel)
+            QueueSheet(
+                viewModel = viewModel,
+                onOpenSmartShuffle = {
+                    showQueue = false
+                    showShuffleSheet = true
+                },
+            )
         }
     }
     if (showPlayOn) {
@@ -672,6 +683,14 @@ internal fun ColumnScope.NowPlayingBody(
     scrollable: Boolean = false,
     /** Deferred draw-phase progress reader so the waveform glides without recomposing the screen. */
     progressProvider: (() -> Float)? = null,
+    /** Shows the subtle first-time "Hold vinyl 1s to seek" hint until the listener completes one vinyl scrub. */
+    showVinylSeekHint: Boolean = false,
+    /** Called once a vinyl scrub gesture commits cleanly so the hint can be dismissed permanently. */
+    onVinylScrubUsed: () -> Unit = {},
+    /** Target mood of an active Journey, for live pill status. */
+    activeJourneyMood: com.harmony.core.model.MoodFilter? = null,
+    /** Seed song title when a Mix is active, for live pill status. */
+    mixSeedTitle: String? = null,
 ) {
     val neu = neuPalette()
     val pp = neu.asPlayerPalette()
@@ -733,10 +752,14 @@ internal fun ColumnScope.NowPlayingBody(
     val upcoming = (state.queue.size - state.queueIndex - 1).coerceAtLeast(0)
     val tools = buildList {
         add(NeuTool(if (upcoming > 0) "Queue · $upcoming" else "Queue", NeuGlyph.Queue, null, false, cb.onQueue, "Open the queue"))
-        add(NeuTool("Steer", NeuGlyph.Spark, null, mixOn, cb.onSteer, "Steer the mix"))
         val phone = state.audioOutput.type == com.harmony.core.model.AudioOutputType.SPEAKER
         add(NeuTool(state.audioOutput.label, if (phone) NeuGlyph.Phone else null, if (phone) null else deviceIcon, onComputer, cb.onPlayOn, "Choose where to play"))
-        cb.onEqualizer?.let { add(NeuTool("Sound", NeuGlyph.Sound, null, false, it, "Open the equalizer")) }
+        cb.onEqualizer?.let { add(NeuTool("EQ", NeuGlyph.Sound, null, false, it, "Open the equalizer")) }
+    }
+    val liveLevelProvider: () -> Float = if (still) {
+        { 0f }
+    } else {
+        rememberLiveAudioLevel(state.isPlaying)
     }
 
     val header = @Composable {
@@ -795,19 +818,31 @@ internal fun ColumnScope.NowPlayingBody(
             onScrub = cb.onScrub,
             onScrubFinished = cb.onScrubFinished,
             onScrubCancel = cb.onScrubCancel,
+            replay = replay > 0.5f,
+            showVinylSeekHint = showVinylSeekHint,
+            onVinylScrubUsed = onVinylScrubUsed,
             modifier = modifier,
         )
     }
     val transport = @Composable { height: Int ->
-        NeuTransport(state, neu, smartStyle, journeyProgress, motion.playLook.value, replay, onPrevious, onNext, cb, height)
+        NeuTransport(state, neu, smartStyle, journeyProgress, motion.playLook.value, replay, onPrevious, onNext, cb, height, liveLevelProvider)
     }
     val mixButton = @Composable {
         if (steer != null) {
-            val steering = steer.steerable
+            val (label, trailing) = nowPlayingMixPill(
+                mode = state.shuffleMode,
+                mixSeedTitle = mixSeedTitle,
+                smartStyle = smartStyle,
+                mood = steer.mood,
+                energy = steer.energy,
+                journeyProgress = journeyProgress,
+                activeJourneyMood = activeJourneyMood,
+            )
             NeuMixButton(
-                text = if (steering) "Tune the mix" else "Start a mix from this song",
+                text = label,
+                trailingLabel = trailing,
                 palette = neu,
-                onClick = if (steering) steer.onTune else steer.onStartMix,
+                onClick = if (trailing != null) steer.onTune else steer.onStartMix,
             )
         }
     }
@@ -1041,6 +1076,7 @@ private fun NeuTransport(
     onNext: () -> Unit,
     cb: NowPlayingCallbacks,
     height: Int,
+    levelProvider: (() -> Float)? = null,
 ) {
     val haptics = LocalHapticFeedback.current
     val mode = state.shuffleMode
@@ -1087,6 +1123,7 @@ private fun NeuTransport(
                     contentDescription = if (state.isPlaying) "Pause" else "Play",
                     palette = neu,
                     compact = true,
+                    levelProvider = levelProvider,
                     modifier = Modifier.semantics { traversalIndex = 1f },
                 )
                 NeuPressButton(
@@ -1096,11 +1133,14 @@ private fun NeuTransport(
                     pressedShiftX = 2.5.dp, pressedAlpha = 0.9f,
                     modifier = Modifier.semantics { traversalIndex = 2f },
                 ) { NeuIcon(NeuGlyph.Next, neu.ink) }
+                val isSmart = mode == ShuffleMode.SMART || mode == ShuffleMode.JOURNEY
                 NeuToggleButton(
                     on = mode != ShuffleMode.OFF,
                     glyph = NeuGlyph.Shuffle,
                     contentDescription = description,
                     palette = neu,
+                    dot = if (mode == ShuffleMode.RANDOM) neu.muted else neu.accent,
+                    badgeGlyph = if (isSmart) NeuGlyph.Spark else null,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         cb.onShuffle()
@@ -1110,7 +1150,7 @@ private fun NeuTransport(
                         cb.onMixSheet()
                     },
                     width = 40.dp, height = 38.dp, radius = 13.dp,
-                    modifier = Modifier.semantics { traversalIndex = 3f },
+                    modifier = Modifier.testTag("shuffle-toggle-button").semantics { traversalIndex = 3f },
                 )
             }
         } else {
@@ -1142,6 +1182,7 @@ private fun NeuTransport(
                         onClick = cb.onPlayPause,
                         contentDescription = if (state.isPlaying) "Pause" else "Play",
                         palette = neu,
+                        levelProvider = levelProvider,
                         modifier = Modifier.semantics { traversalIndex = 1f },
                     )
                     Spacer(Modifier.width(12.dp))
@@ -1153,11 +1194,14 @@ private fun NeuTransport(
                         modifier = Modifier.semantics { traversalIndex = 2f },
                     ) { NeuIcon(NeuGlyph.Next, neu.ink) }
                 }
+                val isSmart = mode == ShuffleMode.SMART || mode == ShuffleMode.JOURNEY
                 NeuToggleButton(
                     on = mode != ShuffleMode.OFF,
                     glyph = NeuGlyph.Shuffle,
                     contentDescription = description,
                     palette = neu,
+                    dot = if (mode == ShuffleMode.RANDOM) neu.muted else neu.accent,
+                    badgeGlyph = if (isSmart) NeuGlyph.Spark else null,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         cb.onShuffle()
@@ -1166,7 +1210,7 @@ private fun NeuTransport(
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         cb.onMixSheet()
                     },
-                    modifier = Modifier.align(Alignment.CenterEnd).semantics { traversalIndex = 3f },
+                    modifier = Modifier.align(Alignment.CenterEnd).testTag("shuffle-toggle-button").semantics { traversalIndex = 3f },
                 )
             }
         }
@@ -1231,12 +1275,37 @@ private fun ArtworkPager(
     onScrub: ((Float) -> Unit)? = null,
     onScrubFinished: ((Float) -> Unit)? = null,
     onScrubCancel: (() -> Unit)? = null,
+    replay: Boolean = false,
+    showVinylSeekHint: Boolean = false,
+    onVinylScrubUsed: () -> Unit = {},
 ) {
+    val neu = neuPalette()
+    val haptics = LocalHapticFeedback.current
     val offsetX = remember { Animatable(0f) }
     var width by remember { mutableIntStateOf(1) }
+    var crossedThreshold by remember { mutableStateOf(false) }
+    var doubleTapDeltaSec by remember { mutableIntStateOf(0) }
+    var doubleTapSide by remember { mutableIntStateOf(0) }
+    var doubleTapToken by remember { mutableIntStateOf(0) }
+    var doubleTapTargetMs by remember { mutableLongStateOf(-1L) }
+
     val currentOnPlayPause by rememberUpdatedState(onPlayPause)
     val currentOnNext by rememberUpdatedState(onNext)
     val currentOnPrevious by rememberUpdatedState(onPrevious)
+    val currentDurationMs by rememberUpdatedState(durationMs)
+    val currentProgressProvider by rememberUpdatedState(progressProvider)
+    val currentProgress by rememberUpdatedState(progress)
+    val currentOnScrubFinished by rememberUpdatedState(onScrubFinished)
+
+    LaunchedEffect(doubleTapToken) {
+        if (doubleTapToken > 0) {
+            kotlinx.coroutines.delay(680L)
+            doubleTapDeltaSec = 0
+            doubleTapSide = 0
+            doubleTapTargetMs = -1L
+        }
+    }
+
     // The record is a control (accessibility A9): tap to play or pause, and
     // every swipe it answers is also an action a screen reader can pick.
     val playLabel = androidx.compose.ui.res.stringResource(if (isPlaying) R.string.player_pause else R.string.player_play)
@@ -1258,37 +1327,69 @@ private fun ArtworkPager(
                     androidx.compose.ui.semantics.CustomAccessibilityAction(queueLabel) { onQueue(); true },
                 )
             }
-            .pointerInput(Unit) { detectTapGestures(onTap = { currentOnPlayPause() }) }
+            .pointerInput(Unit) {
+                // A double tap seeks 10 s; while its badge shows, every further tap adds another 10 s.
+                fun seekBy(tapOffset: Offset, taps: Int) {
+                    val dur = currentDurationMs
+                    val commit = currentOnScrubFinished
+                    if (dur <= 0L || commit == null) return
+                    val side = if (tapOffset.x < width * 0.45f) -1 else 1
+                    val going = doubleTapSide == side && doubleTapTargetMs >= 0L
+                    val stepSec = side * 10 * (if (going) taps else 1)
+                    val baseMs = if (going) {
+                        doubleTapTargetMs
+                    } else {
+                        ((currentProgressProvider?.invoke() ?: currentProgress).coerceIn(0f, 1f) * dur).toLong()
+                    }
+                    val targetMs = (baseMs + stepSec * 1_000L).coerceIn(0L, dur)
+                    doubleTapTargetMs = targetMs
+                    doubleTapDeltaSec = if (going) doubleTapDeltaSec + stepSec else stepSec
+                    doubleTapSide = side
+                    doubleTapToken++
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    commit((targetMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f))
+                }
+                // The middle plays or pauses at once; only the sides wait to see if a second tap comes.
+                var middle = false
+                detectTapGestures(
+                    onPress = {
+                        middle = doubleTapSide == 0 && it.x / width.coerceAtLeast(1) in 0.32f..0.58f
+                        if (doubleTapSide != 0) doubleTapToken++ // keeps the badge up until this tap is known
+                        if (middle && tryAwaitRelease()) currentOnPlayPause()
+                    },
+                    onTap = { if (!middle) { if (doubleTapSide != 0) seekBy(it, taps = 1) else currentOnPlayPause() } },
+                    onDoubleTap = { if (!middle) seekBy(it, taps = 2) },
+                )
+            }
             .pointerInput(Unit) {
                 var total = 0f
-                var onCover = true
                 detectHorizontalDragGestures(
-                    onDragStart = { start ->
+                    onDragStart = {
                         total = 0f
-                        // Belt-and-suspenders guard: cover gestures only start on the sleeve side
-                        // (the exposed vinyl zone also consumes its own pointer events first).
-                        onCover = start.x <= width * 0.67f
+                        crossedThreshold = false
                     },
                     onHorizontalDrag = { change, amount ->
-                        if (!onCover) return@detectHorizontalDragGestures
                         change.consume()
                         total += amount
+                        val threshold = width * SWIPE_SKIP_FRACTION
+                        val nowCrossed = width > 1 && kotlin.math.abs(total) >= threshold
+                        if (nowCrossed != crossedThreshold) {
+                            crossedThreshold = nowCrossed
+                            if (nowCrossed) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
                         gestureScope.launch { offsetX.snapTo(total) }
                     },
                     onDragEnd = {
-                        if (!onCover) {
-                            gestureScope.launch { offsetX.animateTo(0f) }
-                            return@detectHorizontalDragGestures
-                        }
                         val threshold = width * SWIPE_SKIP_FRACTION
+                        crossedThreshold = false
                         gestureScope.launch {
                             when {
-                                // Swipe RIGHT on the cover -> skip to next song.
+                                // Swipe RIGHT anywhere on the record -> skip to next song.
                                 total >= threshold -> {
                                     currentOnNext()
                                     offsetX.animateTo(0f, tween(160, easing = com.harmony.feature.player.neu.FigmaEaseOut))
                                 }
-                                // Swipe LEFT on the cover -> replay current song if >5s in, else previous song.
+                                // Swipe LEFT anywhere on the record -> replay current song if >5s in, else previous song.
                                 total <= -threshold -> {
                                     currentOnPrevious()
                                     offsetX.animateTo(0f, tween(160, easing = com.harmony.feature.player.neu.FigmaEaseOut))
@@ -1302,39 +1403,98 @@ private fun ArtworkPager(
                             }
                         }
                     },
-                    onDragCancel = { gestureScope.launch { offsetX.animateTo(0f) } },
+                    onDragCancel = {
+                        crossedThreshold = false
+                        gestureScope.launch { offsetX.animateTo(0f) }
+                    },
                 )
-            }
-            .graphicsLayer {
-                translationX = offsetX.value
-                // Fade with distance so the card feels like it's being
-                // carried away rather than sliding under a mask.
-                alpha = 1f - (kotlin.math.abs(offsetX.value) /
-                    (width * 1.6f)).coerceIn(0f, 0.65f)
             },
     ) {
-        NeuRecord(
-            artworkUri = motion.face.artworkUri,
-            outgoingArt = motion.outgoing?.artworkUri,
-            settle = 1f,
-            labelArt = motion.labelArt,
-            tuck = 0f,
-            spin = 0f,
-            gloss = 1f,
-            albumName = motion.face.album,
-            palette = neuPalette(),
-            modifier = Modifier.fillMaxSize(),
-            tuckProvider = { motion.tuck.value },
-            spinProvider = { motion.spin.value },
-            glossProvider = { motion.gloss.value },
-            settleProvider = { motion.settle.value },
-            progress = progress,
-            progressProvider = progressProvider,
-            durationMs = durationMs,
-            onScrub = onScrub,
-            onScrubFinished = onScrubFinished,
-            onScrubCancel = onScrubCancel,
-        )
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationX = offsetX.value
+                    // Fade with distance so the card feels like it's being
+                    // carried away rather than sliding under a mask.
+                    alpha = 1f - (kotlin.math.abs(offsetX.value) /
+                        (width * 1.6f)).coerceIn(0f, 0.65f)
+                },
+        ) {
+            NeuRecord(
+                artworkUri = motion.face.artworkUri,
+                outgoingArt = motion.outgoing?.artworkUri,
+                settle = 1f,
+                labelArt = motion.labelArt,
+                tuck = 0f,
+                spin = 0f,
+                gloss = 1f,
+                albumName = motion.face.album,
+                palette = neu,
+                modifier = Modifier.fillMaxSize(),
+                tuckProvider = { motion.tuck.value },
+                spinProvider = { motion.spin.value },
+                glossProvider = { motion.gloss.value },
+                settleProvider = { motion.settle.value },
+                progress = progress,
+                progressProvider = progressProvider,
+                durationMs = durationMs,
+                onScrub = onScrub,
+                onScrubFinished = onScrubFinished,
+                onScrubCancel = onScrubCancel,
+                showVinylSeekHint = showVinylSeekHint,
+                onVinylScrubUsed = onVinylScrubUsed,
+            )
+        }
+
+        // Directional swipe-to-skip peek pill anchored on the edge opposite the drag.
+        if (kotlin.math.abs(offsetX.value) > 16f && width > 1) {
+            val threshold = (width * SWIPE_SKIP_FRACTION).coerceAtLeast(1f)
+            val isRight = offsetX.value > 0f
+            val armed = kotlin.math.abs(offsetX.value) >= threshold
+            val peekAlpha = ((kotlin.math.abs(offsetX.value) - 16f) / (threshold * 0.65f)).coerceIn(0f, 1f)
+            val label = if (isRight) "Next" else if (replay) "Replay" else "Previous"
+            val glyph = if (isRight) NeuGlyph.Next else if (replay) NeuGlyph.Replay else NeuGlyph.Previous
+            val tint = if (armed) neu.accent else neu.ink
+            Row(
+                Modifier
+                    .align(if (isRight) Alignment.CenterStart else Alignment.CenterEnd)
+                    .padding(horizontal = 8.dp)
+                    .testTag("swipe-peek-badge")
+                    .graphicsLayer { alpha = peekAlpha }
+                    .background(
+                        color = if (armed) neu.pressed else neu.surface.copy(alpha = 0.92f),
+                        shape = RoundedCornerShape(50),
+                    )
+                    .border(1.dp, if (armed) neu.accent else neu.line, RoundedCornerShape(50))
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                NeuIcon(glyph, tint, size = 16.dp)
+                Text(
+                    label,
+                    style = com.harmony.feature.player.neu.spaceStyle(11.5f, FontWeight.SemiBold, tint),
+                    maxLines = 1,
+                )
+            }
+        }
+
+        // Ephemeral double-tap -10s / +10s seek badge.
+        if (doubleTapDeltaSec != 0 && doubleTapSide != 0) {
+            val deltaText = if (doubleTapDeltaSec > 0) "+${doubleTapDeltaSec}s" else "${doubleTapDeltaSec}s"
+            Text(
+                deltaText,
+                style = com.harmony.feature.player.neu.spaceStyle(12.5f, FontWeight.Bold, neu.accent, tabular = true),
+                modifier = Modifier
+                    .align(if (doubleTapSide < 0) Alignment.CenterStart else Alignment.CenterEnd)
+                    .padding(horizontal = 18.dp)
+                    .testTag("double-tap-seek-badge")
+                    .background(neu.surface.copy(alpha = 0.92f), RoundedCornerShape(50))
+                    .border(1.dp, neu.accent, RoundedCornerShape(50))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
     }
 }
 
@@ -1485,4 +1645,71 @@ private fun shuffleBadgeLabel(
         SmartShuffleStyle.DISCOVER -> "Discover"
         SmartShuffleStyle.FLOW -> "Flow"
     }
+}
+
+/** Human-readable mood label aligned with SteerMoods (e.g. DARK → "Late night"). */
+internal fun moodDisplayName(mood: com.harmony.core.model.MoodFilter): String = when (mood) {
+    com.harmony.core.model.MoodFilter.CALM -> "Calm"
+    com.harmony.core.model.MoodFilter.FOCUS -> "Focus"
+    com.harmony.core.model.MoodFilter.WORKOUT -> "Energy"
+    com.harmony.core.model.MoodFilter.HAPPY -> "Happy"
+    com.harmony.core.model.MoodFilter.DARK -> "Late night"
+    com.harmony.core.model.MoodFilter.PARTY -> "Party"
+    com.harmony.core.model.MoodFilter.RELAXING -> "Relaxed"
+    com.harmony.core.model.MoodFilter.SAD -> "Melancholy"
+    com.harmony.core.model.MoodFilter.EPIC -> "Epic"
+    com.harmony.core.model.MoodFilter.EMOTIONAL -> "Emotional"
+    com.harmony.core.model.MoodFilter.AGGRESSIVE -> "Intense"
+}
+
+/** Concise style name for status pills and chips. */
+internal fun smartStyleShortName(style: SmartShuffleStyle): String = when (style) {
+    SmartShuffleStyle.BALANCED -> "Balanced"
+    SmartShuffleStyle.FAMILIAR -> "Familiar"
+    SmartShuffleStyle.DISCOVER -> "Discover"
+    SmartShuffleStyle.FLOW -> "Flow"
+}
+
+/**
+ * Text and optional trailing action label for the single Now Playing mix /
+ * Smart Shuffle pill. Returns ("Start a mix from this song", null) when idle,
+ * and a concise live summary with "Tune" when Smart Shuffle, Journey, or Mix
+ * is active.
+ */
+internal fun nowPlayingMixPill(
+    mode: ShuffleMode,
+    mixSeedTitle: String?,
+    smartStyle: SmartShuffleStyle,
+    mood: com.harmony.core.model.MoodFilter?,
+    energy: Float?,
+    journeyProgress: Float?,
+    activeJourneyMood: com.harmony.core.model.MoodFilter?,
+): Pair<String, String?> {
+    if (journeyProgress != null) {
+        val target = activeJourneyMood ?: mood
+        val pct = (journeyProgress * 100).toInt().coerceIn(0, 100)
+        val label = if (target != null) "Journey → ${moodDisplayName(target)} · $pct%" else "Journey · $pct%"
+        return label to "Tune"
+    }
+    if (mixSeedTitle != null) {
+        val label = if (mood != null) "Mix · ${moodDisplayName(mood)}" else "Mix · $mixSeedTitle"
+        return label to "Tune"
+    }
+    if (mode == ShuffleMode.SMART) {
+        val moodName = mood?.let(::moodDisplayName)
+        val energyHint = when {
+            energy == null -> null
+            energy < 0.34f -> "Calm"
+            energy > 0.66f -> "Livelier"
+            else -> null
+        }?.takeUnless { it.equals(moodName, ignoreCase = true) }
+        val label = listOfNotNull(
+            "Smart",
+            smartStyleShortName(smartStyle),
+            moodName,
+            energyHint,
+        ).joinToString(" · ")
+        return label to "Tune"
+    }
+    return "Start a mix from this song" to null
 }

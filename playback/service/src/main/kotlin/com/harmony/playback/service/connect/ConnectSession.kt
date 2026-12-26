@@ -1337,6 +1337,12 @@ class ConnectSession @Inject constructor(
             }
             RemoteState.ERROR -> {
                 remoteState = RemoteState.ERROR
+                val broken = sentId
+                if (wantPlay && broken != null && exo.hasNextMediaItem() && files.gone.skip(broken)) {
+                    ConnectDiagnostics.log("a song's file is gone from the phone: on to the next")
+                    exo.seekToNextMediaItem()
+                    return
+                }
                 if (wantPlay) {
                     wantPlay = false
                     _state.update { it.copy(error = "${computer?.name ?: "The computer"} couldn't play this song${status.error?.let { e -> ": $e" } ?: "."}") }
@@ -1358,6 +1364,7 @@ class ConnectSession @Inject constructor(
         }
 
         remoteState = status.state
+        if (status.state == RemoteState.PLAYING) files.gone.played()
         val remotePlaying = status.state == RemoteState.PLAYING || status.state == RemoteState.LOADING
         var changed = before != status.state
         if (status.state != RemoteState.LOADING && status.state != RemoteState.IDLE && remotePlaying != wantPlay) {

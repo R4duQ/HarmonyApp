@@ -28,3 +28,6 @@
 -keepclassmembernames enum com.harmony.domain.online.** { <fields>; }
 -keepnames class com.harmony.domain.online.PrepareOutcome$*
 -keepnames class com.harmony.domain.online.FingerprintResult$*
+
+# ONNX Runtime's native code finds its Java classes by name (TensorInfo, OrtException...).
+-keep class ai.onnxruntime.** { *; }

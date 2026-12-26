@@ -334,6 +334,16 @@ class PlayerViewModel @Inject constructor(
     /** By video id: online songs being kept in the library, kept, or not. */
     val keepStatus: StateFlow<Map<String, com.harmony.domain.playback.KeepStatus>> = queueManager.keepStatus
 
+    /** Shown once on Now Playing until the listener completes their first vinyl scrub. */
+    val showVinylSeekHint: StateFlow<Boolean> = settings.settings
+        .map { !it.vinylScrubHintSeen }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    fun onVinylScrubUsed() {
+        viewModelScope.launch { settings.markVinylScrubHintSeen() }
+    }
+
     /** "Save to library": an online mix's song is saved to the library (its file is already on the phone). */
     fun onKeep(song: com.harmony.core.model.Song) = queueManager.keep(listOf(song))
 

@@ -88,7 +88,7 @@ class NowPlayingFigmaTest {
                             smartStyle = SmartShuffleStyle.BALANCED, progress = 41f / 191f, dragFraction = null,
                             waveform = FloatArray(FigmaBars.size) { FigmaBars[it] / 34.3f }, playScale = 1f,
                             cb = NowPlayingCallbacks(onEqualizer = {}),
-                            steer = SteerCallbacks(steerable = false, energy = null, mood = null),
+                            steer = SteerCallbacks(energy = null, mood = null),
                         )
                     }
                     Spacer(Modifier.height(20.dp))
@@ -200,7 +200,7 @@ class NowPlayingFigmaTest {
                             smartStyle = SmartShuffleStyle.BALANCED, progress = 41f / 191f, dragFraction = null,
                             waveform = FloatArray(FigmaBars.size) { FigmaBars[it] / 34.3f }, playScale = 1f,
                             cb = NowPlayingCallbacks(onEqualizer = {}),
-                            steer = SteerCallbacks(steerable = false, energy = null, mood = null),
+                            steer = SteerCallbacks(energy = null, mood = null),
                         )
                     }
                     Spacer(Modifier.height(20.dp))

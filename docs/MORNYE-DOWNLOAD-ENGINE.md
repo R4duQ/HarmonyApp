@@ -14,7 +14,7 @@ read from.
 
 Both run the same four provider packages (Tidal, Qobuz, Deezer, Amazon) from the
 Mornye-Extension registry; pinned fallback packages are at
-`93d55eee1cc52f088c311459e015b168c4798aa5`
+`4065e4e5449dc3ab5d58020047db2a43780e2a34`
 (`SpotiFlacProviderRegistry.kt`). FFmpeg comes from `youtubedl-android` 0.18.1
 (`feature/downloads/build.gradle.kts`); its FFmpeg version was not verified.
 

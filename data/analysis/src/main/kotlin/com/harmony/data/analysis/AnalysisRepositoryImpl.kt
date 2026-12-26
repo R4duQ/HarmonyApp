@@ -8,6 +8,8 @@ import com.harmony.core.dsp.NativeAcousticExtractor
 import com.harmony.core.dsp.NativeAnalyzer
 import com.harmony.core.dsp.SmartShuffleNative
 import com.harmony.data.analysis.decode.AudioDecoder
+import com.harmony.data.analysis.discogs.DiscogsEffNetRunner
+import com.harmony.data.analysis.discogs.DiscogsMelExtractor
 import com.harmony.domain.analysis.embedding.EmbeddingBuilder
 import com.harmony.domain.analysis.embedding.EmbeddingCodec
 import com.harmony.domain.analysis.model.AnalysisResult
@@ -17,6 +19,8 @@ import com.harmony.domain.analysis.perceptual.PerceptualMapper
 import com.harmony.domain.analysis.repository.AcousticVectorStore
 import com.harmony.domain.analysis.repository.AnalysisEvent
 import com.harmony.domain.analysis.repository.AnalysisRepository
+import com.harmony.domain.analysis.repository.DiscogsModelManager
+import com.harmony.domain.analysis.repository.SemanticVectorStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -54,11 +58,15 @@ class AnalysisRepositoryImpl @Inject constructor(
     private val dispatchers: DispatcherProvider,
     private val playback: com.harmony.domain.playback.PlaybackController,
     private val acousticVectors: AcousticVectorStore,
+    private val semanticVectors: SemanticVectorStore,
+    private val discogsModel: DiscogsModelManager,
+    private val discogsRunner: DiscogsEffNetRunner,
 ) : AnalysisRepository {
 
     override suspend fun pendingSongIds(): List<Long> {
         val analyzed = analysisDao.analysisKeys().associateBy { it.songId }
         val measured = if (SmartShuffleNative.available) acousticVectors.keys() else null
+        val semantic = if (discogsModel.isAvailable) semanticVectors.keys() else null
         return songDao.allIdsAndHashes().filter { row ->
             val existing = analyzed[row.id]
             val analysisStale = existing == null ||
@@ -67,15 +75,20 @@ class AnalysisRepositoryImpl @Inject constructor(
             val vector = measured?.get(row.id)
             val vectorStale = measured != null &&
                 (vector == null || vector.first != row.fileHash || vector.second != AcousticVectorStore.ACOUSTIC_VERSION)
-            analysisStale || vectorStale
+            val sem = semantic?.get(row.id)
+            val semanticStale = semantic != null &&
+                (sem == null || sem.first != row.fileHash || sem.second != SemanticVectorStore.SEMANTIC_VERSION)
+            analysisStale || vectorStale || semanticStale
         }.map { it.id }
     }
 
     override suspend fun analyzeSong(songId: Long): Result<AnalysisResult> = runCatching {
         val song = songDao.byId(songId) ?: error("Song $songId not in library")
+        val modelPath = discogsModel.modelFilePath()
 
         var analyzer: NativeAnalyzer? = null
         var extractor: NativeAcousticExtractor? = null
+        var melExtractor: DiscogsMelExtractor? = null
         var acoustic: FloatArray? = null
         val raw = try {
             decoder.decode(
@@ -86,10 +99,12 @@ class AnalysisRepositoryImpl @Inject constructor(
                     // Smart Shuffle's 24-D vector, from the same PCM. Optional:
                     // a failure here never costs the song its analysis.
                     if (SmartShuffleNative.available) extractor = runCatching { NativeAcousticExtractor(sampleRate) }.getOrNull()
+                    if (modelPath != null) melExtractor = DiscogsMelExtractor(sampleRate)
                 },
                 onPcm = { samples, count ->
                     analyzer?.process(samples, count)
                     extractor?.process(samples, count)
+                    melExtractor?.process(samples, count)
                 },
             )
             acoustic = extractor?.finish()
@@ -99,6 +114,27 @@ class AnalysisRepositoryImpl @Inject constructor(
             extractor?.close()
         }
         if (extractor != null) acousticVectors.put(songId, song.fileHash, acoustic)
+        if (modelPath != null && melExtractor != null) {
+            val patches = melExtractor!!.finish()
+            if (patches == null) {
+                semanticVectors.put(songId, song.fileHash, null, emptyList(), null)
+            } else {
+                val inference = runCatching { discogsRunner.infer(modelPath, patches) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    .getOrNull()
+                // A song the model can't read is recorded too, so it isn't decoded again on every scan.
+                if (discogsModel.isAvailable) {
+                    semanticVectors.put(
+                        songId = songId,
+                        fileHash = song.fileHash,
+                        embedding = inference?.embedding,
+                        topStyles = inference?.topStyles.orEmpty(),
+                        moodScores = inference?.moodScores,
+                    )
+                    discogsModel.refreshIndexedCount()
+                }
+            }
+        }
 
         val features = RawFeatures(raw)
         val perceptual = PerceptualMapper.map(features)
@@ -120,17 +156,21 @@ class AnalysisRepositoryImpl @Inject constructor(
         emit(AnalysisEvent.Started(pending.size))
         var analyzed = 0
         var failed = 0
-        pending.forEachIndexed { index, songId ->
-            awaitPlaybackIdle()
-            analyzeSong(songId)
-                .onSuccess {
-                    analyzed++
-                    emit(AnalysisEvent.SongAnalyzed(songId, index, pending.size))
-                }
-                .onFailure { e ->
-                    failed++
-                    emit(AnalysisEvent.SongFailed(songId, e.message ?: "unknown"))
-                }
+        try {
+            pending.forEachIndexed { index, songId ->
+                awaitPlaybackIdle()
+                analyzeSong(songId)
+                    .onSuccess {
+                        analyzed++
+                        emit(AnalysisEvent.SongAnalyzed(songId, index, pending.size))
+                    }
+                    .onFailure { e ->
+                        failed++
+                        emit(AnalysisEvent.SongFailed(songId, e.message ?: "unknown"))
+                    }
+            }
+        } finally {
+            discogsRunner.closeSession() // the model stays in memory only while songs are analyzed
         }
         emit(AnalysisEvent.Completed(analyzed, failed))
     }.flowOn(BackgroundPriorityDispatchers.analysis)

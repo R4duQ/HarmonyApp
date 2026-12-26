@@ -2,12 +2,14 @@ package com.harmony.feature.player
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,11 +22,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
@@ -35,68 +42,123 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.harmony.core.model.MixSource
 import com.harmony.core.model.MoodFilter
+import com.harmony.core.model.ShuffleBrainTelemetry
 import com.harmony.core.model.ShuffleMode
-import com.harmony.core.ui.component.Artwork
+import com.harmony.core.ui.theme.Room
+import com.harmony.core.ui.theme.RoomType
 import com.harmony.domain.shuffle.model.SmartShuffleStyle
 import java.util.Locale
 
 /**
- * Smart Shuffle control centre.
+ * Unified Smart Shuffle & Mix control sheet (2-tier UI):
  *
- * What changed from the previous version, and why:
+ *  - **Tier 1 (always visible when Smart is active):** Mode (`Off / Smart / Random`),
+ *    Source (`Library / Combined / Online` when available), Style (`Balanced / Familiar /
+ *    Discover / Flow`), quick `Calmer / Livelier` energy buttons, and ONE mood selector
+ *    with a `Now` vs `Ease in` (5-song Journey) toggle.
+ *  - **Tier 2 (collapsed by default):** `Fine tune` accordion holding the continuous
+ *    Familiarity, Discovery, Variety, and Energy target sliders.
  *
- *  - **Grouped instead of stacked.** Six sections previously sat at identical
- *    visual weight in one flat scroll, so choosing a personality looked exactly
- *    as important as toggling a mood filter. They are now cards: what it plays,
- *    how it is tuned, what is coming, and how it sounds.
- *  - **Smart-only controls are gated.** Style, tuning and preview used to stay
- *    on screen in Off and Random mode, where none of them do anything — you
- *    could drag Familiarity in Random mode and nothing would happen. They now
- *    collapse, and the sheet says what the selected mode actually does.
- *  - **All eleven moods are reachable.** They were in a LazyRow with no
- *    content padding, so roughly six of the eleven sat off the right edge with
- *    nothing to indicate they existed. FlowRow wraps them.
- *  - **The preview leads with the songs.** It previously opened with a
- *    paragraph about artist repetition and then, usually, "turn on Smart
- *    Shuffle" — explanation before the thing being explained.
- *  - **Player palette, not the Material scheme.** With dynamic colour on, the
- *    chips and sliders were rendering in the wallpaper hue over the player's
- *    own field.
- *
- * The scoring engine itself is untouched. This is its control surface.
+ * The duplicated `Coming up` queue preview (now live in `QueueSheet`) and the
+ * developer `Diagnostic Brain` controls (moved to Settings → Tools via
+ * [ShuffleBrainDiagnosticsSetting]) are deliberately excluded from this sheet.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SmartShuffleSheet(viewModel: PlayerViewModel) {
-    val energy by viewModel.energySliderValue.collectAsStateWithLifecycle()
-    val journeyProgress by viewModel.journeyProgress.collectAsStateWithLifecycle()
-    val selectedMood by viewModel.moodFilter.collectAsStateWithLifecycle()
-    val activeJourneyMood by viewModel.activeJourneyMood.collectAsStateWithLifecycle()
     val state by viewModel.playerState.collectAsStateWithLifecycle()
     val smartStyle by viewModel.smartShuffleStyle.collectAsStateWithLifecycle()
     val familiarity by viewModel.smartFamiliarity.collectAsStateWithLifecycle()
     val discovery by viewModel.smartDiscovery.collectAsStateWithLifecycle()
     val variety by viewModel.smartVariety.collectAsStateWithLifecycle()
-    val preview by viewModel.smartQueuePreview.collectAsStateWithLifecycle()
-    val brain by viewModel.brainTelemetry.collectAsStateWithLifecycle()
-    val brainHud by viewModel.brainHudVisible.collectAsStateWithLifecycle()
-    val palette = playerPalette()
+    val energy by viewModel.energySliderValue.collectAsStateWithLifecycle()
+    val selectedMood by viewModel.moodFilter.collectAsStateWithLifecycle()
+    val journeyProgress by viewModel.journeyProgress.collectAsStateWithLifecycle()
+    val activeJourneyMood by viewModel.activeJourneyMood.collectAsStateWithLifecycle()
+    val mix by viewModel.mix.collectAsStateWithLifecycle()
+    val mixSourceChoice by viewModel.mixSourceChoice.collectAsStateWithLifecycle()
 
-    val mode = state.shuffleMode
-    // Journey is a Smart variant, so the Smart chip stays lit during one.
+    SmartShuffleSheetContent(
+        mode = state.shuffleMode,
+        smartStyle = smartStyle,
+        familiarity = familiarity,
+        discovery = discovery,
+        variety = variety,
+        energy = energy,
+        selectedMood = selectedMood,
+        journeyProgress = journeyProgress,
+        activeJourneyMood = activeJourneyMood,
+        mixSourceChoice = mixSourceChoice,
+        activeMixSource = mix?.source,
+        onSelectMode = viewModel::setShuffleMode,
+        onChooseMixSource = viewModel::onChooseMixSource,
+        onStyleSelected = viewModel::onSmartStyleSelected,
+        onFamiliarityChange = viewModel::onSmartFamiliarityChange,
+        onDiscoveryChange = viewModel::onSmartDiscoveryChange,
+        onVarietyChange = viewModel::onSmartVarietyChange,
+        onEnergyChange = viewModel::onEnergySliderChange,
+        onMoodFilterSelected = viewModel::onMoodFilterSelected,
+        onStartJourneyToMood = viewModel::onStartJourneyToMood,
+        onCancelJourney = viewModel::onCancelJourney,
+        onRegenerateSmartQueue = viewModel::onRegenerateSmartQueue,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SmartShuffleSheetContent(
+    mode: ShuffleMode,
+    smartStyle: SmartShuffleStyle,
+    familiarity: Float,
+    discovery: Float,
+    variety: Float,
+    energy: Float?,
+    selectedMood: MoodFilter?,
+    journeyProgress: Float?,
+    activeJourneyMood: MoodFilter?,
+    mixSourceChoice: MixSource? = null,
+    activeMixSource: MixSource? = null,
+    onSelectMode: (ShuffleMode) -> Unit = {},
+    onChooseMixSource: (MixSource) -> Unit = {},
+    onStyleSelected: (SmartShuffleStyle) -> Unit = {},
+    onFamiliarityChange: (Float) -> Unit = {},
+    onDiscoveryChange: (Float) -> Unit = {},
+    onVarietyChange: (Float) -> Unit = {},
+    onEnergyChange: (Float?) -> Unit = {},
+    onMoodFilterSelected: (MoodFilter?) -> Unit = {},
+    onStartJourneyToMood: (MoodFilter, Int) -> Unit = { _, _ -> },
+    onCancelJourney: () -> Unit = {},
+    onRegenerateSmartQueue: () -> Unit = {},
+) {
+    val palette = playerPalette()
+    // Journey is a Smart variant, so Smart stays lit during one.
     val smartActive = mode == ShuffleMode.SMART || mode == ShuffleMode.JOURNEY
+    var easeIn by rememberSaveable { mutableStateOf(false) }
+    var fineTuneOpen by rememberSaveable { mutableStateOf(false) }
+    val showSource = mixSourceChoice != null || activeMixSource != null
+    val effectiveSource = activeMixSource ?: mixSourceChoice ?: MixSource.OFFLINE
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (fineTuneOpen) 180f else 0f,
+        label = "fine-tune-chevron",
+    )
 
     Column(
         Modifier
@@ -105,25 +167,60 @@ fun SmartShuffleSheet(viewModel: PlayerViewModel) {
             .padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
         // ---- Header -------------------------------------------------------
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                Icons.Rounded.AutoAwesome,
-                contentDescription = null,
-                tint = palette.accent,
-                modifier = Modifier.size(20.dp),
-            )
-            Text(
-                "Smart Shuffle",
-                fontSize = 24.sp,
-                lineHeight = 29.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.5).sp,
-                color = palette.ink,
-                modifier = Modifier.padding(start = 8.dp),
-            )
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    "Smart Shuffle",
+                    fontSize = 24.sp,
+                    lineHeight = 29.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.5).sp,
+                    color = palette.ink,
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
+            if (smartActive) {
+                Surface(
+                    onClick = onRegenerateSmartQueue,
+                    shape = RoundedCornerShape(50),
+                    color = Color.Transparent,
+                    contentColor = palette.ink,
+                    border = BorderStroke(1.dp, palette.controlEdge),
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .semantics { contentDescription = "Refresh upcoming picks" },
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            "Refresh",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(start = 5.dp),
+                        )
+                    }
+                }
+            }
         }
-        // A live one-liner, so the sheet answers "what is it doing right now?"
-        // before asking you to change anything.
         Text(
             summaryLine(smartActive, mode, smartStyle, familiarity, discovery, selectedMood),
             fontSize = 13.sp,
@@ -132,18 +229,21 @@ fun SmartShuffleSheet(viewModel: PlayerViewModel) {
             modifier = Modifier.padding(top = 3.dp, bottom = 16.dp),
         )
 
-        // ---- Mode ---------------------------------------------------------
+        // ---- Card 1: Mode (& Source when available) -----------------------
         SheetCard(palette) {
             CardLabel("Mode", palette)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 ShufflePill("Off", mode == ShuffleMode.OFF, palette) {
-                    viewModel.setShuffleMode(ShuffleMode.OFF)
+                    onSelectMode(ShuffleMode.OFF)
                 }
                 ShufflePill("Smart", smartActive, palette) {
-                    viewModel.setShuffleMode(ShuffleMode.SMART)
+                    onSelectMode(ShuffleMode.SMART)
                 }
                 ShufflePill("Random", mode == ShuffleMode.RANDOM, palette) {
-                    viewModel.setShuffleMode(ShuffleMode.RANDOM)
+                    onSelectMode(ShuffleMode.RANDOM)
                 }
             }
             if (!smartActive) {
@@ -160,23 +260,49 @@ fun SmartShuffleSheet(viewModel: PlayerViewModel) {
                     modifier = Modifier.padding(top = 10.dp),
                 )
             }
+            if (showSource) {
+                Spacer(Modifier.height(14.dp))
+                CardLabel("Source", palette)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ShufflePill("Library", effectiveSource == MixSource.OFFLINE, palette) {
+                        onChooseMixSource(MixSource.OFFLINE)
+                    }
+                    ShufflePill("Combined", effectiveSource == MixSource.COMBINED, palette) {
+                        onChooseMixSource(MixSource.COMBINED)
+                    }
+                    ShufflePill("Online", effectiveSource == MixSource.ONLINE, palette) {
+                        onChooseMixSource(MixSource.ONLINE)
+                    }
+                }
+                Text(
+                    mixSourceSummary(effectiveSource),
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    color = palette.muted,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+            }
         }
 
-        // Everything below only affects Smart mode, so it collapses otherwise
-        // rather than sitting there inert.
         AnimatedVisibility(
             visible = smartActive,
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
             Column {
-                // ---- Style ------------------------------------------------
+                // ---- Card 2: Style ----------------------------------------
                 SheetCard(palette) {
                     CardLabel("Style", palette)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         SmartShuffleStyle.entries.forEach { style ->
                             ShufflePill(styleLabel(style), smartStyle == style, palette) {
-                                viewModel.onSmartStyleSelected(style)
+                                onStyleSelected(style)
                             }
                         }
                     }
@@ -189,286 +315,242 @@ fun SmartShuffleSheet(viewModel: PlayerViewModel) {
                     )
                 }
 
-                // ---- Tuning -----------------------------------------------
+                // ---- Card 3: Energy & Mood (single unified selector) ------
                 SheetCard(palette) {
-                    CardLabel("Tuning", palette)
-                    SmartSlider(
-                        title = "Familiarity",
-                        readout = describe(familiarity, "Mostly fresh", "Even mix", "Mostly favourites"),
-                        value = familiarity,
-                        startLabel = "Fresh",
-                        endLabel = "Favourites",
-                        palette = palette,
-                        onValueChange = viewModel::onSmartFamiliarityChange,
-                    )
-                    SmartSlider(
-                        title = "Discovery",
-                        readout = describe(discovery, "Stick to known", "Even mix", "Dig deep"),
-                        value = discovery,
-                        startLabel = "Known",
-                        endLabel = "Forgotten gems",
-                        palette = palette,
-                        onValueChange = viewModel::onSmartDiscoveryChange,
-                    )
-                    SmartSlider(
-                        title = "Variety",
-                        readout = describe(variety, "Tight and focused", "Balanced", "Adventurous"),
-                        value = variety,
-                        startLabel = "Focused",
-                        endLabel = "Adventurous",
-                        palette = palette,
-                        onValueChange = viewModel::onSmartVarietyChange,
-                    )
-                }
-
-                // ---- Up next ----------------------------------------------
-                SheetCard(palette) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) { CardLabel("Coming up", palette) }
-                        if (preview.isNotEmpty()) {
-                            Surface(
-                                onClick = viewModel::onRegenerateSmartQueue,
-                                shape = RoundedCornerShape(50),
-                                color = Color.Transparent,
-                                contentColor = palette.ink,
-                                border = BorderStroke(1.dp, palette.controlEdge),
-                                modifier = Modifier
-                                    .heightIn(min = 36.dp)
-                                    .semantics { contentDescription = "Regenerate the smart queue" },
-                            ) {
-                                Row(
-                                    Modifier.padding(horizontal = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.Refresh,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    Text(
-                                        "Regenerate",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.padding(start = 6.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (preview.isEmpty()) {
-                        Text(
-                            "Start a song and Harmony will show what it lines up next.",
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            color = palette.muted,
-                            modifier = Modifier.padding(top = 8.dp),
-                        )
-                    } else {
-                        // Songs first; the explanation of how they were chosen
-                        // sits underneath them where it reads as a footnote.
-                        preview.forEachIndexed { index, song ->
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    "${index + 1}",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.muted,
-                                    modifier = Modifier.padding(end = 10.dp),
-                                )
-                                Artwork(song.artworkUri, null, Modifier.size(36.dp), cornerRadius = 7.dp)
-                                Column(
-                                    Modifier
-                                        .weight(1f)
-                                        .padding(start = 10.dp),
-                                ) {
-                                    Text(
-                                        song.title,
-                                        fontSize = 13.5.sp,
-                                        lineHeight = 18.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(start = 1.dp),
-                                    )
-                                    Text(
-                                        song.artist,
-                                        fontSize = 12.sp,
-                                        lineHeight = 16.sp,
-                                        color = palette.muted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(start = 1.dp),
-                                    )
-                                }
-                            }
-                        }
-                        Text(
-                            "Artist repetition is kept down, and your recent session " +
-                                "steers the picks so the mix doesn't drift.",
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                            color = palette.muted,
-                            modifier = Modifier.padding(top = 12.dp),
-                        )
-                    }
-                }
-
-                // ---- Sound ------------------------------------------------
-                SheetCard(palette) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) {
-                            Column {
-                                CardLabel("Energy target", palette)
-                                Text(
-                                    if (energy == null) "Off — energy is not constrained"
-                                    else describe(energy ?: 0.5f, "Calm", "Middle ground", "Energetic"),
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 17.sp,
-                                    color = palette.muted,
-                                )
-                            }
-                        }
-                        Switch(
-                            checked = energy != null,
-                            onCheckedChange = { on -> viewModel.onEnergySliderChange(if (on) 0.5f else null) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = palette.onPrimaryControl,
-                                checkedTrackColor = palette.accent,
-                                uncheckedThumbColor = palette.muted,
-                                uncheckedTrackColor = palette.control,
-                            ),
-                        )
-                    }
-                    AnimatedVisibility(
-                        visible = energy != null,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut(),
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column {
-                            Slider(
-                                value = energy ?: 0.5f,
-                                onValueChange = viewModel::onEnergySliderChange,
-                                colors = sliderColors(palette),
+                        CardLabel("Energy", palette, modifier = Modifier.padding(bottom = 0.dp))
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            if (energy == null) "Auto"
+                            else describe(energy, "Calm", "Balanced", "Energetic"),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (energy == null) palette.muted else palette.accent,
+                        )
+                        if (energy != null) {
+                            Text(
+                                "Reset",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.muted,
+                                modifier = Modifier
+                                    .padding(start = 10.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(role = Role.Button) { onEnergyChange(null) }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
                             )
-                            EndLabels("Calm", "Energetic", palette)
                         }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        EnergyStepButton(
+                            label = "Calmer",
+                            icon = Icons.Rounded.Bedtime,
+                            active = energy != null && energy < 0.4f,
+                            palette = palette,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onEnergyChange(steppedEnergy(energy, livelier = false)) },
+                        )
+                        EnergyStepButton(
+                            label = "Livelier",
+                            icon = Icons.Rounded.Bolt,
+                            active = energy != null && energy > 0.6f,
+                            palette = palette,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onEnergyChange(steppedEnergy(energy, livelier = true)) },
+                        )
                     }
 
                     Spacer(Modifier.height(18.dp))
-                    CardLabel("Mood filter", palette)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CardLabel("Mood", palette, modifier = Modifier.padding(bottom = 0.dp))
+                        Spacer(Modifier.weight(1f))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CompactTogglePill("Now", !easeIn, palette) { easeIn = false }
+                            CompactTogglePill("Ease in", easeIn, palette) { easeIn = true }
+                        }
+                    }
                     Text(
-                        if (selectedMood == null) "No filter — tap a mood to narrow the picks"
-                        else "Tap ${moodLabel(selectedMood!!)} again to clear it",
+                        if (easeIn) "Drift toward the mood over the next 5 songs."
+                        else "Tap a mood to steer upcoming picks right away.",
                         fontSize = 12.5.sp,
                         lineHeight = 17.sp,
                         color = palette.muted,
-                        modifier = Modifier.padding(bottom = 10.dp),
+                        modifier = Modifier.padding(top = 6.dp, bottom = 10.dp),
                     )
-                    // FlowRow, not LazyRow: there are eleven moods and the old
-                    // single-line row hid roughly six of them off-screen.
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        MoodFilter.entries.forEach { mood ->
-                            ShufflePill(moodLabel(mood), selectedMood == mood, palette) {
-                                viewModel.onMoodFilterSelected(
-                                    if (selectedMood == mood) null else mood,
-                                )
-                            }
-                        }
-                    }
-                }
 
-                // ---- Journey ----------------------------------------------
-                SheetCard(palette) {
-                    CardLabel("Journey", palette)
-                    Crossfade(targetState = journeyProgress != null, label = "journey-section") { inProgress ->
+                    Crossfade(targetState = journeyProgress != null, label = "journey-banner") { inProgress ->
                         if (inProgress) {
-                            Column {
-                                Text(
-                                    "Drifting toward " +
-                                        (activeJourneyMood?.let { moodLabel(it) } ?: "a mood") +
-                                        " · ${((journeyProgress ?: 0f) * 100).toInt()}%",
-                                    fontSize = 13.sp,
-                                    lineHeight = 18.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.ink,
-                                )
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 12.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.accent.copy(alpha = 0.12f))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "Drifting toward " +
+                                            (activeJourneyMood?.let(::moodDisplayName) ?: "a mood") +
+                                            " · ${((journeyProgress ?: 0f) * 100).toInt().coerceIn(0, 100)}%",
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 17.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.ink,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        "Cancel",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.accent,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(role = Role.Button, onClick = onCancelJourney)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
                                 Box(
                                     Modifier
-                                        .padding(top = 10.dp)
+                                        .padding(top = 8.dp)
                                         .fillMaxWidth()
                                         .height(4.dp)
                                         .clip(RoundedCornerShape(50))
-                                        .background(palette.control),
+                                        .background(palette.controlEdge),
                                 ) {
                                     Box(
                                         Modifier
-                                            .fillMaxWidth(journeyProgress ?: 0f)
+                                            .fillMaxWidth((journeyProgress ?: 0f).coerceIn(0f, 1f))
                                             .height(4.dp)
                                             .clip(RoundedCornerShape(50))
                                             .background(palette.accent),
                                     )
                                 }
-                                Spacer(Modifier.height(12.dp))
-                                ShufflePill("Cancel journey", selected = false, palette = palette) {
-                                    viewModel.onCancelJourney()
-                                }
                             }
-                        } else {
-                            Column {
-                                Text(
-                                    "Gradually drift the music toward a mood across the " +
-                                        "next 15 songs, instead of switching straight to it.",
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 17.sp,
-                                    color = palette.muted,
-                                    modifier = Modifier.padding(bottom = 10.dp),
-                                )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    MoodFilter.entries.forEach { mood ->
-                                        ShufflePill("→ ${moodLabel(mood)}", false, palette) {
-                                            viewModel.onStartJourneyToMood(mood, steps = 15)
-                                        }
-                                    }
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ShufflePill(
+                            label = "Any",
+                            selected = selectedMood == null && journeyProgress == null,
+                            palette = palette,
+                        ) {
+                            onMoodFilterSelected(null)
+                            if (journeyProgress != null) onCancelJourney()
+                        }
+                        SteerMoods.forEach { (mood, labelRes) ->
+                            val isSelected = if (easeIn) {
+                                journeyProgress != null && activeJourneyMood == mood
+                            } else {
+                                selectedMood == mood
+                            }
+                            ShufflePill(
+                                label = stringResource(labelRes),
+                                selected = isSelected,
+                                palette = palette,
+                            ) {
+                                if (easeIn) {
+                                    onStartJourneyToMood(mood, 5)
+                                } else {
+                                    onMoodFilterSelected(if (selectedMood == mood) null else mood)
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
 
-        // ---- Diagnostic Brain -------------------------------------------------
-        SheetCard(palette) {
-            CardLabel("Diagnostic Brain", palette)
-            Text(
-                brainSummary(brain),
-                fontSize = 12.5.sp,
-                lineHeight = 17.sp,
-                color = palette.muted,
-                modifier = Modifier.padding(bottom = 10.dp),
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ShufflePill(if (brainHud) "Hide brain HUD" else "Show brain HUD", brainHud, palette) {
-                    viewModel.setBrainHudVisible(!brainHud)
-                }
-                ShufflePill("Run self-test", selected = false, palette = palette) {
-                    viewModel.setBrainHudVisible(true)
-                    viewModel.runBrainSelfTest()
+                // ---- Card 4: Collapsible Fine tune ------------------------
+                SheetCard(palette) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .testTag("fine-tune-toggle")
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(role = Role.Button) { fineTuneOpen = !fineTuneOpen }
+                            .heightIn(min = 40.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            CardLabel("Fine tune", palette, modifier = Modifier.padding(bottom = 0.dp))
+                            Text(
+                                "Familiarity · Discovery · Variety",
+                                fontSize = 12.sp,
+                                color = palette.muted,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                        Icon(
+                            Icons.Rounded.ExpandMore,
+                            contentDescription = if (fineTuneOpen) "Collapse fine tune" else "Expand fine tune",
+                            tint = palette.muted,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer { rotationZ = chevronRotation },
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = fineTuneOpen,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        Column(Modifier.padding(top = 14.dp)) {
+                            SmartSlider(
+                                title = "Familiarity",
+                                readout = describe(familiarity, "Mostly fresh", "Even mix", "Mostly favourites"),
+                                value = familiarity,
+                                startLabel = "Fresh",
+                                endLabel = "Favourites",
+                                palette = palette,
+                                onValueChange = onFamiliarityChange,
+                            )
+                            SmartSlider(
+                                title = "Discovery",
+                                readout = describe(discovery, "Stick to known", "Even mix", "Dig deep"),
+                                value = discovery,
+                                startLabel = "Known",
+                                endLabel = "Forgotten gems",
+                                palette = palette,
+                                onValueChange = onDiscoveryChange,
+                            )
+                            SmartSlider(
+                                title = "Variety",
+                                readout = describe(variety, "Tight and focused", "Balanced", "Adventurous"),
+                                value = variety,
+                                startLabel = "Focused",
+                                endLabel = "Adventurous",
+                                palette = palette,
+                                onValueChange = onVarietyChange,
+                            )
+                            if (energy != null) {
+                                SmartSlider(
+                                    title = "Energy target",
+                                    readout = describe(energy, "Calm", "Middle ground", "Energetic"),
+                                    value = energy,
+                                    startLabel = "Calm",
+                                    endLabel = "Energetic",
+                                    palette = palette,
+                                    onValueChange = { onEnergyChange(it) },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -477,11 +559,81 @@ fun SmartShuffleSheet(viewModel: PlayerViewModel) {
     }
 }
 
+/**
+ * Developer diagnostics row for Settings → Tools (moved out of the player's
+ * Smart Shuffle sheet). Uses the Listening Room palette to blend seamlessly
+ * with SettingsScreen.
+ */
+@Composable
+fun ShuffleBrainDiagnosticsSetting(viewModel: PlayerViewModel) {
+    val brain by viewModel.brainTelemetry.collectAsStateWithLifecycle()
+    val brainHud by viewModel.brainHudVisible.collectAsStateWithLifecycle()
+    val r = Room
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 64.dp)
+                .toggleable(
+                    value = brainHud,
+                    role = Role.Switch,
+                    onValueChange = { viewModel.setBrainHudVisible(it) },
+                )
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Smart Shuffle diagnostics", style = RoomType.title, color = r.ink)
+                Text(brainSummary(brain), style = RoomType.bodySmall, color = r.muted)
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = brainHud,
+                onCheckedChange = null,
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = r.amber,
+                    checkedThumbColor = r.onAmber,
+                    uncheckedTrackColor = r.raised,
+                    uncheckedBorderColor = r.outline,
+                    uncheckedThumbColor = r.outline,
+                ),
+            )
+        }
+        AnimatedVisibility(visible = brainHud) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 12.dp),
+            ) {
+                Surface(
+                    onClick = {
+                        viewModel.setBrainHudVisible(true)
+                        viewModel.runBrainSelfTest()
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = r.raised,
+                    contentColor = r.ink,
+                    border = BorderStroke(1.dp, r.outline),
+                    modifier = Modifier.heightIn(min = 40.dp),
+                ) {
+                    Box(
+                        Modifier.padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("Run self-test", style = RoomType.labelSmall, color = r.ink)
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** One line on the brain's state: the last audit's verdict and how much of the library it can hear. */
-private fun brainSummary(t: com.harmony.core.model.ShuffleBrainTelemetry): String {
+private fun brainSummary(t: ShuffleBrainTelemetry): String {
     if (!t.engineAvailable) return "The native engine is not available on this device; Smart Shuffle picks at random."
-    val audit = t.audit ?: return "Audits every queue it builds: artist spacing, skip repulsion, " +
-        "echo chamber, vector integrity and transition smoothness."
+    val audit = t.audit ?: return "Show the live Smart Shuffle overlay and run the 5-check queue audit."
     val verdict = when {
         !audit.healthy -> "Last audit: ${audit.verdict.lowercase(Locale.ROOT)}"
         audit.healedCount > 0 -> "Last audit: all checks pass, ${audit.healedCount} auto-healed"
@@ -509,7 +661,11 @@ private fun SheetCard(palette: PlayerPalette, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun CardLabel(text: String, palette: PlayerPalette) {
+private fun CardLabel(
+    text: String,
+    palette: PlayerPalette,
+    modifier: Modifier = Modifier.padding(bottom = 10.dp),
+) {
     Text(
         text.uppercase(Locale.ROOT),
         fontSize = 11.sp,
@@ -517,8 +673,71 @@ private fun CardLabel(text: String, palette: PlayerPalette) {
         fontWeight = FontWeight.Bold,
         letterSpacing = 1.5.sp,
         color = palette.muted,
-        modifier = Modifier.padding(bottom = 10.dp),
+        modifier = modifier,
     )
+}
+
+@Composable
+private fun EnergyStepButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    active: Boolean,
+    palette: PlayerPalette,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (active) palette.accent.copy(alpha = 0.16f) else Color.Transparent,
+        contentColor = if (active) palette.accent else palette.ink,
+        border = BorderStroke(1.dp, if (active) palette.accent else palette.controlEdge),
+        modifier = modifier.heightIn(min = 44.dp),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                label,
+                fontSize = 13.sp,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactTogglePill(
+    label: String,
+    selected: Boolean,
+    palette: PlayerPalette,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = if (selected) palette.accent else Color.Transparent,
+        contentColor = if (selected) palette.onPrimaryControl else palette.muted,
+        border = if (selected) null else BorderStroke(1.dp, palette.controlEdge),
+        modifier = Modifier.heightIn(min = 32.dp),
+    ) {
+        Box(
+            Modifier.padding(horizontal = 11.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                label,
+                fontSize = 11.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+            )
+        }
+    }
 }
 
 /** Selectable pill in the player's palette; replaces Material's FilterChip. */
@@ -583,8 +802,6 @@ private fun SmartSlider(
             color = palette.ink,
             modifier = Modifier.weight(1f),
         )
-        // A plain track gave no idea where the value sat; naming the current
-        // position is more useful here than a percentage.
         Text(readout, fontSize = 12.sp, lineHeight = 16.sp, color = palette.accent)
     }
     Slider(
@@ -615,21 +832,19 @@ private fun describe(value: Float, low: String, mid: String, high: String): Stri
     else -> high
 }
 
-private fun moodLabel(mood: MoodFilter): String =
-    mood.name.lowercase(Locale.ROOT).replaceFirstChar { it.titlecase(Locale.ROOT) }
-
-private fun styleLabel(style: SmartShuffleStyle): String = when (style) {
-    SmartShuffleStyle.BALANCED -> "Balanced"
-    SmartShuffleStyle.FAMILIAR -> "Familiar"
-    SmartShuffleStyle.DISCOVER -> "Discover"
-    SmartShuffleStyle.FLOW -> "Flow"
-}
+private fun styleLabel(style: SmartShuffleStyle): String = smartStyleShortName(style)
 
 private fun styleDescription(style: SmartShuffleStyle): String = when (style) {
     SmartShuffleStyle.BALANCED -> "A natural mix of favourites, forgotten tracks and smooth transitions."
     SmartShuffleStyle.FAMILIAR -> "Leans into favourites and songs you usually finish."
     SmartShuffleStyle.DISCOVER -> "Surfaces tracks you rarely play or haven't heard in a long time."
     SmartShuffleStyle.FLOW -> "Prioritises energy, genre continuity and fewer abrupt vibe changes."
+}
+
+private fun mixSourceSummary(source: MixSource): String = when (source) {
+    MixSource.OFFLINE -> "Your own songs only — works completely offline."
+    MixSource.COMBINED -> "Your library blended with YouTube Music picks."
+    MixSource.ONLINE -> "YouTube Music recommendations tailored to the song."
 }
 
 /** One line describing the live configuration, shown under the title. */
@@ -651,6 +866,6 @@ private fun summaryLine(
         familiarity < 0.34f -> "leaning fresh"
         else -> "evenly balanced"
     }
-    val moodPart = mood?.let { ", ${moodLabel(it).lowercase(Locale.ROOT)} only" } ?: ""
+    val moodPart = mood?.let { ", ${moodDisplayName(it).lowercase(Locale.ROOT)} only" } ?: ""
     return "${styleLabel(style)} · $lean$moodPart."
 }

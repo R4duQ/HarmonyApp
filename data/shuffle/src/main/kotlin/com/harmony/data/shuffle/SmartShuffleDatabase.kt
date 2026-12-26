@@ -35,15 +35,22 @@ import java.nio.ByteOrder
  * the library database. Every change of version needs a Migration (see [MIGRATIONS]).
  */
 @Database(
-    version = 3,
+    version = 4,
     exportSchema = true,
-    entities = [AcousticVectorEntity::class, MarkovTransitionEntity::class, ZoneBanditEntity::class, TasteEdgeEntity::class],
+    entities = [
+        AcousticVectorEntity::class,
+        MarkovTransitionEntity::class,
+        ZoneBanditEntity::class,
+        TasteEdgeEntity::class,
+        SemanticVectorEntity::class,
+    ],
 )
 abstract class SmartShuffleDatabase : RoomDatabase() {
     abstract fun acousticVectors(): AcousticVectorDao
     abstract fun markov(): MarkovTransitionDao
     abstract fun bandit(): ZoneBanditDao
     abstract fun taste(): TasteDao
+    abstract fun semanticVectors(): SemanticVectorDao
 
     companion object {
         const val FILE_NAME = "smart_shuffle.db"
@@ -69,7 +76,25 @@ abstract class SmartShuffleDatabase : RoomDatabase() {
             }
         }
 
-        val MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
+        /** 3 -> 4: optional Essentia Discogs-EffNet 1280-D int8-quantized embeddings and mood scores. */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `semantic_vectors` (" +
+                        "`songId` INTEGER NOT NULL, " +
+                        "`fileHash` TEXT NOT NULL, " +
+                        "`modelVersion` INTEGER NOT NULL, " +
+                        "`embedding` BLOB, " +
+                        "`topStyles` TEXT NOT NULL, " +
+                        "`moodScores` BLOB, " +
+                        "`measuredAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`songId`))",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_semantic_vectors_measuredAt` ON `semantic_vectors` (`measuredAt`)")
+            }
+        }
+
+        val MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
     }
 }
 
@@ -249,4 +274,112 @@ abstract class ZoneBanditDao {
         ensure(context, arm)
         increment(context, arm, pulls, reward)
     }
+}
+
+/**
+ * Optional Essentia Discogs-EffNet semantic embedding and derived mood scores
+ * for one song. Embeddings are stored int8-quantized (`4`-byte float `maxAbs`
+ * scale + `1280` signed bytes = `1284` bytes per song, <0.5% cosine loss).
+ */
+@Entity(
+    tableName = "semantic_vectors",
+    indices = [Index("measuredAt")],
+)
+data class SemanticVectorEntity(
+    @PrimaryKey val songId: Long,
+    val fileHash: String,
+    val modelVersion: Int,
+    val embedding: ByteArray?,
+    val topStyles: String,
+    val moodScores: ByteArray?,
+    val measuredAt: Long,
+) {
+    override fun equals(other: Any?): Boolean = other is SemanticVectorEntity && other.songId == songId
+    override fun hashCode(): Int = songId.hashCode()
+
+    companion object {
+        const val EMBEDDING_DIMS = 1280
+        const val MOOD_COUNT = 11
+        private const val EMBEDDING_BYTES = 4 + EMBEDDING_DIMS
+        private const val MOOD_BYTES = MOOD_COUNT * 4
+
+        fun encodeEmbedding(values: FloatArray): ByteArray {
+            require(values.size == EMBEDDING_DIMS) { "expected $EMBEDDING_DIMS dims, got ${values.size}" }
+            var maxAbs = 0f
+            for (v in values) {
+                if (v.isFinite()) {
+                    val a = kotlin.math.abs(v)
+                    if (a > maxAbs) maxAbs = a
+                }
+            }
+            val buf = ByteBuffer.allocate(EMBEDDING_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+            buf.putFloat(maxAbs)
+            val scale = if (maxAbs > 1e-12f) 127f / maxAbs else 0f
+            for (v in values) {
+                val q = if (v.isFinite()) (v * scale).toInt().coerceIn(-127, 127) else 0
+                buf.put(q.toByte())
+            }
+            return buf.array()
+        }
+
+        fun decodeEmbedding(blob: ByteArray?): FloatArray? {
+            if (blob == null || blob.size != EMBEDDING_BYTES) return null
+            val buf = ByteBuffer.wrap(blob).order(ByteOrder.LITTLE_ENDIAN)
+            val maxAbs = buf.getFloat()
+            if (!maxAbs.isFinite() || maxAbs <= 1e-12f) return null
+            val scale = maxAbs / 127f
+            val out = FloatArray(EMBEDDING_DIMS)
+            var normSq = 0.0
+            for (i in 0 until EMBEDDING_DIMS) {
+                val v = buf.get().toInt() * scale
+                out[i] = v
+                normSq += v.toDouble() * v.toDouble()
+            }
+            if (normSq <= 1e-12) return null
+            val inv = (1.0 / kotlin.math.sqrt(normSq)).toFloat()
+            for (i in 0 until EMBEDDING_DIMS) out[i] *= inv
+            return out
+        }
+
+        fun encodeMoods(values: FloatArray): ByteArray {
+            require(values.size == MOOD_COUNT) { "expected $MOOD_COUNT moods, got ${values.size}" }
+            val buf = ByteBuffer.allocate(MOOD_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+            for (v in values) buf.putFloat(if (v.isFinite()) v.coerceIn(0f, 1f) else 0f)
+            return buf.array()
+        }
+
+        fun decodeMoods(blob: ByteArray?): FloatArray? {
+            if (blob == null || blob.size != MOOD_BYTES) return null
+            val buf = ByteBuffer.wrap(blob).order(ByteOrder.LITTLE_ENDIAN)
+            return FloatArray(MOOD_COUNT) { buf.getFloat().coerceIn(0f, 1f) }
+        }
+    }
+}
+
+@Dao
+interface SemanticVectorDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: SemanticVectorEntity)
+
+    @Query("SELECT * FROM semantic_vectors WHERE embedding IS NOT NULL")
+    suspend fun all(): List<SemanticVectorEntity>
+
+    @Query("SELECT songId, fileHash, modelVersion FROM semantic_vectors")
+    suspend fun keys(): List<KeyRow>
+
+    data class KeyRow(val songId: Long, val fileHash: String, val modelVersion: Int)
+
+    @Query("SELECT * FROM semantic_vectors WHERE measuredAt >= :since")
+    suspend fun writtenSince(since: Long): List<SemanticVectorEntity>
+
+    @Query("SELECT COUNT(*) FROM semantic_vectors WHERE embedding IS NOT NULL")
+    suspend fun countMeasured(): Int
+
+    @Query("SELECT COUNT(*) AS count, COALESCE(MAX(measuredAt), 0) AS latest FROM semantic_vectors")
+    suspend fun stamp(): Stamp
+
+    data class Stamp(val count: Int, val latest: Long)
+
+    @Query("DELETE FROM semantic_vectors")
+    suspend fun clear()
 }

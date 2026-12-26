@@ -27,6 +27,7 @@ androidxTestExt = "1.2.1"
 # Screenshots of the UI on the JVM (no emulator): ThemeShowcaseScreenshotTest.
 roborazzi = "1.40.0"
 robolectric = "4.14.1"
+onnxruntime = "1.32.0"
 
 [libraries]
 # Gemini Nano on the phone (AICore), for guessing a song from its names. beta2 is the last
@@ -85,6 +86,8 @@ roborazzi = { group = "io.github.takahirom.roborazzi", name = "roborazzi", versi
 roborazzi-compose = { group = "io.github.takahirom.roborazzi", name = "roborazzi-compose", version.ref = "roborazzi" }
 compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
 compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
+onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntime" }
+onnxruntime-jvm = { group = "com.microsoft.onnxruntime", name = "onnxruntime", version.ref = "onnxruntime" }
 
 # Used by build-logic
 android-gradle-plugin = { group = "com.android.tools.build", name = "gradle", version.ref = "agp" }

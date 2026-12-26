@@ -442,6 +442,9 @@ fun HarmonyApp(
                             // The Soulseek account still lives on Get music until it moves here (C3).
                             com.harmony.feature.downloads.settings.StorageSettingsSection(onConnectSoulseek = { open(Routes.DOWNLOADS) })
                         },
+                        toolsExtra = {
+                            com.harmony.feature.player.ShuffleBrainDiagnosticsSetting(player)
+                        },
                     )
                 }
                 page(Routes.RECOGNIZE) { entry ->

@@ -72,6 +72,12 @@
             android:exported="true"
             android:grantUriPermissions="true" />
 
+        <!-- ONNX Runtime's Microsoft telemetry: Harmony sends no analytics (docs/PRIVACY.md). -->
+        <provider
+            android:name="ai.onnxruntime.TelemetryInitializer"
+            android:authorities="${applicationId}.onnxruntime_telemetry_initializer"
+            tools:node="remove" />
+
         <provider
             android:name="androidx.startup.InitializationProvider"
             android:authorities="${applicationId}.androidx-startup"

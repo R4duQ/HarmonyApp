@@ -79,7 +79,7 @@ class NowPlayingScreenShots {
                             mixOn = true,
                             mixStatus = mixStatus,
                             reason = "Often follows your last song",
-                            steer = SteerCallbacks(steerable = true, energy = 0.5f, mood = com.harmony.core.model.MoodFilter.CALM),
+                            steer = SteerCallbacks(energy = 0.5f, mood = com.harmony.core.model.MoodFilter.CALM),
                             scrollable = big,
                         )
                     }

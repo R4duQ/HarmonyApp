@@ -7,7 +7,12 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.harmony.domain.analysis.repository.AnalysisTrigger
+import dagger.Binds
+import dagger.Module
+import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,7 +29,7 @@ import javax.inject.Singleton
 @Singleton
 class AnalysisScheduler @Inject constructor(
     @ApplicationContext private val context: Context,
-) {
+) : AnalysisTrigger {
 
     /** True = user chose "analyze only while charging" (Phase 8 settings). */
     @Volatile
@@ -36,7 +41,7 @@ class AnalysisScheduler @Inject constructor(
         .build()
 
     /** Immediate run: app start, content change, or user-tapped "Scan now". */
-    fun scheduleNow() {
+    override fun scheduleNow() {
         WorkManager.getInstance(context).enqueueUniqueWork(
             WORK_NOW,
             ExistingWorkPolicy.APPEND_OR_REPLACE,
@@ -72,4 +77,12 @@ class AnalysisScheduler @Inject constructor(
         const val WORK_NOW = "harmony_maintenance_now"
         const val WORK_PERIODIC = "harmony_maintenance_periodic"
     }
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class SyncAnalysisModule {
+    @Binds
+    @Singleton
+    abstract fun bindAnalysisTrigger(impl: AnalysisScheduler): AnalysisTrigger
 }

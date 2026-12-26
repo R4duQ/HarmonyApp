@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.hasContentDescription
@@ -21,8 +22,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import com.harmony.core.model.MixSource
 import com.harmony.core.model.MixState
+import com.harmony.core.model.MoodFilter
 import com.harmony.core.model.PlayerState
+import com.harmony.core.model.ShuffleMode
 import com.harmony.core.model.Song
+import com.harmony.domain.shuffle.model.SmartShuffleStyle
 import com.harmony.domain.playback.QueueMoves
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -549,5 +553,65 @@ class QueueSheetInteractionTest {
         val player = FakePlayer(listOf("A", "B"))
         rule.setContent { QueueSheetContent(player.state, onPlay = {}, onRemove = {}, onMove = player::move) }
         assertEquals(0, rule.onAllNodesWithText("Mix from this song").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun smartBarAppearsInQueueAndSteersLive() {
+        val player = FakePlayer(listOf("A", "B", "C"))
+        var mode by mutableStateOf(ShuffleMode.OFF)
+        var energy by mutableStateOf<Float?>(null)
+        var mood by mutableStateOf<MoodFilter?>(null)
+        var refreshed = 0
+        var openedTune = 0
+
+        rule.setContent {
+            QueueSheetContent(
+                player.state.copy(shuffleMode = mode),
+                onPlay = {},
+                onRemove = {},
+                onMove = player::move,
+                smartControls = QueueSmartControls(
+                    shuffleMode = mode,
+                    style = SmartShuffleStyle.FLOW,
+                    energy = energy,
+                    mood = mood,
+                    journeyProgress = null,
+                    activeJourneyMood = null,
+                    onSelectMode = { mode = it },
+                    onEnergy = { energy = it },
+                    onMood = { mood = it },
+                    onRegenerate = { refreshed++ },
+                    onOpenTune = { openedTune++ },
+                ),
+            )
+        }
+
+        // Off state offers one-tap activation and Tune.
+        rule.onNodeWithText("Smart Shuffle").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        assertEquals(ShuffleMode.SMART, mode)
+
+        // Smart state shows live quick-steering chips.
+        rule.onNodeWithText("Smart · Flow").assertIsDisplayed()
+        rule.onNodeWithText("Calmer").performClick()
+        rule.waitForIdle()
+        assertEquals(0.3f, energy!!, 0.001f)
+
+        rule.onNodeWithText("Livelier").performClick()
+        rule.waitForIdle()
+        assertEquals(0.5f, energy!!, 0.001f)
+
+        rule.onNodeWithText("Mood").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Calm").performClick()
+        rule.waitForIdle()
+        assertEquals(MoodFilter.CALM, mood)
+        rule.onNodeWithText("Calm").assertIsDisplayed()
+
+        rule.onNodeWithText("Refresh").performScrollTo().performClick()
+        assertEquals(1, refreshed)
+
+        rule.onNodeWithText("Tune").performScrollTo().performClick()
+        assertEquals(1, openedTune)
     }
 }

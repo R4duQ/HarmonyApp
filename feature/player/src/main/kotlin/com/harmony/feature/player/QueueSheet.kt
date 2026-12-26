@@ -1,6 +1,18 @@
 package com.harmony.feature.player
 
+import com.harmony.core.model.MoodFilter
 import com.harmony.core.model.ShuffleMode
+import com.harmony.domain.shuffle.model.SmartShuffleStyle
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Surface
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.scaleIn
@@ -165,12 +177,33 @@ import com.harmony.core.ui.component.formatDuration
  *    remembered from an earlier drag.
  */
 @Composable
-fun QueueSheet(viewModel: PlayerViewModel) {
+fun QueueSheet(
+    viewModel: PlayerViewModel,
+    onOpenSmartShuffle: () -> Unit = {},
+) {
     val state by viewModel.queueSheetState.collectAsStateWithLifecycle()
     val mix by viewModel.mix.collectAsStateWithLifecycle()
     val online by viewModel.onlineMix.collectAsStateWithLifecycle()
     val keepStatus by viewModel.keepStatus.collectAsStateWithLifecycle()
     val mixChoice by viewModel.mixSourceChoice.collectAsStateWithLifecycle()
+    val smartStyle by viewModel.smartShuffleStyle.collectAsStateWithLifecycle()
+    val energy by viewModel.energySliderValue.collectAsStateWithLifecycle()
+    val mood by viewModel.moodFilter.collectAsStateWithLifecycle()
+    val journeyProgress by viewModel.journeyProgress.collectAsStateWithLifecycle()
+    val activeJourneyMood by viewModel.activeJourneyMood.collectAsStateWithLifecycle()
+    val smartControls = QueueSmartControls(
+        shuffleMode = state.shuffleMode,
+        style = smartStyle,
+        energy = energy,
+        mood = mood,
+        journeyProgress = journeyProgress,
+        activeJourneyMood = activeJourneyMood,
+        onSelectMode = viewModel::setShuffleMode,
+        onEnergy = viewModel::onEnergySliderChange,
+        onMood = viewModel::onMoodFilterSelected,
+        onRegenerate = viewModel::onRegenerateSmartQueue,
+        onOpenTune = onOpenSmartShuffle,
+    )
     QueueSheetContent(
         mixChoice = mixChoice,
         onChooseMixSource = viewModel::onChooseMixSource,
@@ -188,8 +221,24 @@ fun QueueSheet(viewModel: PlayerViewModel) {
         onStopMix = viewModel::onStopMix,
         onRetryOnline = viewModel::onRetryOnlineMix,
         onDropCandidate = viewModel::onDropOnlineCandidate,
+        smartControls = smartControls,
     )
 }
+
+/** Live Smart Shuffle quick-steering controls displayed directly in the queue sheet. */
+internal data class QueueSmartControls(
+    val shuffleMode: ShuffleMode,
+    val style: SmartShuffleStyle,
+    val energy: Float?,
+    val mood: MoodFilter?,
+    val journeyProgress: Float?,
+    val activeJourneyMood: MoodFilter?,
+    val onSelectMode: (ShuffleMode) -> Unit,
+    val onEnergy: (Float) -> Unit,
+    val onMood: (MoodFilter?) -> Unit,
+    val onRegenerate: () -> Unit,
+    val onOpenTune: () -> Unit,
+)
 
 /**
  * The queue sheet for [state]. [onMove] moves the queue entry at `from`
@@ -215,6 +264,7 @@ internal fun QueueSheetContent(
     onChooseMixSource: (MixSource) -> Unit = {},
     onRetryOnline: () -> Unit = {},
     onDropCandidate: (String) -> Unit = {},
+    smartControls: QueueSmartControls? = null,
 ) {
     val listState = rememberLazyListState()
     val palette = playerPalette()
@@ -479,6 +529,9 @@ internal fun QueueSheetContent(
             (nowPlaying.id >= 0 || com.harmony.domain.playback.OnlineSongs.isOnline(nowPlaying))
         if (mix != null || canMix) {
             MixBar(mix = mix, choice = mixChoice, palette = palette, onStart = onStartMix, onStop = onStopMix, onChoose = onChooseMixSource)
+        }
+        if (smartControls != null) {
+            QueueSmartBar(controls = smartControls, mixActive = mix != null, palette = palette)
         }
         if (mix != null && mix.source != MixSource.OFFLINE) {
             // "Save all to library" while an online song of the queue is not in the library yet.
@@ -943,6 +996,181 @@ private fun sourceDescription(source: MixSource) = when (source) {
     MixSource.OFFLINE -> "Your own songs only. Works offline, nothing is asked online"
     MixSource.COMBINED -> "Your library, with about one YouTube Music pick in three"
     MixSource.ONLINE -> "Only songs YouTube Music recommends, each as soon as it's ready"
+}
+
+/**
+ * Compact Smart Shuffle quick-steering row inside the Queue sheet, so
+ * listeners can adjust energy, mood, refresh picks, or open full tuning while
+ * watching the upcoming list update directly below.
+ */
+@Composable
+private fun QueueSmartBar(
+    controls: QueueSmartControls,
+    mixActive: Boolean,
+    palette: PlayerPalette,
+) {
+    val smartActive = controls.shuffleMode == ShuffleMode.SMART ||
+        controls.shuffleMode == ShuffleMode.JOURNEY ||
+        mixActive
+    var moodMenuOpen by remember { mutableStateOf(false) }
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (!smartActive) {
+            QueueQuickChip(
+                label = "Smart Shuffle",
+                selected = false,
+                palette = palette,
+                icon = Icons.Rounded.AutoAwesome,
+                onClick = { controls.onSelectMode(ShuffleMode.SMART) },
+            )
+            QueueQuickChip(
+                label = "Tune",
+                selected = false,
+                palette = palette,
+                icon = Icons.Rounded.Tune,
+                onClick = controls.onOpenTune,
+            )
+        } else {
+            val modeLabel = if (controls.journeyProgress != null) {
+                "Journey · ${(controls.journeyProgress * 100).toInt().coerceIn(0, 100)}%"
+            } else {
+                "Smart · ${smartStyleShortName(controls.style)}"
+            }
+            QueueQuickChip(
+                label = modeLabel,
+                selected = true,
+                palette = palette,
+                icon = Icons.Rounded.AutoAwesome,
+                onClick = controls.onOpenTune,
+            )
+            QueueQuickChip(
+                label = "Calmer",
+                selected = controls.energy != null && controls.energy < 0.4f,
+                palette = palette,
+                icon = Icons.Rounded.Bedtime,
+                onClick = { controls.onEnergy(steppedEnergy(controls.energy, livelier = false)) },
+            )
+            QueueQuickChip(
+                label = "Livelier",
+                selected = controls.energy != null && controls.energy > 0.6f,
+                palette = palette,
+                icon = Icons.Rounded.Bolt,
+                onClick = { controls.onEnergy(steppedEnergy(controls.energy, livelier = true)) },
+            )
+            Box {
+                val moodLabel = controls.mood?.let(::moodDisplayName) ?: "Mood"
+                QueueQuickChip(
+                    label = moodLabel,
+                    selected = controls.mood != null,
+                    palette = palette,
+                    trailingIcon = Icons.Rounded.ArrowDropDown,
+                    onClick = { moodMenuOpen = true },
+                )
+                DropdownMenu(
+                    expanded = moodMenuOpen,
+                    onDismissRequest = { moodMenuOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Any mood") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.Check,
+                                contentDescription = if (controls.mood == null) "Selected" else null,
+                                tint = if (controls.mood == null) palette.accent else androidx.compose.ui.graphics.Color.Transparent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            moodMenuOpen = false
+                            controls.onMood(null)
+                        },
+                    )
+                    SteerMoods.forEach { (mood, labelRes) ->
+                        DropdownMenuItem(
+                            text = { Text(androidx.compose.ui.res.stringResource(labelRes)) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Check,
+                                    contentDescription = if (controls.mood == mood) "Selected" else null,
+                                    tint = if (controls.mood == mood) palette.accent else androidx.compose.ui.graphics.Color.Transparent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                moodMenuOpen = false
+                                controls.onMood(mood)
+                            },
+                        )
+                    }
+                }
+            }
+            QueueQuickChip(
+                label = "Refresh",
+                selected = false,
+                palette = palette,
+                icon = Icons.Rounded.Refresh,
+                contentDesc = "Refresh upcoming picks",
+                onClick = controls.onRegenerate,
+            )
+            QueueQuickChip(
+                label = "Tune",
+                selected = false,
+                palette = palette,
+                icon = Icons.Rounded.Tune,
+                onClick = controls.onOpenTune,
+            )
+        }
+    }
+}
+
+@Composable
+private fun QueueQuickChip(
+    label: String,
+    selected: Boolean,
+    palette: PlayerPalette,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    trailingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    contentDesc: String? = null,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = if (selected) palette.accent.copy(alpha = 0.16f) else palette.control,
+        contentColor = if (selected) palette.accent else palette.ink,
+        border = BorderStroke(1.dp, if (selected) palette.accent.copy(alpha = 0.55f) else palette.controlEdge),
+        modifier = Modifier
+            .heightIn(min = 36.dp)
+            .then(
+                if (contentDesc != null) Modifier.semantics { contentDescription = contentDesc }
+                else Modifier,
+            ),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (icon != null) {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp))
+            }
+            Text(
+                label,
+                style = com.harmony.core.ui.theme.RoomType.labelSmall,
+                maxLines = 1,
+            )
+            if (trailingIcon != null) {
+                Icon(trailingIcon, contentDescription = null, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
 }
 
 /**

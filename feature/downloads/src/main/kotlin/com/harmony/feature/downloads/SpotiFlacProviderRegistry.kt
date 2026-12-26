@@ -35,7 +35,7 @@ internal data class RegistrySnapshot(
 internal object SpotiFlacProviderRegistry {
     const val OFFICIAL_REGISTRY_URL =
         "https://raw.githubusercontent.com/mornyeapp/Mornye-Extension/main/registry.json"
-    const val FALLBACK_COMMIT = "93d55eee1cc52f088c311459e015b168c4798aa5"
+    const val FALLBACK_COMMIT = "4065e4e5449dc3ab5d58020047db2a43780e2a34"
     val priority = listOf("tidal-web", "qobuz-web", "deezer", "amazon")
     private val names = mapOf("tidal-web" to "Tidal", "qobuz-web" to "Qobuz", "deezer" to "Deezer", "amazon" to "Amazon Music")
     private val filenames = mapOf("tidal-web" to "tidal-web.sflx", "qobuz-web" to "qobuz-web.sflx", "deezer" to "deezer.sflx", "amazon" to "amzn.sflx")
@@ -45,11 +45,13 @@ internal object SpotiFlacProviderRegistry {
 
     // Versions and SHA-256 values match registry.json and the package bytes at
     // FALLBACK_COMMIT. A fixed hash must never be paired with a mutable /main URL.
+    // These are the newest that run on Mornye 5.5.5: later ones need 5.6.0, so this runtime
+    // always lands here. Tidal before 1.2.16 gets HTTP 401 on every search.
     val fallbackPackages: List<ProviderPackage> = listOf(
-        pinned("tidal-web", "1.2.9", "69ce52eabdd9df6464a30b793b802d3d7be32b331082c02a9bf2b25d1d49114d"),
-        pinned("qobuz-web", "1.2.23", "054c1d2c40058b49f5ade17a64442014ddf05944663a12c790a17d63ee99985f"),
-        pinned("deezer", "1.3.7", "39868171eee142f21de323b38c2ee5690e44659496f8e70e01554564b464f292"),
-        pinned("amazon", "2.3.14", "d45e105b4286d4c7ddc062b73b8190c93099e7f6e4d4586b420e0b31dabcb967"),
+        pinned("tidal-web", "1.2.23", "9980e78e9e02407083b650769a30f37fbb54bb971408610314591c646d54ce8c"),
+        pinned("qobuz-web", "1.2.31", "bec6e822c45194a4bf6d13d19992156416866078b94588be9cde2c2dad01bded"),
+        pinned("deezer", "1.3.13", "9bc9e7d33088b9a0292c8a455dea8603c74ef072424cf4cc3938c272d2a47498"),
+        pinned("amazon", "2.3.24", "8735bb2dcdeb12d17a0fabf28f8143e4d86f0330a546fce2d2d2b73289a1f643"),
     )
 
     private fun pinned(id: String, version: String, hash: String) = ProviderPackage(

@@ -89,6 +89,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -368,6 +369,8 @@ internal fun NeuToggleButton(
     onLongClick: (() -> Unit)? = null,
     /** A small mark at the glyph's corner, e.g. "1" for repeat one. */
     badge: String? = null,
+    /** A miniature glyph badge at the top-right corner, e.g. spark for Smart Shuffle. */
+    badgeGlyph: NeuGlyph? = null,
     width: Dp = 44.dp,
     height: Dp = 42.dp,
     radius: Dp = 15.dp,
@@ -429,6 +432,13 @@ internal fun NeuToggleButton(
                 badge,
                 style = interStyle(7.5f, FontWeight.Bold, palette.accent),
                 modifier = Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 5.dp).graphicsLayer { alpha = p },
+            )
+        } else if (badgeGlyph != null) {
+            NeuIcon(
+                badgeGlyph,
+                palette.accent,
+                Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 4.dp).graphicsLayer { alpha = p },
+                size = 8.5.dp,
             )
         }
     }
@@ -584,6 +594,7 @@ internal fun NeuPlayButton(
     palette: NeuPalette,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    levelProvider: (() -> Float)? = null,
 ) {
     val outerSize = if (compact) 76.dp else 88.dp
     val holderSize = if (compact) 72.dp else 82.dp
@@ -604,22 +615,34 @@ internal fun NeuPlayButton(
     )
 
     // Non-zero seed so frame 1 and reduced-motion snapshots show rich liquid swirls.
+    val currentLevelProvider by rememberUpdatedState(levelProvider)
     var fluidTime by remember { mutableFloatStateOf(1.85f) }
+    var smoothEnergy by remember { mutableFloatStateOf(0f) }
     val isActive = look > 0.01f
     LaunchedEffect(isActive, still) {
-        if (!isActive || still) return@LaunchedEffect
+        if (!isActive || still) {
+            smoothEnergy = 0f
+            return@LaunchedEffect
+        }
         var lastNanos = 0L
         while (true) {
             val frameNanos = withFrameNanos { it }
             if (lastNanos != 0L) {
                 val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                fluidTime += dt
+                val rawLevel = (currentLevelProvider?.invoke() ?: 0f).coerceIn(0f, 1f)
+                val rate = if (rawLevel > smoothEnergy) 12f else 4.5f
+                smoothEnergy += (rawLevel - smoothEnergy) * min(1f, dt * rate)
+                fluidTime += dt * (1f + 1.35f * smoothEnergy)
             }
             lastNanos = frameNanos
         }
     }
 
-    val glowPulse = if (still) 0.92f else 0.80f + 0.20f * sin(fluidTime * 2.4f)
+    val glowPulse = if (still) {
+        0.92f
+    } else {
+        (0.78f + 0.18f * sin(fluidTime * 2.4f) + 0.24f * smoothEnergy).coerceIn(0.65f, 1.25f)
+    }
 
     // Compiled once on API 33+; null on older APIs or if unsupported so HD BitmapShader fallback runs.
     val agslShader = remember {
@@ -668,7 +691,7 @@ internal fun NeuPlayButton(
                     val secondaryBloom = lerp(Color(0xFFE6EE62), Color(0xFF0FAD7B), cycle)
 
                     // Wide ambient outer aura.
-                    val wideR = size.width * 0.84f
+                    val wideR = size.width * (0.84f + 0.08f * smoothEnergy)
                     drawCircle(
                         brush = Brush.radialGradient(
                             0f to primaryBloom.copy(alpha = (if (palette.dark) 0.50f else 0.36f) * intensity),
@@ -686,7 +709,7 @@ internal fun NeuPlayButton(
                         x = c.x + cos(fluidTime * 0.9f) * 8.dp.toPx(),
                         y = c.y + sin(fluidTime * 0.7f) * 7.dp.toPx(),
                     )
-                    val lobeR = size.width * 0.58f
+                    val lobeR = size.width * (0.58f + 0.05f * smoothEnergy)
                     drawCircle(
                         brush = Brush.radialGradient(
                             0f to Color(0xFFE8F068).copy(alpha = (if (palette.dark) 0.34f else 0.24f) * intensity),
@@ -1470,12 +1493,20 @@ private const val ARC_SWEEP_DEG = 148f
 private const val ARC_START_RAD = (-74.0 * PI / 180.0).toFloat()
 private const val ARC_SPAN_RAD = (148.0 * PI / 180.0).toFloat()
 
+/** Steady hold duration on the exposed vinyl required to arm time scrubbing. */
+private const val VINYL_HOLD_TO_SCRUB_MS = 1_000L
+
+/** Short dead-zone before showing the charging arc so casual taps/swipes stay clean. */
+private const val VINYL_HOLD_HINT_DELAY_MS = 120L
+
 /**
  * The 2.5D album sleeve with the grooved vinyl peeking out behind it.
- * When [onScrub] and [onScrubFinished] are provided, the exposed right-side
- * vinyl arc lets the user sweep the entire track (0% → 100%) in one stroke,
- * blooming 21 radial tick marks, ephemeral endpoint labels, a luminous thumb
- * orb, dynamic spin inertia, real haptics, and a floating Seek HUD pill.
+ * When [onScrub] and [onScrubFinished] are provided, holding steady on the
+ * exposed right-side vinyl for 1 second ([VINYL_HOLD_TO_SCRUB_MS]) arms
+ * full-track scrubbing (0% → 100%), blooming 21 radial tick marks, ephemeral
+ * endpoint labels, a luminous thumb orb, dynamic spin inertia, real haptics,
+ * and a floating Seek HUD pill. Quick taps and swipes anywhere pass straight
+ * through to playback toggle / skip controls.
  */
 @Composable
 internal fun NeuRecord(
@@ -1499,6 +1530,8 @@ internal fun NeuRecord(
     onScrub: ((Float) -> Unit)? = null,
     onScrubFinished: ((Float) -> Unit)? = null,
     onScrubCancel: (() -> Unit)? = null,
+    showVinylSeekHint: Boolean = false,
+    onVinylScrubUsed: (() -> Unit)? = null,
 ) {
     val still = com.harmony.core.ui.theme.reducedMotion
     val haptics = LocalHapticFeedback.current
@@ -1507,11 +1540,15 @@ internal fun NeuRecord(
     val currentOnScrub by rememberUpdatedState(onScrub)
     val currentOnScrubFinished by rememberUpdatedState(onScrubFinished)
     val currentOnScrubCancel by rememberUpdatedState(onScrubCancel)
+    val currentOnVinylScrubUsed by rememberUpdatedState(onVinylScrubUsed)
     val currentDurationMs by rememberUpdatedState(durationMs)
     val currentProgressProvider by rememberUpdatedState(progressProvider)
     val currentProgressValue by rememberUpdatedState(progress)
 
+    var isHoldingVinyl by remember { mutableStateOf(false) }
+    var holdProgress by remember { mutableFloatStateOf(0f) }
     var isScrubbing by remember { mutableStateOf(false) }
+    var scrubCancelling by remember { mutableStateOf(false) }
     var scrubTargetFraction by remember { mutableFloatStateOf(progress.coerceIn(0f, 1f)) }
     var scrubStartMs by remember { mutableLongStateOf(0L) }
     var lastDetentBucket by remember { mutableIntStateOf((progress.coerceIn(0f, 1f) * 20f).roundToInt()) }
@@ -1520,6 +1557,31 @@ internal fun NeuRecord(
     var scrubAnim by remember { mutableFloatStateOf(0f) }
     var displayProgress by remember { mutableFloatStateOf(progress.coerceIn(0f, 1f)) }
     var hudVisible by remember { mutableStateOf(false) }
+
+    // Smooth charging progress arc while holding the vinyl steady to arm scrubbing.
+    LaunchedEffect(isHoldingVinyl, still) {
+        if (!isHoldingVinyl) {
+            holdProgress = 0f
+            return@LaunchedEffect
+        }
+        if (still) {
+            holdProgress = 1f
+            return@LaunchedEffect
+        }
+        val startNs = withFrameNanos { it }
+        val delayNs = VINYL_HOLD_HINT_DELAY_MS * 1_000_000L
+        val rampNs = (VINYL_HOLD_TO_SCRUB_MS - VINYL_HOLD_HINT_DELAY_MS).coerceAtLeast(1L) * 1_000_000L
+        while (true) {
+            val nowNs = withFrameNanos { it }
+            val elapsedNs = (nowNs - startNs).coerceAtLeast(0L)
+            holdProgress = if (elapsedNs <= delayNs) {
+                0f
+            } else {
+                ((elapsedNs - delayNs).toFloat() / rampNs.toFloat()).coerceIn(0f, 1f)
+            }
+            if (holdProgress >= 1f) break
+        }
+    }
 
     // Smooth release fade timer for the ephemeral Seek HUD.
     LaunchedEffect(isScrubbing) {
@@ -1580,7 +1642,8 @@ internal fun NeuRecord(
                     .offset((RECORD_X * s).dp, (RECORD_Y * s).dp)
                     .graphicsLayer {
                         val baseTuck = tuckProvider?.invoke() ?: tuck
-                        translationX = (-TUCK_DP * baseTuck * (1f - scrubAnim) + 10f * scrubAnim) * s * density
+                        val holdNudge = if (isScrubbing) 0f else 3.5f * holdProgress
+                        translationX = (-TUCK_DP * baseTuck * (1f - scrubAnim) + 10f * scrubAnim + holdNudge) * s * density
                     }
                     .size((RECORD_D * s).dp)
                     .clearAndSetSemantics {},
@@ -1721,7 +1784,8 @@ internal fun NeuRecord(
             val velNorm = (abs(scrubVelocityDeg) / 480f).coerceIn(0f, 1f)
             Canvas(Modifier.fillMaxSize().clearAndSetSemantics {}) {
                 val baseTuck = tuckProvider?.invoke() ?: tuck
-                val discLeftPx = (RECORD_X * s * density) + (-TUCK_DP * baseTuck * (1f - scrubAnim) + 10f * scrubAnim) * s * density
+                val holdNudge = if (isScrubbing) 0f else 3.5f * holdProgress
+                val discLeftPx = (RECORD_X * s * density) + (-TUCK_DP * baseTuck * (1f - scrubAnim) + 10f * scrubAnim + holdNudge) * s * density
                 val discTopPx = RECORD_Y * s * density
                 val discRPx = (RECORD_D / 2f) * s * density
                 val c = Offset(discLeftPx + discRPx, discTopPx + discRPx)
@@ -1764,7 +1828,20 @@ internal fun NeuRecord(
                     }
                 }
 
-                // Active lavender glow trail & progress arc.
+                // Subtle sage charging arc while holding steady to arm 1-second vinyl scrub.
+                if (holdProgress > 0.01f && !isScrubbing) {
+                    drawArc(
+                        color = palette.accent.copy(alpha = 0.28f + 0.58f * holdProgress),
+                        startAngle = ARC_START_DEG,
+                        sweepAngle = ARC_SWEEP_DEG * holdProgress,
+                        useCenter = false,
+                        topLeft = arcRectTopLeft,
+                        size = arcSize,
+                        style = Stroke(width = (2.6f + 1.8f * holdProgress) * s * density, cap = StrokeCap.Round),
+                    )
+                }
+
+                // Active accent glow trail & progress arc.
                 val sweep = ARC_SWEEP_DEG * shownP
                 if (scrubAnim > 0.04f && sweep > 0.1f) {
                     drawArc(
@@ -1793,10 +1870,10 @@ internal fun NeuRecord(
                 val endRad = ARC_START_RAD + ARC_SPAN_RAD * shownP
                 val dotX = c.x + cos(endRad) * arcR
                 val dotY = c.y + sin(endRad) * arcR
-                val haloR = (4.8f + 6.5f * scrubAnim + 3.5f * velNorm) * s * density
+                val haloR = (4.8f + 6.5f * scrubAnim + 3.5f * velNorm + 4.0f * (if (isScrubbing) 0f else holdProgress)) * s * density
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0f to palette.accent.copy(alpha = 0.45f * scrubAnim + 0.20f),
+                        0f to palette.accent.copy(alpha = (0.45f * scrubAnim + 0.35f * (if (isScrubbing) 0f else holdProgress) + 0.20f).coerceAtMost(1f)),
                         1f to Color.Transparent,
                         center = Offset(dotX, dotY),
                         radius = haloR,
@@ -1957,13 +2034,57 @@ internal fun NeuRecord(
 
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
-                                down.consume()
+                                // Phase 1: do NOT consume yet so quick taps and swipes starting on the
+                                // vinyl pass cleanly through to ArtworkPager (play/pause or skip).
+                                val holdSlopPx = max(viewConfiguration.touchSlop, 12f * d)
+                                val holdStartPos = down.position
+                                var lastPos = down.position
+                                var remainingMs = VINYL_HOLD_TO_SCRUB_MS
+                                var armed = false
+                                var aborted = false
+
+                                isHoldingVinyl = true
+                                try {
+                                    while (remainingMs > 0L) {
+                                        val ev = withTimeoutOrNull(remainingMs) { awaitPointerEvent() }
+                                        if (ev == null) {
+                                            armed = true
+                                            break
+                                        }
+                                        val ch = ev.changes.firstOrNull { it.id == down.id }
+                                        if (ch == null || !ch.pressed || ch.isConsumed) {
+                                            // A hold let go too early is not a tap: it must not play or pause.
+                                            if (ch != null && ch.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis) ch.consume()
+                                            aborted = true
+                                            break
+                                        }
+                                        lastPos = ch.position
+                                        if ((ch.position - holdStartPos).getDistance() > holdSlopPx) {
+                                            aborted = true
+                                            break
+                                        }
+                                        val elapsed = (ch.uptimeMillis - down.uptimeMillis).coerceAtLeast(0L)
+                                        remainingMs = (VINYL_HOLD_TO_SCRUB_MS - elapsed).coerceAtLeast(0L)
+                                        if (remainingMs == 0L) {
+                                            armed = true
+                                            break
+                                        }
+                                    }
+                                } finally {
+                                    isHoldingVinyl = false
+                                }
+                                if (aborted || !armed) return@awaitEachGesture
+
+                                // Phase 2: 1-second steady hold confirmed — arm full vinyl scrub.
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val cancelThresholdX = -36f * s * d
                                 val initialP = (currentProgressProvider?.invoke() ?: currentProgressValue).coerceIn(0f, 1f)
                                 scrubStartMs = (initialP * currentDurationMs).toLong()
                                 lastDetentBucket = (initialP * 20f).roundToInt()
+                                scrubCancelling = false
                                 isScrubbing = true
 
-                                var latestP = pointerToFraction(down.position)
+                                var latestP = pointerToFraction(lastPos)
                                 val initDelta = latestP - initialP
                                 scrubSpinOffset = (scrubSpinOffset + initDelta * 1080f) % 360f
                                 scrubTargetFraction = latestP
@@ -1974,12 +2095,21 @@ internal fun NeuRecord(
                                     val event = awaitPointerEvent()
                                     val change = event.changes.firstOrNull { it.id == down.id }
                                     if (change == null || !change.pressed) {
-                                        if (change?.isConsumed == true && change.previousPressed && !change.pressed) {
-                                            cancelled = false
-                                        }
+                                        // Consume release so ArtworkPager's tap/drag handlers do not fire.
+                                        change?.consume()
                                         break
                                     }
                                     change.consume()
+                                    val nowCancelling = change.position.x < cancelThresholdX
+                                    if (nowCancelling != scrubCancelling) {
+                                        scrubCancelling = nowCancelling
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    if (nowCancelling) {
+                                        scrubTargetFraction = initialP
+                                        scrubVelocityDeg = 0f
+                                        continue
+                                    }
                                     val nextP = pointerToFraction(change.position)
                                     val deltaP = nextP - latestP
                                     if (abs(deltaP) > 0.0005f) {
@@ -1996,11 +2126,15 @@ internal fun NeuRecord(
                                         currentOnScrub?.invoke(nextP)
                                     }
                                 }
+                                val wasCancelled = cancelled || scrubCancelling
+                                scrubCancelling = false
                                 isScrubbing = false
-                                if (cancelled) {
+                                if (wasCancelled) {
+                                    displayProgress = initialP
                                     currentOnScrubCancel?.invoke()
                                 } else {
                                     currentOnScrubFinished?.invoke(latestP)
+                                    currentOnVinylScrubUsed?.invoke()
                                 }
                             }
                         },
@@ -2012,10 +2146,12 @@ internal fun NeuRecord(
                 val targetMs = (shownP * durationMs).toLong()
                 val deltaSec = ((targetMs - scrubStartMs) / 1000L).toInt()
                 val deltaText = if (deltaSec > 0) "+${deltaSec}s" else "${deltaSec}s"
+                val cancelColor = if (palette.dark) Color(0xFFE88A8A) else Color(0xFFA83842)
                 Row(
                     Modifier
                         .align(Alignment.TopCenter)
                         .offset(y = (-14).dp)
+                        .testTag("vinyl-seek-hud")
                         .graphicsLayer {
                             alpha = scrubAnim.coerceIn(if (hudVisible && !isScrubbing) 0.85f else 0f, 1f)
                             val sc = 0.92f + 0.08f * scrubAnim
@@ -2026,21 +2162,44 @@ internal fun NeuRecord(
                             color = if (palette.dark) Color(0xE6131614) else Color(0xEDFBFCFA),
                             shape = RoundedCornerShape(50),
                         )
-                        .border(1.dp, palette.accent, RoundedCornerShape(50))
+                        .border(1.dp, if (scrubCancelling) cancelColor else palette.accent, RoundedCornerShape(50))
                         .padding(horizontal = 12.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        deltaText,
-                        style = spaceStyle(11.5f, FontWeight.Bold, palette.accent, tabular = true),
-                    )
-                    Box(Modifier.size(1.dp, 12.dp).background(palette.line))
-                    Text(
-                        "${formatDuration(targetMs)} / ${formatDuration(durationMs)}",
-                        style = spaceStyle(11.5f, FontWeight.Medium, palette.ink, tabular = true),
-                    )
+                    if (scrubCancelling) {
+                        Text(
+                            "Release to cancel",
+                            style = spaceStyle(11.5f, FontWeight.Bold, cancelColor),
+                        )
+                    } else {
+                        Text(
+                            deltaText,
+                            style = spaceStyle(11.5f, FontWeight.Bold, palette.accent, tabular = true),
+                        )
+                        Box(Modifier.size(1.dp, 12.dp).background(palette.line))
+                        Text(
+                            "${formatDuration(targetMs)} / ${formatDuration(durationMs)}",
+                            style = spaceStyle(11.5f, FontWeight.Medium, palette.ink, tabular = true),
+                        )
+                    }
                 }
+            }
+
+            // First-time subtle hint shown until the listener completes one vinyl scrub.
+            if (showVinylSeekHint && scrubEnabled && !isScrubbing && !hudVisible && holdProgress < 0.05f) {
+                Text(
+                    text = "Hold vinyl 1s to seek",
+                    style = spaceStyle(10.5f, FontWeight.Medium, palette.muted),
+                    maxLines = 1,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(bottom = 2.dp, end = 4.dp)
+                        .testTag("vinyl-seek-hint")
+                        .background(palette.surface.copy(alpha = 0.90f), RoundedCornerShape(50))
+                        .border(1.dp, palette.line, RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
             }
         }
     }
@@ -2715,9 +2874,15 @@ internal fun NeuTimeCard(
 // The mix and the listening tools
 // ---------------------------------------------------------------------------
 
-/** "Start a mix from this song": aurora-rimmed sculpted bar with luminous spark well and chevron. */
+/** "Start a mix from this song": aurora-rimmed sculpted bar with luminous spark well, optional trailing label, and chevron. */
 @Composable
-internal fun NeuMixButton(text: String, palette: NeuPalette, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun NeuMixButton(
+    text: String,
+    palette: NeuPalette,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    trailingLabel: String? = null,
+) {
     val source = remember { MutableInteractionSource() }
     val p = pressProgress(source, PressTiming.Standard)
     val shape = RoundedCornerShape(16.dp)
@@ -2776,6 +2941,14 @@ internal fun NeuMixButton(text: String, palette: NeuPalette, onClick: () -> Unit
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (trailingLabel != null) {
+                Text(
+                    trailingLabel,
+                    style = interStyle(11.5f, FontWeight.SemiBold, palette.accent),
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 8.dp, end = 6.dp),
+                )
+            }
             NeuIcon(
                 NeuGlyph.Chevron,
                 palette.muted,

@@ -9,7 +9,7 @@ android {
 
 dependencies {
     implementation(projects.domain.library)
-    implementation(projects.domain.analysis)
+    api(projects.domain.analysis)
     implementation(projects.core.common)
     implementation(libs.work.runtime.ktx)
     implementation(libs.androidx.hilt.work)

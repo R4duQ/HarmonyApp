@@ -2,8 +2,10 @@ package com.harmony.data.analysis.di
 
 import com.harmony.data.analysis.AnalysisRepositoryImpl
 import com.harmony.data.analysis.MoodRepositoryImpl
+import com.harmony.data.analysis.discogs.DiscogsModelManagerImpl
 import com.harmony.domain.shuffle.repository.MoodRepository
 import com.harmony.domain.analysis.repository.AnalysisRepository
+import com.harmony.domain.analysis.repository.DiscogsModelManager
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -21,4 +23,8 @@ abstract class DataAnalysisModule {
     @Binds
     @Singleton
     abstract fun bindMoodRepository(impl: MoodRepositoryImpl): MoodRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindDiscogsModelManager(impl: DiscogsModelManagerImpl): DiscogsModelManager
 }

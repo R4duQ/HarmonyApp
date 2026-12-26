@@ -84,7 +84,17 @@ class SettingsViewModel @Inject constructor(
     private val settings: SettingsRepository,
     private val scanLibrary: ScanLibraryUseCase,
     decoders: com.harmony.domain.library.dolby.DolbyDecoders,
+    private val discogsModel: com.harmony.domain.analysis.repository.DiscogsModelManager,
 ) : ViewModel() {
+
+    /** Convenience constructor for tests without a real model manager. */
+    constructor(
+        settings: SettingsRepository,
+        scanLibrary: ScanLibraryUseCase,
+        decoders: com.harmony.domain.library.dolby.DolbyDecoders,
+    ) : this(settings, scanLibrary, decoders, com.harmony.domain.analysis.repository.DiscogsModelManager.NoOp)
+
+    val discogsModelState: StateFlow<com.harmony.domain.analysis.repository.DiscogsModelState> = discogsModel.state
 
     /** Whether this phone has a Dolby decoder at all (Atmos plays only through it). */
     val phonePlaysDolby: Boolean = com.harmony.domain.library.dolby.DolbyCodec.entries.any(decoders::canDecode)
@@ -151,6 +161,8 @@ class SettingsViewModel @Inject constructor(
     fun setSmartFamiliarity(value: Float) = launch { settings.setSmartShuffleFamiliarity(value) }
     fun setSmartDiscovery(value: Float) = launch { settings.setSmartShuffleDiscovery(value) }
     fun setSmartVariety(value: Float) = launch { settings.setSmartShuffleVariety(value) }
+    fun downloadDiscogsModel() = launch { discogsModel.downloadModel() }
+    fun deleteDiscogsModel() = launch { discogsModel.deleteModel() }
 
     private fun launch(block: suspend () -> Unit) {
         viewModelScope.launch { block() }
@@ -187,6 +199,8 @@ fun SettingsScreen(
      * it in from feature/downloads, so Settings never depends on that code.
      */
     storageSection: @Composable () -> Unit = {},
+    /** Extra tool rows supplied by the app (e.g. Smart Shuffle diagnostics). */
+    toolsExtra: @Composable () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -282,6 +296,12 @@ fun SettingsScreen(
             DeferredSettingSlider(stringResource(R.string.settings_variety), stringResource(R.string.settings_variety_low), stringResource(R.string.settings_variety_high),
                 state.smartShuffleVariety, viewModel::setSmartVariety)
             SettingSwitch(stringResource(R.string.settings_online), stringResource(R.string.settings_online_body), state.onlineMixEnabled, viewModel::setOnlineMixEnabled)
+            val discogsState by viewModel.discogsModelState.collectAsStateWithLifecycle()
+            DiscogsModelSettingRow(
+                state = discogsState,
+                onDownload = viewModel::downloadDiscogsModel,
+                onDelete = viewModel::deleteDiscogsModel,
+            )
             if (state.onlineMixEnabled) {
                 val sources = listOf("OFFLINE", "COMBINED", "ONLINE")
                 SettingChoice(
@@ -347,6 +367,7 @@ fun SettingsScreen(
             SettingLink(stringResource(R.string.settings_edit_tags), stringResource(R.string.settings_edit_tags_body), onOpenTagEditor)
             SettingLink(stringResource(R.string.settings_check_file), stringResource(R.string.settings_check_file_body), onOpenFlacCheck)
             SettingLink(stringResource(R.string.settings_diagnostics), stringResource(R.string.settings_diagnostics_body), { showDiagnostics = true })
+            toolsExtra()
         }
 
         SettingsSection(stringResource(R.string.settings_privacy)) {
@@ -399,6 +420,8 @@ fun SettingsScreen(
                 ThirdPartyLine("youtubedl-android 0.18.1", "GNU GPL v3", palette)
                 ThirdPartyLine("yt-dlp", "The Unlicense / public-domain dedication", palette)
                 ThirdPartyLine("FFmpeg", "LGPL v2.1+; optional GPL components may apply to a particular build", palette)
+                ThirdPartyLine("Essentia Discogs-EffNet (MTG-UPF)", "CC BY-NC-SA 4.0 (Non-Commercial)", palette)
+                ThirdPartyLine("ONNX Runtime (Microsoft)", "MIT License", palette)
                 Text("Third-party services", style = T.nameM, color = r.ink, modifier = Modifier.padding(top = 8.dp))
                 Text(
                     "Soulseek, YouTube, Google, SHFL and other third-party service names, trademarks " +
@@ -411,6 +434,68 @@ fun SettingsScreen(
         }
     }
     if (showDiagnostics) DiagnosticsLogDialog(onDismiss = { showDiagnostics = false })
+}
+
+@Composable
+private fun DiscogsModelSettingRow(
+    state: com.harmony.domain.analysis.repository.DiscogsModelState,
+    onDownload: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val r = com.harmony.core.ui.theme.Room
+    val t = com.harmony.core.ui.theme.RoomType
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("AI audio understanding (Discogs-EffNet)", style = t.title, color = r.ink)
+                val subtitle = when (state) {
+                    is com.harmony.domain.analysis.repository.DiscogsModelState.NotInstalled ->
+                        "Optional 18 MB offline model for genre- and instrument-aware Smart Shuffle & Mixes (MTG-UPF, CC BY-NC-SA 4.0)."
+                    is com.harmony.domain.analysis.repository.DiscogsModelState.Downloading -> {
+                        val pct = if (state.totalBytes > 0L) ((state.downloadedBytes * 100L) / state.totalBytes).toInt().coerceIn(0, 100) else 0
+                        "Downloading model… $pct%"
+                    }
+                    is com.harmony.domain.analysis.repository.DiscogsModelState.Ready -> {
+                        val sizeMb = "%.1f".format(java.util.Locale.ROOT, state.sizeBytes / (1024.0 * 1024.0))
+                        "Active · ${state.indexedSongs} songs indexed offline · $sizeMb MB"
+                    }
+                    is com.harmony.domain.analysis.repository.DiscogsModelState.Error ->
+                        "Download failed: ${state.message}"
+                }
+                Text(subtitle, style = t.bodySmall, color = r.muted)
+            }
+            when (state) {
+                is com.harmony.domain.analysis.repository.DiscogsModelState.NotInstalled ->
+                    androidx.compose.material3.TextButton(onClick = onDownload) { Text("Download") }
+                is com.harmony.domain.analysis.repository.DiscogsModelState.Ready ->
+                    androidx.compose.material3.TextButton(onClick = onDelete) { Text("Remove") }
+                is com.harmony.domain.analysis.repository.DiscogsModelState.Error ->
+                    androidx.compose.material3.TextButton(onClick = onDownload) { Text("Retry") }
+                is com.harmony.domain.analysis.repository.DiscogsModelState.Downloading -> Unit
+            }
+        }
+        if (state is com.harmony.domain.analysis.repository.DiscogsModelState.Downloading) {
+            val fraction = if (state.totalBytes > 0L) {
+                (state.downloadedBytes.toFloat() / state.totalBytes.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            androidx.compose.material3.LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier.fillMaxWidth(),
+                color = r.amber,
+                trackColor = r.raised,
+            )
+        }
+    }
 }
 
 @Composable

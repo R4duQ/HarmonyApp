@@ -4,6 +4,24 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 233 — One place to steer Smart Shuffle
+
+Everything from build 232, plus:
+
+- **Smart Shuffle in one sheet**: source, energy, mood and fine tuning are together, and the queue
+  has its own bar for them. "Tune" also works during a Journey, without ending it.
+- **Optional audio model** (Settings): an 18 MB download from the Music Technology Group (UPF)
+  that recognizes genres and moods on your phone, for better Smart Shuffle and mixes. The songs
+  never leave the phone. The model is for non-commercial use; without it nothing changes.
+- **The record in Now Playing**: a tap in its middle pauses at once. On the sides, a double tap
+  still skips 10 seconds and each further tap adds 10 more. Hold the vinyl for a second to scrub;
+  letting go earlier no longer pauses.
+- **Tidal searches**: Harmony now starts from newer source packages, meant to end the "401"
+  refusals that new installs could get from Tidal.
+- **On your computer**, a song whose file is no longer on the phone is skipped instead of
+  stopping the music.
+- The app is about 14 MB larger, for the engine that runs the audio model.
+
 ## Build 232 — FLAC on Samsung phones
 
 Everything from build 231, plus:

@@ -100,3 +100,14 @@ Bundled in desktop/src/main/resources/fonts, each with its license text next to 
 The app includes these license texts under Resources/Licenses. Generated Swift
 bindings, native XCFrameworks and extension packages are staged by
 scripts/ci/build-mornye-ios.sh and are not committed as binaries.
+
+## Optional AI audio model on Android
+
+- Discogs-EffNet (`discogs-effnet-bsdynamic-1.onnx`), copyright Music Technology Group, Universitat Pompeu Fabra.
+  License: Creative Commons BY-NC-SA 4.0, **non-commercial use only**.
+  Source: https://essentia.upf.edu/models.html
+  Harmony does not include the model: it is downloaded from essentia.upf.edu, unmodified, only when the
+  listener asks for it in Settings, and runs on the phone.
+- ONNX Runtime 1.32.0 (MIT License), copyright Microsoft Corporation, runs the model.
+  Source: https://github.com/microsoft/onnxruntime
+  Harmony removes its telemetry start-up component and turns its telemetry off.

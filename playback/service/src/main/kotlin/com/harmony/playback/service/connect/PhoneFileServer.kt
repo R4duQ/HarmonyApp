@@ -33,6 +33,8 @@ internal class PhoneFileServer(private val context: Context, private val listene
 
     @Volatile private var port = -1
 
+    val gone = GoneSongs()
+
     /** The phone link: the library for a linked computer, as JSON (null: none offered). */
     @Volatile var library: (() -> ByteArray?)? = null
 
@@ -88,7 +90,12 @@ internal class PhoneFileServer(private val context: Context, private val listene
         return when (parts[0]) {
             "track" -> {
                 val uri = tracks[id] ?: return HttpResponse.text(404, "no")
-                val source = runCatching { sourceFor(id, uri) }.getOrNull() ?: return HttpResponse.text(404, "gone")
+                val source = runCatching { sourceFor(id, uri) }.getOrNull()
+                if (source == null) {
+                    gone.missing(id)
+                    return HttpResponse.text(404, "gone")
+                }
+                gone.found(id)
                 HttpResponse.ranged(source, req.header("Range"), contentType(uri), req.header("If-Range"), req.header("If-None-Match"))
             }
             "art" -> covers[id]?.let { HttpResponse.bytes(200, it, "image/jpeg") } ?: HttpResponse.text(404, "no")
@@ -99,7 +106,7 @@ internal class PhoneFileServer(private val context: Context, private val listene
     }
 
     private fun sourceFor(id: String, uri: Uri): RangeSource = when (uri.scheme) {
-        ContentResolver.SCHEME_FILE, null -> com.harmony.core.remote.FileRangeSource(File(uri.path ?: error("no path")))
+        ContentResolver.SCHEME_FILE, null -> com.harmony.core.remote.FileRangeSource(File(uri.path ?: error("no path")).also { check(it.isFile) })
         else -> ContentRangeSource(context.contentResolver, uri) { length -> etags.getOrPut(id) { etagFor(uri, length) } }
     }
 

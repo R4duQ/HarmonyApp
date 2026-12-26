@@ -91,6 +91,8 @@ data class UserSettings(
      * the source has one and this phone can play it. On by default.
      */
     val dolbyDownloads: Boolean = false,
+    /** Whether the listener has completed a vinyl scrub gesture and dismissed the first-time hint. */
+    val vinylScrubHintSeen: Boolean = false,
 )
 
 private val Context.settingsStore by preferencesDataStore(
@@ -150,6 +152,7 @@ class SettingsRepository @Inject constructor(
         val ONLINE_ARTISTS = stringPreferencesKey("online_artists")
         val DOLBY_PLAYBACK = booleanPreferencesKey("dolby_playback")
         val DOLBY_DOWNLOADS = booleanPreferencesKey("dolby_downloads")
+        val VINYL_SCRUB_HINT_SEEN = booleanPreferencesKey("vinyl_scrub_hint_seen")
         val SMART_SHUFFLE_STYLE = stringPreferencesKey("smart_shuffle_style_v2")
         val SMART_SHUFFLE_FAMILIARITY = floatPreferencesKey("smart_shuffle_familiarity_v2")
         val SMART_SHUFFLE_DISCOVERY = floatPreferencesKey("smart_shuffle_discovery_v2")
@@ -191,6 +194,7 @@ class SettingsRepository @Inject constructor(
             onlineArtists = p[Keys.ONLINE_ARTISTS].orEmpty().lines().filter { it.isNotBlank() },
             dolbyPlayback = p[Keys.DOLBY_PLAYBACK] ?: true,
             dolbyDownloads = p[Keys.DOLBY_DOWNLOADS] ?: false,
+            vinylScrubHintSeen = p[Keys.VINYL_SCRUB_HINT_SEEN] ?: false,
         )
     }
 
@@ -271,6 +275,7 @@ class SettingsRepository @Inject constructor(
     suspend fun setOnlineArtists(names: List<String>) = edit { it[Keys.ONLINE_ARTISTS] = names.joinToString("\n") }
     suspend fun setDolbyPlayback(on: Boolean) = edit { it[Keys.DOLBY_PLAYBACK] = on }
     suspend fun setDolbyDownloads(on: Boolean) = edit { it[Keys.DOLBY_DOWNLOADS] = on }
+    suspend fun markVinylScrubHintSeen() = edit { it[Keys.VINYL_SCRUB_HINT_SEEN] = true }
     suspend fun setSmartShuffleStyle(style: String) = edit { it[Keys.SMART_SHUFFLE_STYLE] = style }
     suspend fun setSmartShuffleFamiliarity(value: Float) = edit {
         it[Keys.SMART_SHUFFLE_FAMILIARITY] = value.coerceIn(0f, 1f)

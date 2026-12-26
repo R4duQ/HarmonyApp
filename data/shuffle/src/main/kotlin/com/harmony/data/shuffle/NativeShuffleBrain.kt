@@ -9,6 +9,7 @@ import com.harmony.core.dsp.SmartShuffleNative
 import com.harmony.core.model.SessionEvent
 import com.harmony.core.model.VectorQuality
 import com.harmony.domain.analysis.repository.AcousticVectorStore
+import com.harmony.domain.analysis.repository.SemanticVectorStore
 import com.harmony.domain.library.discovery.TrackIdentity
 import com.harmony.domain.shuffle.brain.MixRequest
 import com.harmony.domain.shuffle.brain.QueuePlan
@@ -67,6 +68,7 @@ class NativeShuffleBrain @Inject constructor(
     private var librarySize = 0
     private var config = ShuffleConfig()
     private var perceptual: HashMap<Long, FloatArray> = HashMap()
+    private val semanticModel = SemanticSessionModel()
     private var rowIds: LongArray = LongArray(0)
     private var rowOf: HashMap<Long, Int> = HashMap()
     private var rowQuality: ByteArray = ByteArray(0)
@@ -85,13 +87,25 @@ class NativeShuffleBrain @Inject constructor(
     /** Tests: the next [prepare] loads everything, as after [RELOAD_AFTER_MS]. */
     internal suspend fun forceFullReload() = loadLock.withLock { snapshot = null }
 
-    private data class SnapshotKey(val songs: Int, val vectors: AcousticVectorDao.Stamp, val analyses: Int, val taste: TasteDao.Stamp)
+    private data class SnapshotKey(
+        val songs: Int,
+        val vectors: AcousticVectorDao.Stamp,
+        val analyses: Int,
+        val taste: TasteDao.Stamp,
+        val semantic: SemanticVectorDao.Stamp,
+    )
 
     override suspend fun prepare() {
         val e = engine ?: return
         loadLock.withLock {
             val key = withContext(dispatchers.io) {
-                SnapshotKey(songDao.songCount(), database.acousticVectors().stamp(), analysisDao.count(), database.taste().stamp())
+                SnapshotKey(
+                    songs = songDao.songCount(),
+                    vectors = database.acousticVectors().stamp(),
+                    analyses = analysisDao.count(),
+                    taste = database.taste().stamp(),
+                    semantic = database.semanticVectors().stamp(),
+                )
             }
             val previous = snapshot
             when {
@@ -99,7 +113,8 @@ class NativeShuffleBrain @Inject constructor(
                     System.nanoTime() - loadedAtNanos >= RELOAD_AFTER_NS ||
                     key.songs != previous.songs ||
                     key.vectors.count < previous.vectors.count ||
-                    key.analyses < previous.analyses -> load(e, key)
+                    key.analyses < previous.analyses ||
+                    key.semantic.count < previous.semantic.count -> load(e, key)
                 key != previous -> refresh(e, previous, key)
             }
         }
@@ -164,6 +179,21 @@ class NativeShuffleBrain @Inject constructor(
                 applySteering(e)
             }
         }
+        if (key.semantic != previous.semantic) {
+            val updatedSemantic = withContext(dispatchers.io) {
+                database.semanticVectors().writtenSince(previous.semantic.latest)
+            }
+            withContext(dispatchers.default) {
+                for (row in updatedSemantic) {
+                    semanticModel.put(
+                        songId = row.songId,
+                        embedding = SemanticVectorEntity.decodeEmbedding(row.embedding),
+                        moodScores = SemanticVectorEntity.decodeMoods(row.moodScores),
+                    )
+                }
+                applySteering(e)
+            }
+        }
         if (key.taste != previous.taste) applyTaste(e)
         snapshot = key
         refreshes++
@@ -181,6 +211,7 @@ class NativeShuffleBrain @Inject constructor(
                 bandit = database.bandit().all(),
                 perceptual = analysisDao.perceptualRows().associateTo(HashMap()) { it.songId to it.toArray() },
                 names = songDao.tasteRows(),
+                semantic = database.semanticVectors().all(),
             )
         }
         withContext(dispatchers.default) {
@@ -240,6 +271,13 @@ class NativeShuffleBrain @Inject constructor(
             }
             e.setZoneBandit(pulls, rewards)
             perceptual = data.perceptual
+            val semEmb = HashMap<Long, FloatArray>(data.semantic.size)
+            val semMoods = HashMap<Long, FloatArray>(data.semantic.size)
+            for (row in data.semantic) {
+                SemanticVectorEntity.decodeEmbedding(row.embedding)?.let { semEmb[row.songId] = it }
+                SemanticVectorEntity.decodeMoods(row.moodScores)?.let { semMoods[row.songId] = it }
+            }
+            semanticModel.replaceAll(semEmb, semMoods)
             applySteering(e)
 
             val byRecording = HashMap<String, MutableList<Long>>()
@@ -300,40 +338,29 @@ class NativeShuffleBrain @Inject constructor(
         }
     }
 
-    /** Energy target and mood, as a 0..1 score per library row (setLibrary clears it). */
-    private fun applySteering(e: NativeShuffleEngine) {
-        val target = config.energyTarget
-        val mood = config.moodFilter
-        if ((target == null && mood == null) || rowIds.isEmpty()) {
-            e.setSteering(null, 0f)
-            return
-        }
-        val scores = FloatArray(rowIds.size) { i ->
-            val p = perceptual[rowIds[i]] ?: return@FloatArray 0.5f
-            var sum = 0f
-            var parts = 0
-            if (target != null) {
-                sum += 1f - kotlin.math.abs(p[0] - target)
-                parts++
-            }
-            if (mood != null) {
-                sum += MoodProfiles.score(mood, p)
-                parts++
-            }
-            sum / parts
-        }
-        val weight = when {
-            target != null && mood != null -> (BrainWeights.ENERGY_STEERING + BrainWeights.MOOD_STEERING) / 2f
-            mood != null -> BrainWeights.MOOD_STEERING
-            else -> BrainWeights.ENERGY_STEERING
-        }
+    /** Hybrid semantic + energy + mood steering, as a 0..1 score per library row. */
+    private fun applySteering(
+        e: NativeShuffleEngine,
+        currentSongId: Long? = null,
+        mixSeedSongId: Long? = null,
+    ) {
+        val (scores, weight) = semanticModel.computeSteering(
+            rowIds = rowIds,
+            perceptual = perceptual,
+            config = config,
+            currentSongId = currentSongId,
+            mixSeedSongId = mixSeedSongId,
+        )
         e.setSteering(scores, weight)
     }
 
     override suspend fun onTrackStarted(songId: Long): SessionEvent {
         val e = engine ?: return SessionEvent.NONE
         return loadLock.withLock {
-            withContext(dispatchers.default) { e.onTrackStarted(songId) }
+            withContext(dispatchers.default) {
+                semanticModel.onTrackStarted(songId)
+                e.onTrackStarted(songId)
+            }
         }
     }
 
@@ -341,6 +368,7 @@ class NativeShuffleBrain @Inject constructor(
         val e = engine ?: return SessionEvent.NONE
         val (event, learned, bandit) = loadLock.withLock {
             withContext(dispatchers.default) {
+                semanticModel.onPlaybackOutcome(songId, fraction)
                 Triple(e.onPlaybackOutcome(songId, fraction, atMillis, shufflePick), e.lastLearnedTransition(), e.lastBanditUpdate())
             }
         }
@@ -361,14 +389,20 @@ class NativeShuffleBrain @Inject constructor(
     override suspend fun onManualSelect(songId: Long): SessionEvent {
         val e = engine ?: return SessionEvent.NONE
         return loadLock.withLock {
-            withContext(dispatchers.default) { e.onManualSelect(songId) }
+            withContext(dispatchers.default) {
+                semanticModel.onManualSelect(songId)
+                e.onManualSelect(songId)
+            }
         }
     }
 
     override suspend fun resetSession() {
         val e = engine ?: return
         loadLock.withLock {
-            withContext(dispatchers.default) { e.resetSession() }
+            withContext(dispatchers.default) {
+                semanticModel.resetSession()
+                e.resetSession()
+            }
         }
     }
 
@@ -376,6 +410,7 @@ class NativeShuffleBrain @Inject constructor(
         val e = engine ?: return QueuePlan.EMPTY
         return loadLock.withLock {
             withContext(dispatchers.default) {
+                applySteering(e, currentSongId = request.currentSongId, mixSeedSongId = null)
                 val ids = e.generateQueue(
                     currentId = request.currentSongId,
                     prefix = request.prefixIds.toLongArray(),
@@ -394,6 +429,7 @@ class NativeShuffleBrain @Inject constructor(
         val e = engine ?: return QueuePlan.EMPTY
         return loadLock.withLock {
             withContext(dispatchers.default) {
+                applySteering(e, currentSongId = request.currentSongId, mixSeedSongId = request.seedSongId)
                 val ids = e.generateRadio(
                     seedId = request.seedSongId,
                     currentId = request.currentSongId,
@@ -443,6 +479,7 @@ class NativeShuffleBrain @Inject constructor(
         val bandit: List<ZoneBanditEntity>,
         val perceptual: HashMap<Long, FloatArray>,
         val names: List<SongDao.TasteSongRow>,
+        val semantic: List<SemanticVectorEntity>,
     )
 
     private fun AnalysisDao.ColdStartRow.toColdStart(): FloatArray =
@@ -491,4 +528,39 @@ class AcousticVectorStoreImpl @Inject constructor(
             ),
         )
     }
+}
+
+/** The indexer's semantic-embedding side of smart_shuffle.db (Discogs-EffNet). */
+@Singleton
+class SemanticVectorStoreImpl @Inject constructor(
+    private val database: SmartShuffleDatabase,
+) : SemanticVectorStore {
+    override suspend fun keys(): Map<Long, Pair<String, Int>> =
+        database.semanticVectors().keys().associate { it.songId to (it.fileHash to it.modelVersion) }
+
+    override suspend fun put(
+        songId: Long,
+        fileHash: String,
+        embedding: FloatArray?,
+        topStyles: List<String>,
+        moodScores: FloatArray?,
+    ) {
+        val cleanEmb = embedding?.takeIf { it.size == SemanticVectorEntity.EMBEDDING_DIMS && it.all(Float::isFinite) }
+        val cleanMoods = moodScores?.takeIf { it.size == SemanticVectorEntity.MOOD_COUNT && it.all(Float::isFinite) }
+        database.semanticVectors().upsert(
+            SemanticVectorEntity(
+                songId = songId,
+                fileHash = fileHash,
+                modelVersion = SemanticVectorStore.SEMANTIC_VERSION,
+                embedding = cleanEmb?.let(SemanticVectorEntity::encodeEmbedding),
+                topStyles = topStyles.joinToString("|"),
+                moodScores = cleanMoods?.let(SemanticVectorEntity::encodeMoods),
+                measuredAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    override suspend fun countMeasured(): Int = database.semanticVectors().countMeasured()
+
+    override suspend fun clear() = database.semanticVectors().clear()
 }
