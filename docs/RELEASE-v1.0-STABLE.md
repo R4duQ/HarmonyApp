@@ -4,6 +4,18 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 234 — Mornye 5.6.0
+
+Everything from build 233, plus, for downloads:
+
+- **Mornye 5.6.0**: the download runtime moves to its latest release, with Harmony's faster
+  transfers (metadata during the download, one file over several connections) carried over.
+- **Current source packages again**: Tidal, Qobuz, Deezer and Amazon Music now need Mornye 5.6.0,
+  so build 233 stayed on older ones. This build takes the new ones, and their later updates.
+- **More time for a slow Tidal**: a source may take about two minutes to find its stream before
+  Harmony moves on.
+- When the phone's clock is wrong and a source refuses it, Harmony now says so.
+
 ## Build 233 — One place to steer Smart Shuffle
 
 Everything from build 232, plus:

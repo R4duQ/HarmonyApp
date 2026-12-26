@@ -18,15 +18,15 @@ class SpotiFlacProviderRegistryTest {
 
     @Test fun fallbackIsOneCompleteImmutableOfficialSnapshot() {
         val expected = mapOf(
-            "tidal-web" to Pair("1.2.23", "9980e78e9e02407083b650769a30f37fbb54bb971408610314591c646d54ce8c"),
-            "qobuz-web" to Pair("1.2.31", "bec6e822c45194a4bf6d13d19992156416866078b94588be9cde2c2dad01bded"),
-            "deezer" to Pair("1.3.13", "9bc9e7d33088b9a0292c8a455dea8603c74ef072424cf4cc3938c272d2a47498"),
-            "amazon" to Pair("2.3.24", "8735bb2dcdeb12d17a0fabf28f8143e4d86f0330a546fce2d2d2b73289a1f643"),
+            "tidal-web" to Pair("1.2.25", "0a9159566186a76c13e0bdc6a53bb1ba990ff3b366e40b2f48ed8295d840a414"),
+            "qobuz-web" to Pair("1.2.33", "c2ffd236d1789f8f053fbf1a0a3cc6f8dc517ed223b2ec1be37ccffc7d44da0d"),
+            "deezer" to Pair("1.3.15", "f0d41d0ce182f60053b22a1ff919133455c79d73d800a469790a7f67e9ab6c2a"),
+            "amazon" to Pair("2.3.26", "0ca5cfe13b2cd36f92c2dba9b8ddb99c13c2fd5c34c227ed4beaed69389765c3"),
         )
         assertEquals(expected.keys, SpotiFlacProviderRegistry.fallbackPackages.map { it.id }.toSet())
         for (item in SpotiFlacProviderRegistry.fallbackPackages) {
             assertEquals(expected.getValue(item.id), Pair(item.version, item.sha256))
-            assertTrue(item.url.contains("/4065e4e5449dc3ab5d58020047db2a43780e2a34/extensions/"))
+            assertTrue(item.url.contains("/8070d641823881d863079b107b4b21914ec2c723/extensions/"))
             assertTrue(SpotiFlacProviderRegistry.isTrustedProviderUrl(item.url, item.id))
         }
         assertEquals(

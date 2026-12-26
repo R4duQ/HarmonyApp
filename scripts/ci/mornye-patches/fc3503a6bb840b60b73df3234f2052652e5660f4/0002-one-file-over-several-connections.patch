@@ -1,5 +1,5 @@
 diff --git a/rust_backend/crates/extensions/src/download.rs b/rust_backend/crates/extensions/src/download.rs
-index fbacc86..926109d 100644
+index bb5b607..f27b256 100644
 --- a/rust_backend/crates/extensions/src/download.rs
 +++ b/rust_backend/crates/extensions/src/download.rs
 @@ -4,6 +4,7 @@ mod chunked;
@@ -10,7 +10,7 @@ index fbacc86..926109d 100644
  mod store;
  
  use crate::files::{ExtensionFiles, FilePath};
-@@ -132,13 +133,14 @@ pub(crate) fn download(
+@@ -125,13 +126,14 @@ pub(crate) fn download(
      network: &NetworkSession,
      url: &str,
      mut options: DownloadOptions,
@@ -26,7 +26,7 @@ index fbacc86..926109d 100644
      if let Some(chunk_size) = options.chunk_size {
          return chunked::download(
              path, network, url, options, chunk_size, check, wait, progress,
-@@ -191,6 +193,8 @@ pub(crate) fn download(
+@@ -184,6 +186,8 @@ pub(crate) fn download(
      }
      let mut retry_delay = Duration::from_millis(options.policy.initial_retry_delay_ms as u64);
      let mut notified = 0_u64;
@@ -35,7 +35,7 @@ index fbacc86..926109d 100644
      for attempt in 1..=options.policy.max_attempts {
          check().map_err(|error| Failure::new("cancelled", error, attempt))?;
          let mut range_from = if options.resume && !output.state.validator.is_empty() {
-@@ -202,6 +206,9 @@ pub(crate) fn download(
+@@ -195,6 +199,9 @@ pub(crate) fn download(
          if range_from > 0 {
              set_header(&mut headers, "Range", format!("bytes={range_from}-"));
              set_header(&mut headers, "If-Range", output.state.validator.clone());
@@ -45,7 +45,7 @@ index fbacc86..926109d 100644
          }
          let request = HttpRequest {
              url: url.to_owned(),
-@@ -306,39 +313,60 @@ pub(crate) fn download(
+@@ -299,39 +306,60 @@ pub(crate) fn download(
          if output.state.total > 0 {
              reporter.report(output.state.bytes as i64, output.state.total);
          }

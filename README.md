@@ -50,7 +50,7 @@ The latest source on `main` includes Android build 223 and a new audio and visua
     </td>
     <td valign="top">
       <b>Steadier music downloads</b>
-      <p>Mornye 5.5.5 and improved SpotiFLAC verification reduce duplicate checks, let verified sources finish finding a stream, and report real download failures more clearly.</p>
+      <p>Mornye 5.6.0 and improved SpotiFLAC verification reduce duplicate checks, let verified sources finish finding a stream, and report real download failures more clearly.</p>
     </td>
   </tr>
 </table>

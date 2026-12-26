@@ -12,13 +12,13 @@ set -euo pipefail
 # (scripts/ci/mornye-patches/<commit>/, applied by apply-mornye-patches.sh).
 # Intended for GitHub-hosted Ubuntu runners and local Linux builds.
 
-MORNYE_TAG="${MORNYE_TAG:-v5.5.5}"
+MORNYE_TAG="${MORNYE_TAG:-v5.6.0}"
 # The commit the tag must point at. A tag can be moved; a commit cannot. When
 # MORNYE_TAG changes, this changes with it (and THIRD_PARTY_NOTICES.md).
 MORNYE_COMMIT="${MORNYE_COMMIT:-}"
 if [[ -z "$MORNYE_COMMIT" ]]; then
   case "$MORNYE_TAG" in
-    v5.5.5) MORNYE_COMMIT="e01686b8fe5e2bb1d50d3710b1934c5474de58a0" ;;
+    v5.6.0) MORNYE_COMMIT="fc3503a6bb840b60b73df3234f2052652e5660f4" ;;
     *)
       echo "ERROR: no pinned commit for Mornye $MORNYE_TAG; set MORNYE_COMMIT to the reviewed commit" >&2
       exit 17

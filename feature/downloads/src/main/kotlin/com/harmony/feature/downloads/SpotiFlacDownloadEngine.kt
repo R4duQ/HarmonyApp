@@ -2217,6 +2217,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
             }
         }.apply {
             if (!has("elapsed_ms")) put("elapsed_ms", elapsedMs)
+            if (has("error_type")) put("error_type", SpotiFlacFailures.canonicalType(optString("error_type")))
         }
     }
 
@@ -2436,7 +2437,9 @@ class SpotiFlacDownloadEngine @Inject constructor(
         if (response.optBoolean("cancelled", false)) return false
         return when (response.optString("error_type").lowercase(Locale.ROOT)) {
             "cancelled", "network_unavailable", "storage", "storage_error",
-            "permission", "invalid_request", "rate_limit", "too_many_requests" -> false
+            "permission", "invalid_request", "rate_limit", "too_many_requests",
+            // Every provider signs its requests with this phone's clock.
+            "clock_skew" -> false
             // Provider-scoped bad/missing audio is recoverable: rotate only that
             // provider out of this download and let another SpotiFLAC lossless
             // provider try.
@@ -3266,6 +3269,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 val wait = retryAfterSeconds(response, MAX_GATEWAY_RATE_LIMIT_AUTO_RETRIES)
                 "The SpotiFLAC provider gateway is still rate-limited (HTTP 429) after Harmony's paced retry. Wait about ${wait}s before trying again."
             }
+            "clock_skew" -> "The provider gateway refused the request because this phone's clock is wrong. Turn on automatic date and time, then try again."
             "cancelled" -> "SpotiFLAC download cancelled."
             "not_found", "song_not_found" -> "SpotiFLAC found the track metadata, but the enabled lossless providers did not return a matching downloadable file."
             else -> raw.ifBlank { "SpotiFLAC could not download this track from the enabled lossless providers." }
@@ -4312,14 +4316,15 @@ class SpotiFlacDownloadEngine @Inject constructor(
         private const val REGISTRY_READ_TIMEOUT_MS = 12_000
         private const val ROUTER_WATCHDOG_MS = 210_000L
         /**
-         * What a provider call gets (TransferActivity): 95 s to deliver a first
-         * byte, as the whole call used to get; then for as long as bytes keep
+         * What a provider call gets (TransferActivity): 125 s to deliver a first
+         * byte (Mornye 5.6.0 lets a package take up to 120 s to find its stream, and
+         * Tidal's asks for 105 s); then for as long as bytes keep
          * coming, stopped after 95 s without one (the runtime's own read timeout
          * and retry fit inside that); 3 minutes to finish after the last byte;
          * and 45 minutes at most.
          */
         private val PROVIDER_DEADLINES = TransferDeadlines(
-            firstByteMs = 95_000L, stalledMs = 95_000L, finalizeMs = 180_000L, longestMs = 45L * 60L * 1_000L,
+            firstByteMs = 125_000L, stalledMs = 95_000L, finalizeMs = 180_000L, longestMs = 45L * 60L * 1_000L,
         )
         private const val WATCHDOG_TICK_MS = 1_000L
         /** A partial transfer nobody resumed is removed after a day, sooner when they add up to more than this. */

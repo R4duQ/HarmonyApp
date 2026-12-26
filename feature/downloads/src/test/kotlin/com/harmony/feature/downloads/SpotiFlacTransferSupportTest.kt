@@ -145,6 +145,12 @@ class SpotiFlacTransferSupportTest {
         // A typed failure is not re-read from its message.
         assertEquals(SpotiFlacFailureKind.NOT_FOUND, kind("not_found", "connection reset"))
 
+        // Mornye 5.6.0's own names for a busy gateway, whose message says nothing more.
+        for (type in listOf("server_busy", "rate_limited", "RATE_LIMITED")) {
+            assertEquals(SpotiFlacFailureKind.RATE_LIMITED, kind(SpotiFlacFailures.canonicalType(type), "SERVER_BUSY"))
+        }
+        assertEquals("not_found", SpotiFlacFailures.canonicalType("not_found"))
+
         val keeps = SpotiFlacFailureKind.entries.filter { it.keepsPartial }.toSet()
         assertEquals(setOf(SpotiFlacFailureKind.TIMEOUT, SpotiFlacFailureKind.NO_NETWORK, SpotiFlacFailureKind.RATE_LIMITED), keeps)
         assertTrue("a transfer that no longer matches starts clean, and may be tried again",

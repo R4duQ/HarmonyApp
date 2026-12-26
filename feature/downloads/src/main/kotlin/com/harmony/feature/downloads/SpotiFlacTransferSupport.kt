@@ -120,6 +120,12 @@ internal enum class SpotiFlacFailureKind {
 }
 
 internal object SpotiFlacFailures {
+    /** Mornye 5.6.0's names for a gateway that is busy or limits; Harmony waits the same way for both. */
+    fun canonicalType(errorType: String): String = when (errorType.trim().lowercase(Locale.ROOT)) {
+        "server_busy", "rate_limited" -> "rate_limit"
+        else -> errorType
+    }
+
     private val busyStatus = Regex("""(?:^|\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?)\b[\s:=]*)\s*(?:429|503)\b""")
 
     fun kind(errorType: String?, message: String? = null): SpotiFlacFailureKind {
