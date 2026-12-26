@@ -158,10 +158,7 @@ unsafe extern "system" fn run_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 
 /// Runs [f] on the thread that made [hwnd] (right here when that's this
 /// thread). None if that thread doesn't answer within a few seconds.
-unsafe fn on_window_thread<R: Send + 'static>(
-    hwnd: HWND,
-    f: impl FnOnce(HWND) -> R + Send + 'static,
-) -> Option<R> {
+unsafe fn on_window_thread<R: Send + 'static>(hwnd: HWND, f: impl FnOnce(HWND) -> R + Send + 'static) -> Option<R> {
     let thread = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
     if thread == 0 {
         return None;
