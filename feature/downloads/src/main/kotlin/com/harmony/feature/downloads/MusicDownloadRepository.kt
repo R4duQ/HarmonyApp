@@ -901,8 +901,8 @@ class MusicDownloadRepository @Inject constructor(
      * reject files that its own Media3/ExoPlayer playback stack can read.
      *
      * Instead we validate the FLAC container itself: marker, mandatory STREAMINFO,
-     * plausible stream parameters, bounded metadata blocks, and the first audio
-     * frame sync word. Duration is derived from STREAMINFO whenever totalSamples is
+     * plausible stream parameters, bounded metadata blocks, and every audio
+     * frame's own checksum (FlacFrameCheck). Duration is derived from STREAMINFO whenever totalSamples is
      * present; Android's metadata retriever is only a fallback for the legal
      * totalSamples=0 (unknown duration) case.
      */
@@ -912,6 +912,9 @@ class MusicDownloadRepository @Inject constructor(
         }
 
         val structural = parseNativeFlacStructure(file)
+        FlacFrameCheck.damage(file)?.let { damage ->
+            throw HarmonyDownloadException("The downloaded FLAC is damaged, so it was not saved.", technicalDetails = damage)
+        }
         val durationMs = structural.durationMs ?: run {
             val retriever = MediaMetadataRetriever()
             try {

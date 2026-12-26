@@ -1403,6 +1403,8 @@ class SpotiFlacDownloadEngine @Inject constructor(
         val delayed = linkedSetOf<String>()
         val attemptedPastVerification = linkedSetOf<String>()
         var lastRealProviderFailure: JSONObject? = null
+        // A source sent the song damaged: said rather than a later source's miss.
+        var damagedFailure: JSONObject? = null
         var checkedTrack = false
         // Amazon's AC-4 (its Atmos) that came but could not be finished here: the stage, for the message.
         var ac4NotFinished: String? = null
@@ -1732,6 +1734,41 @@ class SpotiFlacDownloadEngine @Inject constructor(
                         }
                     }
 
+                    val damage = usableFile?.takeIf { probe?.isNativeFlac == true }?.let { audio ->
+                        current.timeline.measure(DownloadTimeline.Phase.FINALIZE) {
+                            withContext(Dispatchers.IO) { FlacFrameCheck.damage(audio) }
+                        }
+                    }
+                    if (damage != null) {
+                        // The song is not at fault: another source may have it whole.
+                        val sender = reportedProvider ?: currentProvider
+                        DiagnosticsLog.line("DOWNLOAD", "source=$sender refused bytes=${usableFile.length()} $damage")
+                        diagnostics.put(attemptDiagnostic.put("damage", damage))
+                        damagedFailure = JSONObject().apply {
+                            put("success", false)
+                            put("error_type", "integrity_failed")
+                            put("provider", sender)
+                            put("error", "${providerDisplay(sender)} sent a damaged file, so Harmony did not save it.")
+                        }
+                        lastFailure = damagedFailure
+                        lastRealProviderFailure = damagedFailure
+                        attemptedPastVerification += currentProvider
+                        checkedTrack = true
+                        remaining.remove(currentProvider)
+                        attemptIndex++
+                        cleanupStagingForRetry(jobDir)
+                        if (remaining.isNotEmpty()) {
+                            onProgress(
+                                SpotiFlacTransferProgress(
+                                    SpotiFlacStage.PROVIDERS,
+                                    provider = sender,
+                                    detail = "${providerDisplay(sender)} sent a damaged file. Trying the next provider…",
+                                ),
+                            )
+                        }
+                        continue
+                    }
+
                     if (usableFile != null && probe?.isNativeFlac == true) {
                         try {
                             // Apply the ceiling inside the provider plan: if this
@@ -2052,7 +2089,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
                 setAside(challenge)
             }
             if (busy != null) throw busy
-            val failure = lastRealProviderFailure ?: lastFailure ?: JSONObject().apply {
+            val failure = damagedFailure ?: lastRealProviderFailure ?: lastFailure ?: JSONObject().apply {
                 put("success", false)
                 put("error_type", "not_found")
                 put("error", "No SpotiFLAC provider returned a file.")

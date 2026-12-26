@@ -64,9 +64,13 @@ class DownloadFlowIntegrationTest {
         """{"success":false,"error_type":"network","error":"HTTP request timeout exceeded; Server busy, retry shortly"}"""
     }
 
-    private fun delivered(request: JSONObject, service: String): String {
+    private var qobuzReply: (JSONObject) -> String = {
+        """{"success":false,"error_type":"runtime_error","error":"HTTP 404: Upstream request failed"}"""
+    }
+
+    private fun delivered(request: JSONObject, service: String, bytes: ByteArray = TestFlac.encode(samples)): String {
         val file = File(request.getString("output_dir"), "song.flac")
-        file.writeBytes(TestFlac.encode(samples))
+        file.writeBytes(bytes)
         return JSONObject().put("success", true).put("service", service).put("file_path", file.path).toString()
     }
     private var authReply: () -> String = {
@@ -91,7 +95,7 @@ class DownloadFlowIntegrationTest {
             requests.add(request)
             return when (request.getString("service")) {
                 "tidal-web" -> tidalReply(request)
-                "qobuz-web" -> """{"success":false,"error_type":"runtime_error","error":"HTTP 404: Upstream request failed"}"""
+                "qobuz-web" -> qobuzReply(request)
                 "deezer" -> {
                     if (!deliver) return """{"success":false,"error_type":"song_not_found"}"""
                     val file = File(request.getString("output_dir"), "song.flac")
@@ -214,6 +218,44 @@ class DownloadFlowIntegrationTest {
         assertEquals("tidal-web", downloaded.provider)
         assertEquals(listOf("tidal-web", "qobuz-web", "deezer", "amazon", "tidal-web"), requests.map { it.getString("service") })
         assertEquals(2, tidalCalls)
+    }
+
+    /** As on a listener's Galaxy S22: Tidal refused the search, Qobuz "ok" with a header that is right and noise after it. */
+    private fun qobuzSendsNoise() {
+        tidalReply = { """{"success":false,"error_type":"not_found","error":"HTTP 401 for https://tidal.com/v1/search/tracks"}""" }
+        qobuzReply = { request -> delivered(request, "qobuz-web", FlacFrameCheckTest.damaged(TestFlac.encode(samples))) }
+    }
+
+    @Test fun aDamagedSongIsRefusedAndTheNextSourceIsAsked() = runBlocking {
+        qobuzSendsNoise()
+        val song = IdentifiedTrack("Mira Sol", "Harbour", "Harbour", qobuzId = "42")
+        val downloaded = engine.download(song, SpotiFlacOutputFormat.FLAC_LOSSLESS) {}
+        assertEquals("deezer", downloaded.provider)
+        assertArrayEquals(samples, TestFlac.decode(downloaded.tempFile.readBytes()).samples)
+    }
+
+    @Test fun whenNoOtherSourceHasTheSongItSaysTheFileWasDamaged() = runBlocking {
+        qobuzSendsNoise()
+        deliver = false
+        ReflectionHelpers.setField(engine, "availableProviders", listOf("tidal-web", "qobuz-web", "deezer"))
+        val song = IdentifiedTrack("Mira Sol", "Harbour", "Harbour", qobuzId = "42")
+        val failure = runCatching { engine.download(song, SpotiFlacOutputFormat.FLAC_LOSSLESS) {} }.exceptionOrNull() as SpotiFlacException
+        assertEquals("integrity_failed", failure.errorType)
+        assertEquals("qobuz-web", failure.provider)
+    }
+
+    @Test fun aDamagedSongLeavesTheOthersCheckToTheListener() = runBlocking {
+        qobuzSendsNoise()
+        ReflectionHelpers.setField(engine, "availableProviders", listOf("tidal-web", "amazon", "qobuz-web"))
+        val song = IdentifiedTrack("Mira Sol", "Harbour", "Harbour", qobuzId = "42")
+        val failure = runCatching { engine.download(song, SpotiFlacOutputFormat.FLAC_LOSSLESS) {} }.exceptionOrNull() as SpotiFlacException
+        assertEquals("verification_required", failure.errorType)
+        assertEquals("amazon", failure.provider)
+    }
+
+    @Test fun aDamagedFlacIsNotValidFromAnySource() = runBlocking {
+        val file = File(context.cacheDir, "peer.flac").apply { writeBytes(FlacFrameCheckTest.damaged(TestFlac.encode(samples))) }
+        assertTrue(runCatching { repository.validateStagedFlac(file) }.exceptionOrNull() is HarmonyDownloadException)
     }
 
     @Test fun aTidalTimeoutGetsOnlyOneMoreTurn() = runBlocking {

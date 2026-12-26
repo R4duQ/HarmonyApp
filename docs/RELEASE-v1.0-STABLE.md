@@ -4,6 +4,16 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 231 — No more damaged songs
+
+Everything from build 230, plus, for downloads:
+
+- **Every FLAC is checked from start to end** before it is saved. A source can send a file that
+  starts right and is noise after that: loud distortion in one player, silence in another.
+- **The next source is asked** when one sends a damaged file. If no other source has the song,
+  Harmony says the file was damaged and saves nothing.
+- Songs saved damaged by an earlier build stay as they are: delete them and download them again.
+
 ## Build 230 — Steadier pauses on the computer
 
 Everything from build 229, plus, when music plays on your computer:
