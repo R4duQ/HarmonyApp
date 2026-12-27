@@ -62,6 +62,10 @@ class OnlineHomeViewModelTest {
     private var finished = emptyList<Song>()
     private var radio = emptyList<CatalogTrack>()
     @Volatile private var offline = false
+    /** The connection is there, and nothing answers in time. */
+    @Volatile private var slow = false
+    private val main = UnconfinedTestDispatcher()
+    private val ahead = java.util.Collections.synchronizedList(mutableListOf<String>())
 
     private fun track(id: String, title: String) = CatalogTrack(id, title, listOf("Mira Sol"), null, null, 200_000, CatalogKind.SONG, null, null)
     private val catalog = object : OnlineCatalog {
@@ -78,6 +82,7 @@ class OnlineHomeViewModelTest {
         }
         override suspend fun radio(videoId: String, limit: Int): CatalogResult<List<CatalogTrack>> {
             if (offline) return CatalogResult.Failed(CatalogFailure.Offline)
+            if (slow) return CatalogResult.Failed(CatalogFailure.Timeout)
             asked += "radio $videoId"; return CatalogResult.Ok(radio)
         }
     }
@@ -110,6 +115,7 @@ class OnlineHomeViewModelTest {
     private val warmed = MutableStateFlow(0)
     private val preparer = object : CandidatePreparer {
         override suspend fun prepare(track: CatalogTrack, onProgress: (Float?) -> Unit) = outcome(track)
+        override suspend fun prepareAhead(track: CatalogTrack) { ahead += track.videoId }
         override suspend fun warmUp() { warmed.value++ }
     }
 
@@ -117,7 +123,7 @@ class OnlineHomeViewModelTest {
 
     @Before fun setUp() {
         radio = listOf(track("bbbbbbbbbbb", "Harbour"))
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        Dispatchers.setMain(main)
         runBlocking { settings.setOnlineArtists(emptyList()) }
     }
     @After fun tearDown() { scope.cancel(); Dispatchers.resetMain() }
@@ -152,6 +158,31 @@ class OnlineHomeViewModelTest {
         assertEquals(listOf("bbbbbbbbbbb"), s.recommended.map { it.videoId })
         assertEquals("Oda Rivers", s.because)
         assertEquals(listOf("radio ccccccccccc"), asked.toList())
+    }
+
+    @Test fun thePageIsThereAtOnceNextTimeAndAWeakConnectionIsTriedAgain() = runBlocking {
+        settings.setOnlineMixEnabled(true)
+        finished = listOf(OnlineSongs.song("ccccccccccc", "file:///cache/online-mix/ccccccccccc.m4a", "Driftwood", "Oda Rivers", "", 200_000))
+        radio = (10..39).map { CatalogTrack("bbbbbbbbb$it", "Song $it", listOf("Artist $it"), null, null, 200_000, CatalogKind.SONG, null, null) }
+        val before = vm()
+        val page = withTimeout(5_000) { before.state.first { it.recommended.isNotEmpty() && it.similarArtists.isNotEmpty() && !it.loading } }
+        assertEquals("the first song is got ready, once", listOf("bbbbbbbbb10"), ahead.toList())
+        slow = true
+        radio = listOf(track("ddddddddddd", "Low Tide"))
+        val after = vm()
+        val weak = withTimeout(5_000) { after.state.first { it.offline && !it.loading } }
+        assertTrue(weak.weak)
+        assertEquals(page.recommended, weak.recommended)
+        assertEquals(page.because, weak.because)
+        assertEquals(page.mixes, weak.mixes)
+        assertEquals(page.similarArtists, weak.similarArtists)
+        slow = false
+        main.scheduler.advanceTimeBy(5_001)
+        val back = withTimeout(5_000) { after.state.first { !it.offline && !it.loading } }
+        assertEquals(listOf("ddddddddddd"), back.recommended.map { it.videoId })
+        settings.setOnlineMixEnabled(false)
+        withTimeout(5_000) { after.state.first { it.enabled == false } }
+        assertEquals("switched off, nothing stays", OnlineHomeState(), SavedOnlinePage(ApplicationProvider.getApplicationContext()).read(OnlineHomeState()))
     }
 
     @Test fun whatWasFinishedMakesTheOtherSections() = runBlocking {

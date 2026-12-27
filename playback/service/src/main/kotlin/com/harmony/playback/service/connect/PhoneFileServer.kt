@@ -90,6 +90,8 @@ internal class PhoneFileServer(private val context: Context, private val listene
         return when (parts[0]) {
             "track" -> {
                 val uri = tracks[id] ?: return HttpResponse.text(404, "no")
+                // An online song still downloading: the computer gets the finished file, within its own 15 s of patience.
+                uri.path?.let { path -> kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(STREAM_WAIT_MS) { com.harmony.domain.playback.OnlineStreams.settle(path) } } }
                 val source = runCatching { sourceFor(id, uri) }.getOrNull()
                 if (source == null) {
                     gone.missing(id)
@@ -155,6 +157,7 @@ internal fun coverInside(uri: Uri): ByteArray? {
 }
 
 private const val MAX_COVER_BYTES = 2_000_000
+private const val STREAM_WAIT_MS = 10_000L
 
 /** A content:// document, readable from any offset. */
 private class ContentRangeSource(

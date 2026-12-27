@@ -509,12 +509,12 @@ class HarmonyPlayer(
      * the extractor then can't sync from. The MP3 and FLAC extractors already
      * resync past corrupt frames on their own.
      */
-    /** Files and content:// as before; a computer's songs through [RemoteMediaDataSource]. */
+    /** Files and content:// as before; a computer's songs through [RemoteMediaDataSource], online songs still downloading through [OnlineStreamDataSource]. */
     private fun dataSources(): androidx.media3.datasource.DataSource.Factory {
         val http = androidx.media3.datasource.DefaultHttpDataSource.Factory()
         val base: androidx.media3.datasource.DataSource.Factory =
             remoteMedia?.let { RemoteMediaDataSource.Factory(it, http) } ?: http
-        return androidx.media3.datasource.DefaultDataSource.Factory(context, base)
+        return OnlineStreamDataSource.Factory(androidx.media3.datasource.DefaultDataSource.Factory(context, base))
     }
 
     /**

@@ -28,6 +28,17 @@ internal object YouTubeAudio {
         "player response",
     )
 
+    /** Whether a failure with [details] is worth an update of yt-dlp: never when the connection itself failed. */
+    fun needsUpdate(details: String): Boolean {
+        val lower = details.lowercase(Locale.ROOT)
+        return NETWORK_MARKERS.none(lower::contains) && RETRYABLE_MARKERS.any(lower::contains)
+    }
+
+    private val NETWORK_MARKERS = listOf(
+        "timed out", "name resolution", "no address associated", "getaddrinfo", "network is unreachable", "no route to host",
+        "connection reset", "connection refused", "connection aborted", "remote end closed", "incompleteread", "bytes read",
+    )
+
     /**
      * Picks tags from yt-dlp's info JSON fields. Music uploads carry track and
      * artist; ordinary videos only have a title and an uploader, whose

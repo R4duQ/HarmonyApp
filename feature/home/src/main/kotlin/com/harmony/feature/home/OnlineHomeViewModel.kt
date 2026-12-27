@@ -32,6 +32,7 @@ import javax.inject.Inject
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,8 +78,9 @@ data class OnlineHomeState(
     /** Artists to pick from, when nothing was played or picked yet. */
     val artists: List<CatalogArtist>? = null,
     val picked: Set<String> = emptySet(),
-    /** The last request found no connection: [ready] is what plays without one. */
+    /** The last request found no connection, or one too slow to answer ([weak]): [ready] is what plays without one. */
     val offline: Boolean = false,
+    val weak: Boolean = false,
     val ready: List<Song> = emptyList(),
     val loading: Boolean = false,
     /** The song being prepared to play. */
@@ -113,12 +115,19 @@ class OnlineHomeViewModel @Inject constructor(
     private var playing: Job? = null
     /** Whose similar artists the page has: asked once for each. */
     private var similarTo: String? = null
+    private val saved = SavedOnlinePage(context)
+    private var retrying: Job? = null
+    private var retries = 0
+    /** The song got ready before anyone asked for it. */
+    private var ahead: String? = null
 
     init {
         viewModelScope.launch {
             settings.settings.map { it.onlineMixEnabled }.distinctUntilChanged().collect { on ->
-                if (!on) { asking?.cancel(); playing?.cancel() }
-                _state.value = OnlineHomeState(enabled = on)
+                if (!on) { asking?.cancel(); playing?.cancel(); retrying?.cancel() }
+                _state.value = withContext(Dispatchers.IO) {
+                    if (on) saved.read(OnlineHomeState(enabled = true)) else OnlineHomeState(enabled = false).also { saved.delete() }
+                }
                 similarTo = null
                 if (on) {
                     refresh()
@@ -133,7 +142,10 @@ class OnlineHomeViewModel @Inject constructor(
 
     fun enable() { viewModelScope.launch { settings.setOnlineMixEnabled(true) } }
 
-    /** Asked each time the page is shown; the same listening is answered from memory. */
+    /** The page is shown again: what was given up on is tried again too. */
+    fun onShown() { retries = 0; refresh() }
+
+    /** The same listening is answered from memory. */
     fun refresh() {
         val s = _state.value
         if (s.enabled != true || s.results != null || s.mood != null || asking?.isActive == true) return
@@ -156,7 +168,10 @@ class OnlineHomeViewModel @Inject constructor(
             }
             // Another few of the picked artists each day; what was played comes first.
             val today = Random(System.currentTimeMillis() / DAY_MS)
-            val answer = forYou.recommend(listened + picked.shuffled(today).map { ListenedSong("", it) })
+            val answer = forYou.recommend(listened + picked.shuffled(today).map { ListenedSong("", it) }) { first ->
+                // Only on an empty page: a list someone may be about to tap doesn't change twice.
+                if (_state.value.recommended.isEmpty()) _state.update { it.copy(recommended = first.tracks, because = first.because, artists = null) }
+            }
             val picks = answer.valueOrNull()
             val finished = again.groupingBy { it.artist }.eachCount()
             val most = picks?.mixes?.maxByOrNull { finished[it.artist] ?: 0 }
@@ -166,6 +181,12 @@ class OnlineHomeViewModel @Inject constructor(
                     // The mix itself starts with its first song.
                     mixes = picks.mixes, again = again.take(AGAIN), more = most?.copy(tracks = most.tracks.drop(1).take(MORE)), moreFinished = finished[most?.artist] ?: 0)
             }
+            if (picks == null) return@ask
+            save()
+            picks.tracks.firstOrNull()?.takeIf { it.videoId != ahead }?.let { first ->
+                ahead = first.videoId
+                viewModelScope.launch { preparer.prepareAhead(first) }
+            }
             // Extra: when it can't be had, the page is complete without it.
             val like = most?.artist ?: return@ask
             if (similarTo == like) return@ask
@@ -173,18 +194,37 @@ class OnlineHomeViewModel @Inject constructor(
             similarTo = like
             val known = (listened.map { it.artist } + picked).toSet()
             _state.update { st -> st.copy(similarArtists = similar.filter { it.name !in known }) }
+            save()
         }
+    }
+
+    private suspend fun save() {
+        val page = _state.value
+        withContext(Dispatchers.IO) { saved.write(page) }
     }
 
     /** Shows what [answer] brought, or that there is no connection and what plays without one. */
     private suspend fun settle(answer: CatalogResult<*>, @StringRes message: Int? = answer.message(), change: (OnlineHomeState) -> OnlineHomeState) {
-        if ((answer as? CatalogResult.Failed)?.failure == CatalogFailure.Offline) return goOffline()
-        _state.update { change(it).copy(offline = false, ready = emptyList(), message = message, messageFor = null) }
+        when ((answer as? CatalogResult.Failed)?.failure) {
+            CatalogFailure.Offline -> return goOffline()
+            CatalogFailure.Timeout -> return goOffline(weak = true)
+            else -> Unit
+        }
+        retries = 0
+        _state.update { change(it).copy(offline = false, weak = false, ready = emptyList(), message = message, messageFor = null) }
     }
 
-    private suspend fun goOffline() {
+    /** [weak]: the connection is there and doesn't answer, so the page stays, under what plays without one. */
+    private suspend fun goOffline(weak: Boolean = false) {
         val ready = withContext(Dispatchers.IO) { keeper.recentlyFinished().filter { File(it.uri.removePrefix("file://")).isFile } }
-        _state.update { it.copy(offline = true, ready = ready, message = null, messageFor = null) }
+        _state.update { it.copy(offline = true, weak = weak, ready = ready, message = null, messageFor = null) }
+        // A weak connection never reports that it is back: asked again by itself, less and less often.
+        val wait = RETRY_S.getOrNull(retries++) ?: return
+        retrying?.cancel()
+        retrying = viewModelScope.launch {
+            delay(wait * 1_000L)
+            if (_state.value.offline) retry()
+        }
     }
 
     fun retry() = when {
@@ -237,6 +277,8 @@ class OnlineHomeViewModel @Inject constructor(
     }
 
     fun onQuery(text: String) {
+        // Never searches for a name half typed.
+        retrying?.cancel()
         _state.update { it.copy(query = text, mood = null, results = if (text.isBlank()) null else it.results, message = null) }
         if (text.isBlank()) { asking?.cancel(); refresh() }
     }
@@ -266,7 +308,7 @@ class OnlineHomeViewModel @Inject constructor(
         playing?.cancel()
         _state.update { it.copy(preparing = track.videoId, message = null) }
         playing = viewModelScope.launch {
-            val outcome = preparer.prepare(track) {}
+            val outcome = preparer.start(track)
             if ((outcome as? PrepareOutcome.Held)?.reason == NO_NETWORK) {
                 _state.update { it.copy(preparing = null) }
                 return@launch goOffline()
@@ -308,5 +350,6 @@ class OnlineHomeViewModel @Inject constructor(
         const val NO_NETWORK = "no network"
         const val SEARCH_LIMIT = 20
         const val START_TIMEOUT_MS = 5_000L
+        val RETRY_S = listOf(5, 10, 20, 40, 60)
     }
 }

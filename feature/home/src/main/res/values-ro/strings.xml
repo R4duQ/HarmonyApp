@@ -59,6 +59,9 @@
     <string name="online_because_picked">Pentru că ai ales %s</string>
     <string name="online_pick_artists">Alege artiști care îți plac</string>
     <string name="online_pick_artists_body">Primele melodii pornesc de la ei. Apoi, Online urmează ce asculți.</string>
+    <string name="online_weak_internet">Internet slab</string>
+    <string name="online_weak_internet_body">YouTube Music răspunde greu; pagina încearcă singură din nou. Melodiile de mai jos sunt deja pe telefon.</string>
+    <string name="online_weak_internet_empty">YouTube Music răspunde greu; pagina încearcă singură din nou.</string>
     <string name="online_no_internet">Fără internet</string>
     <string name="online_no_internet_body">Recomandările noi au nevoie de conexiune. Melodiile de mai jos sunt deja pe telefon.</string>
     <string name="online_no_internet_empty">Recomandările noi au nevoie de conexiune. Melodiile descărcate sunt în Bibliotecă.</string>

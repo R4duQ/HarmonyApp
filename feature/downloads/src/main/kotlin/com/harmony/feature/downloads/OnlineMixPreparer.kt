@@ -5,7 +5,9 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.StatFs
 import android.os.SystemClock
+import com.harmony.core.common.crash.DiagnosticsLog
 import com.harmony.core.datastore.SettingsRepository
+import com.harmony.core.model.AudioOutputType
 import com.harmony.domain.online.CandidatePreparer
 import com.harmony.domain.online.CandidateStage
 import com.harmony.domain.online.CatalogTrack
@@ -14,11 +16,14 @@ import com.harmony.domain.online.OnlineMixFeed
 import com.harmony.domain.online.PrepareOutcome
 import com.harmony.domain.online.PreparedAudio
 import com.harmony.domain.playback.OnlineSongs
+import com.harmony.domain.playback.OnlineStreams
 import com.harmony.domain.playback.PlaybackController
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -48,7 +53,8 @@ import kotlin.math.abs
  *
  * Unless the user asks for lossless mixes, 2 to 4 are replaced by YouTube's own
  * audio of the recommended video ([fromYouTube]): lossy, but it needs neither
- * the engine nor a matching provider.
+ * the engine nor a matching provider. It can also start playing while it
+ * downloads ([start]), and a stopped download goes on where it was.
  *
  * Each failure keeps its meaning: nothing listed by the providers is
  * "not available"; a provider needing sign-in or verification is "not
@@ -68,6 +74,13 @@ class OnlineMixPreparer @Inject constructor(
     private val feed: dagger.Lazy<OnlineMixFeed>,
 ) : CandidatePreparer {
     private val cache = OnlineCache(File(context.cacheDir, OnlineSongs.CACHE_DIR))
+    private val fetches = OnlineFetches(
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        workDir = { downloads.mixWorkDir(it) },
+        source = { downloads.mixSource(it) },
+        length = { downloads.mixDurationMs(it) },
+        download = { fetch -> held() ?: fromYouTube(OnlineSongs.fileFor(context.cacheDir, fetch.track.videoId, "m4a"), fetch) },
+    )
     private val inFlight = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val engine: SpotiFlacDownloadEngine get() = engineLazy.get()
     private val downloads: MusicDownloadRepository get() = downloadsLazy.get()
@@ -95,7 +108,7 @@ class OnlineMixPreparer @Inject constructor(
         if (!lossless) cachedM4a(quick, track)?.let { return@withContext PrepareOutcome.Ready(it) }
 
         held()?.let { return@withContext it }
-        if (!lossless) return@withContext fromYouTube(quick, track, onProgress)
+        if (!lossless) return@withContext fetches.whole(track, onProgress)
         if (DownloadEngineGate.isBusyForBackground) {
             return@withContext PrepareOutcome.Held(OnlineMixCoordinator.ENGINE_BUSY_DETAIL, BUSY_RETRY_MS)
         }
@@ -158,9 +171,31 @@ class OnlineMixPreparer @Inject constructor(
         }
     }
 
+    override suspend fun start(track: CatalogTrack, onProgress: (Float?) -> Unit): PrepareOutcome = withContext(Dispatchers.IO) {
+        // A computer plays whole files only.
+        val computer = playback.playerState.value.audioOutput.type == AudioOutputType.COMPUTER
+        if (computer || settings.settings.first().onlineMixLossless) return@withContext prepare(track, onProgress)
+        cached(OnlineSongs.fileFor(context.cacheDir, track.videoId), track)?.let { return@withContext PrepareOutcome.Ready(it) }
+        val target = OnlineSongs.fileFor(context.cacheDir, track.videoId, "m4a")
+        cachedM4a(target, track)?.let { return@withContext PrepareOutcome.Ready(it) }
+        held()?.let { return@withContext it }
+        val asked = SystemClock.elapsedRealtime()
+        fetches.start(track, target.path, onProgress).also {
+            DiagnosticsLog.line("ONLINE_MIX", "start video=${track.videoId} outcome=${it.javaClass.simpleName} ms=${SystemClock.elapsedRealtime() - asked}")
+        }
+    }
+
+    override suspend fun prepareAhead(track: CatalogTrack) {
+        if (context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered != false) return
+        // A FLAC is ten times the size: not for a song that may never be played.
+        if (settings.settings.first().onlineMixLossless) return
+        prepare(track) {}
+    }
+
     /** The song straight from YouTube: its own yt-dlp process, so the user's downloads and this one never wait for each other. */
-    private suspend fun fromYouTube(target: File, track: CatalogTrack, onProgress: (Float?) -> Unit): PrepareOutcome {
-        val recommended = fromVideo(track.videoId, target, track, onProgress)
+    private suspend fun fromYouTube(target: File, fetch: OnlineFetches.Fetch): PrepareOutcome {
+        val track = fetch.track
+        val recommended = fromVideo(track.videoId, target, fetch)
         if (recommended !is PrepareOutcome.NotAvailable) return recommended
         // YouTube Music's own video can't be had: the same recording on ordinary YouTube.
         val other = try {
@@ -168,11 +203,18 @@ class OnlineMixPreparer @Inject constructor(
         } catch (e: HarmonyDownloadException) {
             return YouTubeAudio.mixOutcome(e.technicalDetails.orEmpty())
         } ?: return recommended
-        return fromVideo(other.id, target, track, onProgress)
+        return fromVideo(other.id, target, fetch)
     }
 
-    private suspend fun fromVideo(videoId: String, target: File, track: CatalogTrack, onProgress: (Float?) -> Unit): PrepareOutcome = try {
-        downloads.prepareYouTubeM4a(track, videoId, onProgress) { file, durationMs ->
+    private suspend fun fromVideo(videoId: String, target: File, fetch: OnlineFetches.Fetch): PrepareOutcome = try {
+        val track = fetch.track
+        fetch.workDir = downloads.mixWorkDir(videoId)
+        downloads.prepareYouTubeM4a(
+            track, videoId,
+            onProgress = { p -> fetch.listeners.forEach { it(p) } },
+            onWhole = { fetch.stream.whole = it },
+            keepSource = { fetch.played },
+        ) { file, durationMs ->
             if (!OnlineSourceMatch.lengthAgrees(durationMs, track.durationMs)) {
                 return@prepareYouTubeM4a PrepareOutcome.RejectedAudio("length differs by ${abs(durationMs - (track.durationMs ?: 0)) / 1000} s")
             }
@@ -254,6 +296,7 @@ class OnlineMixPreparer @Inject constructor(
         playback.playerState.value.queue.mapNotNullTo(HashSet()) { OnlineSongs.keyOf(it.uri)?.let(OnlineSongs::videoIdOf) }
             .apply {
                 addAll(inFlight)
+                addAll(fetches.videoIds)
                 // Ready tracks can wait outside the playback queue until the next top-up.
                 for (candidate in feed.get().state.value.candidates) {
                     if (candidate.stage == CandidateStage.READY) add(candidate.videoId)

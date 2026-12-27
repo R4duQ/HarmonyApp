@@ -115,6 +115,15 @@ sealed interface ReadyPick {
 fun interface CandidatePreparer {
     suspend fun prepare(track: CatalogTrack, onProgress: (Float?) -> Unit): PrepareOutcome
 
+    /**
+     * [prepare], but answered as soon as [track] can start: the player gets the rest while it plays,
+     * and the file is at the answer's path only once it is whole.
+     */
+    suspend fun start(track: CatalogTrack, onProgress: (Float?) -> Unit = {}): PrepareOutcome = prepare(track, onProgress)
+
+    /** [prepare] for a song nobody asked for yet: only where the connection isn't paid for by the megabyte. */
+    suspend fun prepareAhead(track: CatalogTrack) {}
+
     /** Gets the tools ready ahead, so the first song doesn't wait for them. Never throws for a failure: [prepare] tries again. */
     suspend fun warmUp() {}
 }

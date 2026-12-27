@@ -108,7 +108,7 @@ fun OnlineScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     LifecycleResumeEffect(viewModel) {
-        viewModel.refresh()
+        viewModel.onShown()
         onPauseOrDispose {}
     }
     val actions = remember(viewModel) {
@@ -173,7 +173,7 @@ fun OnlineContent(
                     SongRow(OnlineSongs.keyOf(song.uri)?.let(OnlineSongs::videoIdOf), song.title, song.artist, hPad) { actions.onPlayReady(song) }
                 }
             }
-            return@LazyColumn
+            if (!state.weak) return@LazyColumn
         }
 
         item("search") { SearchField(state.query, actions, Modifier.padding(horizontal = hPad).padding(bottom = 8.dp).fillMaxWidth()) }
@@ -188,7 +188,7 @@ fun OnlineContent(
         val status = when {
             state.loading && (tracks.isEmpty() || state.query.isNotBlank()) -> R.string.online_loading
             state.message != null && state.messageFor == null -> state.message
-            tracks.isEmpty() && !picking -> R.string.online_start
+            tracks.isEmpty() && !picking && !state.weak -> R.string.online_start
             else -> null
         }
         if (status != null) {
@@ -244,9 +244,16 @@ private fun OfflineCard(state: OnlineHomeState, actions: OnlineActions, modifier
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Icon(Icons.Rounded.CloudOff, null, tint = r.amberText, modifier = Modifier.size(28.dp))
                 Column(Modifier.weight(1f).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
-                    Text(stringResource(R.string.online_no_internet), style = RoomType.nameM, color = r.ink)
+                    Text(stringResource(if (state.weak) R.string.online_weak_internet else R.string.online_no_internet), style = RoomType.nameM, color = r.ink)
                     Text(
-                        stringResource(if (state.ready.isEmpty()) R.string.online_no_internet_empty else R.string.online_no_internet_body),
+                        stringResource(
+                            when {
+                                state.weak && state.ready.isEmpty() -> R.string.online_weak_internet_empty
+                                state.weak -> R.string.online_weak_internet_body
+                                state.ready.isEmpty() -> R.string.online_no_internet_empty
+                                else -> R.string.online_no_internet_body
+                            },
+                        ),
                         style = RoomType.bodySmall, color = r.muted,
                     )
                 }

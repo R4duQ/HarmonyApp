@@ -17,6 +17,7 @@ import com.harmony.domain.online.PrepareOutcome
 import com.harmony.domain.playback.KeepStatus
 import com.harmony.domain.playback.OnlineSongKeeper
 import com.harmony.domain.playback.OnlineSongs
+import com.harmony.domain.playback.OnlineStreams
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -92,6 +93,8 @@ class OnlineSongKeeperImpl @Inject constructor(
         // Outside the lock: a FLAC download takes a while, and plays to the end are counted under it.
         run {
             try {
+                // Saved while it still downloads: the whole file.
+                OnlineStreams.settle(OnlineSongs.fileFor(context.cacheDir, videoId, "m4a").path)
                 findLossless(videoId, song)
                 val saved = lock.withLock { copyIntoLibrary(videoId, song) }
                 // Saved either way: a song the library hasn't listed yet is still kept, never copied twice.

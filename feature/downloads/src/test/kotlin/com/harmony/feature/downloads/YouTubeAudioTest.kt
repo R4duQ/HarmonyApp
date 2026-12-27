@@ -97,6 +97,14 @@ class YouTubeAudioTest {
     }
 
     @Test
+    fun `yt-dlp is updated for a new protocol, not for a bad connection`() {
+        assertEquals(true, YouTubeAudio.needsUpdate("ERROR: unable to download video data: HTTP Error 403: Forbidden"))
+        assertEquals(false, YouTubeAudio.needsUpdate("ERROR: unable to download video data: <urlopen error [Errno 7] No address associated with hostname>"))
+        assertEquals(false, YouTubeAudio.needsUpdate("ERROR: unable to download video data: The read operation timed out"))
+        assertEquals(false, YouTubeAudio.needsUpdate("ERROR: Private video"))
+    }
+
+    @Test
     fun `a failed mix song is dropped, retried or makes the whole mix wait`() {
         fun outcome(text: String) = YouTubeAudio.mixOutcome(text)
         assertEquals(true, outcome("ERROR: Private video. Sign in if you've been granted access") is PrepareOutcome.NotAvailable)

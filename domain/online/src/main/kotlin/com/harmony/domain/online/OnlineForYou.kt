@@ -1,6 +1,10 @@
 package com.harmony.domain.online
 
 import com.harmony.domain.library.discovery.TrackIdentity
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 
 /** A song the person listened to; [videoId] when it came from YouTube Music itself. With no title, any song by [artist]: one they picked. */
 data class ListenedSong(val title: String, val artist: String, val videoId: String? = null)
@@ -24,28 +28,47 @@ class OnlineForYou(private val catalog: OnlineCatalog, private val clock: () -> 
 
     @Volatile private var last: Answer? = null
 
-    /** [listened], newest first. Empty when there is nothing to go by. */
-    suspend fun recommend(listened: List<ListenedSong>): CatalogResult<ForYou> {
+    /**
+     * [listened], newest first. Empty when there is nothing to go by. The radios are asked for together;
+     * when one comes before the others, [onFirst] gets what it alone gives.
+     */
+    suspend fun recommend(listened: List<ListenedSong>, onFirst: (ForYou) -> Unit = {}): CatalogResult<ForYou> {
         val songs = listened.filter { it.title.isNotBlank() || it.artist.isNotBlank() }.distinctBy { key(it.artist, it.title) }
         // Different artists first: an album played through is one place to start from, not all of them.
         val seeds = (songs.distinctBy { TrackIdentity.normalize(it.artist) } + songs).distinct().take(SEEDS)
         if (seeds.isEmpty()) return CatalogResult.Ok(ForYou(emptyList()))
         last?.takeIf { it.seeds == seeds && clock() - it.at < TTL_MS }?.let { return CatalogResult.Ok(it.picks) }
 
-        var failure: CatalogFailure? = null
-        var because: String? = null
-        val radios = seeds.mapNotNull { seed ->
-            val id = seed.videoId ?: when (val found = catalog.searchSongs("${seed.artist} ${seed.title}".trim(), 5)) {
-                is CatalogResult.Ok -> found.value.firstOrNull { it.kind == CatalogKind.SONG && sameSong(it, seed) }?.videoId
-                is CatalogResult.Failed -> { failure = found.failure; null }
-            } ?: return@mapNotNull null
-            when (val radio = catalog.radio(id)) {
-                is CatalogResult.Ok -> radio.value.also { if (because == null && it.isNotEmpty()) because = seed.artist }.let { ArtistMix(seed.artist, it) }
-                is CatalogResult.Failed -> { failure = radio.failure; null }
+        val answers = coroutineScope {
+            val asked = seeds.map { async { radioOf(it) } }
+            if (asked.size > 1) {
+                val first = select { asked.forEach { answer -> answer.onAwait { it } } }.valueOrNull()
+                if (first != null && first.tracks.isNotEmpty() && asked.any { !it.isCompleted }) onFirst(picks(listOf(first), listened))
             }
+            asked.awaitAll()
         }
+        val failure = answers.firstNotNullOfOrNull { (it as? CatalogResult.Failed)?.failure }
+        val radios = answers.mapNotNull { it.valueOrNull() }
         if (radios.isEmpty()) return failure?.let { CatalogResult.Failed(it) } ?: CatalogResult.Ok(ForYou(emptyList()))
+        val picks = picks(radios, listened)
+        // A half answer is shown, and asked for again next time.
+        if (failure == null) last = Answer(seeds, clock(), picks)
+        return CatalogResult.Ok(picks)
+    }
 
+    /** The radio of [seed]; null when the catalog doesn't have the song. */
+    private suspend fun radioOf(seed: ListenedSong): CatalogResult<ArtistMix?> {
+        val id = seed.videoId ?: when (val found = catalog.searchSongs("${seed.artist} ${seed.title}".trim(), 5)) {
+            is CatalogResult.Ok -> found.value.firstOrNull { it.kind == CatalogKind.SONG && sameSong(it, seed) }?.videoId
+            is CatalogResult.Failed -> return found
+        } ?: return CatalogResult.Ok(null)
+        return when (val radio = catalog.radio(id)) {
+            is CatalogResult.Ok -> CatalogResult.Ok(ArtistMix(seed.artist, radio.value))
+            is CatalogResult.Failed -> radio
+        }
+    }
+
+    private fun picks(radios: List<ArtistMix>, listened: List<ListenedSong>): ForYou {
         val heard = listened.mapTo(HashSet()) { key(it.artist, it.title) }
         val perArtist = HashMap<String, Int>()
         val tracks = (0 until radios.maxOf { it.tracks.size }).flatMap { i -> radios.mapNotNull { it.tracks.getOrNull(i) } }
@@ -57,10 +80,7 @@ class OnlineForYou(private val catalog: OnlineCatalog, private val clock: () -> 
         val mixes = radios.filter { it.artist.isNotBlank() }.groupBy { TrackIdentity.normalize(it.artist) }.values.map { same ->
             ArtistMix(same.first().artist, same.flatMap { it.tracks }.filter { it.kind == CatalogKind.SONG && it.playable != false && shown.add(key(it)) })
         }.filter { it.tracks.isNotEmpty() }
-        val picks = ForYou(tracks, because?.takeIf { it.isNotBlank() }, mixes)
-        // A half answer is shown, and asked for again next time.
-        if (failure == null) last = Answer(seeds, clock(), picks)
-        return CatalogResult.Ok(picks)
+        return ForYou(tracks, radios.firstOrNull { it.tracks.isNotEmpty() }?.artist?.takeIf { it.isNotBlank() }, mixes)
     }
 
     private fun sameSong(track: CatalogTrack, seed: ListenedSong): Boolean {

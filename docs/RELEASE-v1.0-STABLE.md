@@ -4,6 +4,20 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 237 — Online on a weak connection
+
+Everything from build 236, plus, for online music on the phone:
+
+- **Songs start while they download**, instead of after the whole file. You can skip ahead to a
+  part that has not arrived yet.
+- **A drop no longer starts over**: the download goes on from where it stopped, and the song
+  being played waits for the connection for about two and a half minutes.
+- **The song you tap goes first**; the ones prepared in the background wait for it.
+- **The Online page opens at once** with your last recommendations, then refreshes. On a weak
+  connection it says so, puts the songs that are ready on top and tries again by itself.
+- On Wi-Fi, the first recommendation is prepared ahead (about 3 MB).
+- With lossless online mixes, or when playing on a computer, a song still waits for its whole file.
+
 ## Build 236 — a quicker Add page
 
 Everything from build 235, plus, on the phone:

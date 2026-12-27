@@ -1,5 +1,7 @@
 package com.harmony.domain.online
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -40,7 +42,7 @@ class OnlineForYouTest {
         assertEquals(listOf("b1", "a1", "b3"), tracks.map { it.videoId })
         // The same listening asks once.
         forYou.recommend(listOf(a, b))
-        assertEquals(listOf("a", "Bo Two", "b"), catalog.asked)
+        assertEquals(listOf("Bo Two", "a", "b"), catalog.asked.sorted())
     }
 
     @Test fun whatQuickPicksHaveNoRoomForMakesAMixForEachArtist() = runTest {
@@ -64,6 +66,24 @@ class OnlineForYouTest {
         assertEquals("Bo", picks.because)
         assertEquals(listOf("b1"), picks.tracks.map { it.videoId })
         assertEquals(listOf("Bo", "b"), catalog.asked)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun onASlowConnectionTheRadiosComeTogetherAndTheFirstIsShown() = runTest {
+        val waits = mapOf("a" to 5_000L, "b" to 2_000L, "c" to 6_000L)
+        val slow = object : OnlineCatalog {
+            override suspend fun searchSongs(query: String, limit: Int) = CatalogResult.Ok(emptyList<CatalogTrack>())
+            override suspend fun radio(videoId: String, limit: Int): CatalogResult<List<CatalogTrack>> {
+                delay(waits.getValue(videoId)); return CatalogResult.Ok(listOf(track("$videoId-1", "Song $videoId", "By $videoId")))
+            }
+        }
+        val listened = listOf(ListenedSong("One", "Ana", "a"), ListenedSong("Two", "Bo", "b"), ListenedSong("Three", "Cy", "c"))
+        val shown = mutableListOf<Pair<Long, ForYou>>()
+        val all = OnlineForYou(slow).recommend(listened) { shown += currentTime to it }.valueOrNull()!!
+        assertEquals("the slowest one, not all of them in turn", 6_000L, currentTime)
+        assertEquals(listOf(2_000L to "Bo"), shown.map { it.first to it.second.because })
+        assertEquals("in the order listened to", listOf("a-1", "b-1", "c-1"), all.tracks.map { it.videoId })
+        assertEquals("Ana", all.because)
     }
 
     @Test fun offlineIsSaidOnlyWhenNothingCame() = runTest {

@@ -83,6 +83,14 @@ class OnlineInteractionTest {
         assertEquals(listOf("ready-Paper Moon", "ready-Low Tide", "retry"), log)
     }
 
+    @Test fun onAWeakConnectionThePageStaysUnderWhatIsOnThePhone() {
+        show(feed.copy(offline = true, weak = true, ready = listOf(readySong("ggggggggggg", "Cobalt", "Kid Meridian"))))
+        rule.onNodeWithText("Weak internet").assertExists()
+        rule.onNodeWithText("Cobalt").performClick()
+        scrollTo("Quick picks")
+        assertEquals(listOf("ready-Cobalt"), log)
+    }
+
     private val feed = OnlineHomeState(
         enabled = true, recommended = songs, because = "Mira Sol",
         mixes = listOf(ArtistMix("Mira Sol", listOf(onlineTrack("mmmmmmmmmmm", "Harbour", "Juno Park")))),
