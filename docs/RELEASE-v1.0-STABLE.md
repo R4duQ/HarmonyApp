@@ -4,6 +4,13 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 238 — a shorter hold on the vinyl
+
+Everything from build 237, plus, in Now Playing:
+
+- **Hold the vinyl for 0.7 seconds** to scrub, instead of a full second. A quick tap still plays
+  or pauses, and letting go early still does nothing.
+
 ## Build 237 — Online on a weak connection
 
 Everything from build 236, plus, for online music on the phone:

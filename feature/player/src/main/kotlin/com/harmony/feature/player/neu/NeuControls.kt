@@ -1494,7 +1494,7 @@ private const val ARC_START_RAD = (-74.0 * PI / 180.0).toFloat()
 private const val ARC_SPAN_RAD = (148.0 * PI / 180.0).toFloat()
 
 /** Steady hold duration on the exposed vinyl required to arm time scrubbing. */
-private const val VINYL_HOLD_TO_SCRUB_MS = 1_000L
+private const val VINYL_HOLD_TO_SCRUB_MS = 700L
 
 /** Short dead-zone before showing the charging arc so casual taps/swipes stay clean. */
 private const val VINYL_HOLD_HINT_DELAY_MS = 120L
@@ -1502,7 +1502,7 @@ private const val VINYL_HOLD_HINT_DELAY_MS = 120L
 /**
  * The 2.5D album sleeve with the grooved vinyl peeking out behind it.
  * When [onScrub] and [onScrubFinished] are provided, holding steady on the
- * exposed right-side vinyl for 1 second ([VINYL_HOLD_TO_SCRUB_MS]) arms
+ * exposed right-side vinyl for 0.7 seconds ([VINYL_HOLD_TO_SCRUB_MS]) arms
  * full-track scrubbing (0% → 100%), blooming 21 radial tick marks, ephemeral
  * endpoint labels, a luminous thumb orb, dynamic spin inertia, real haptics,
  * and a floating Seek HUD pill. Quick taps and swipes anywhere pass straight

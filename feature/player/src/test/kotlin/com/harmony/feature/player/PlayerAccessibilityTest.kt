@@ -585,7 +585,7 @@ class PlayerAccessibilityTest {
         val cover = rule.onNodeWithContentDescription("Cover of ${song.album}")
 
         val vinyl = rule.onNodeWithContentDescription("Playback position")
-        vinyl.performTouchInput { down(Offset(right * 0.72f, centerY)); advanceEventTime(800); up() }
+        vinyl.performTouchInput { down(Offset(right * 0.72f, centerY)); advanceEventTime(600); up() }
         rule.mainClock.advanceTimeBy(500)
         assertEquals("A hold let go early must not pause", 0, toggled)
         assertTrue(commits.isEmpty())
