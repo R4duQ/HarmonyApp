@@ -88,7 +88,7 @@ The latest source on `main` includes Android build 223 and a new audio and visua
     <td valign="top">
       <img src="docs/media/features/discover.svg" width="44" height="44" alt=""><br>
       <b>Discover &amp; grow your library</b>
-      <p>Get recommendations based on your music, preview songs, create playlists and recognise a song around you. Optional SpotiFLAC, Soulseek and YouTube tools help you add tracks and albums you are entitled to keep.</p>
+      <p>Get online recommendations based on your music, create playlists and recognise a song around you. Optional SpotiFLAC, Soulseek and YouTube tools help you add tracks and albums you are entitled to keep.</p>
     </td>
     <td valign="top">
       <img src="docs/media/features/connect.svg" width="44" height="44" alt=""><br>

@@ -40,7 +40,6 @@ fun HomeScreen(
     onOpenAlbum: (Long) -> Unit = {},
     onOpenPlaylist: (Long) -> Unit = {},
     onOpenSmart: (SmartPlaylistType) -> Unit = {},
-    onOpenDiscover: () -> Unit = {},
     onOpenAdd: () -> Unit = {},
     onOpenLibrary: () -> Unit = {},
     onApplyMood: (MoodFilter) -> Unit = {},
@@ -68,7 +67,6 @@ fun HomeScreen(
             onOpenAlbum = onOpenAlbum,
             onOpenSmart = onOpenSmart,
             onOpenPlaylist = onOpenPlaylist,
-            onOpenDiscover = onOpenDiscover,
             onOpenAdd = onOpenAdd,
             onOpenLibrary = onOpenLibrary,
             onMood = onApplyMood,
@@ -88,7 +86,6 @@ fun HomeScreen(
             onPlayRecent = viewModel::playRecent,
             onOpenSmart = { nav.value.onOpenSmart(it) },
             onOpenPlaylist = { nav.value.onOpenPlaylist(it) },
-            onOpenDiscover = { nav.value.onOpenDiscover() },
             onOpenAdd = { nav.value.onOpenAdd() },
             onOpenLibrary = { nav.value.onOpenLibrary() },
         )

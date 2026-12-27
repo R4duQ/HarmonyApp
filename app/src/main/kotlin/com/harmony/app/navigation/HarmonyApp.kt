@@ -1,5 +1,6 @@
 package com.harmony.app.navigation
 
+import com.harmony.feature.downloads.GetMusicMode
 import androidx.compose.foundation.background
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawBehind
@@ -64,8 +65,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.harmony.feature.discover.navigation.DiscoverRoute
-import com.harmony.feature.discover.ui.DiscoverScreen
 import com.harmony.feature.equalizer.EqualizerScreen
 import com.harmony.feature.home.HomeScreen
 import com.harmony.feature.home.OnlineScreen
@@ -73,7 +72,6 @@ import com.harmony.feature.downloads.DownloadsScreen
 import com.harmony.feature.downloads.AlbumDownloadScreen
 import com.harmony.feature.library.LibraryActionsHost
 import com.harmony.feature.library.LibraryActionsViewModel
-import com.harmony.feature.discover.provider.ShflAlbumCatalog
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.harmony.feature.downloads.SpotifyPlaylistTransferScreen
 import com.harmony.feature.library.AlbumDetailScreen
@@ -107,14 +105,12 @@ object Routes {
     const val EQUALIZER = "equalizer"
     const val HOME = "home"
     const val ONLINE = "online"
-    /** Owned by :feature:discover so the route string lives with the screen. */
-    const val DISCOVER = DiscoverRoute.ROUTE
     /** The download sources page; Add hands it a search as `downloads?q=…`. */
     const val DOWNLOADS = "downloads"
-    const val DOWNLOADS_PATTERN = "downloads?q={q}"
+    const val DOWNLOADS_PATTERN = "downloads?q={q}&mode={mode}"
     /** Every way music comes in: one search and four doors. */
     const val ADD = "add"
-    const val ALBUM_DOWNLOAD = "album_download/{discoverId}"
+    const val ALBUM_DOWNLOAD = "album_download/{downloadId}"
     const val SPOTIFY_TRANSFER = "spotify_playlist_transfer"
     const val SETTINGS = "settings"
     const val NOW_PLAYING = "now_playing"
@@ -180,7 +176,6 @@ fun HarmonyApp(
     playlistVerificationReturnSignal: Int = 0,
     spotifyAuthorizationReturnSignal: Int = 0,
     albumVerificationReturnSignal: Int = 0,
-    discoveryVerificationReturnSignal: Int = 0,
 ) {
     val libraryActions: LibraryActionsViewModel = hiltViewModel()
     val player: PlayerViewModel = hiltViewModel()
@@ -211,7 +206,7 @@ fun HarmonyApp(
         label = "rail-space",
     )
 
-    // Discover's "Search my library" and Identify's "In your library" hand a
+    // Identify's "In your library" hands a
     // search to Library as counters, so Library's route and saved state stay
     // as they were; see LibraryScreen.
     var librarySearchSignal by rememberSaveable { mutableIntStateOf(0) }
@@ -255,9 +250,6 @@ fun HarmonyApp(
     }
     LaunchedEffect(albumVerificationReturnSignal) {
         if (albumVerificationReturnSignal > 0 && currentRoute != Routes.ALBUM_DOWNLOAD) open(Routes.DOWNLOADS)
-    }
-    LaunchedEffect(discoveryVerificationReturnSignal) {
-        if (discoveryVerificationReturnSignal > 0 && currentRoute != Routes.DISCOVER) open(Routes.DISCOVER)
     }
 
     // Under the status bar: the page's ground, or Now Playing's own as it rises.
@@ -304,7 +296,6 @@ fun HarmonyApp(
                         onOpenAlbum = { navController.navigate("album/$it") },
                         onOpenPlaylist = { navController.navigate("playlist/$it") },
                         onOpenSmart = { navController.navigate("smart_playlist/${it.name}") },
-                        onOpenDiscover = { open(Routes.DISCOVER) },
                         onOpenAdd = { goTo(Routes.ADD) },
                         onOpenLibrary = { librarySearchResetSignal++; goTo(Routes.LIBRARY) },
                         // Applied before Listen starts the mix, so the first song fits the mood.
@@ -338,22 +329,15 @@ fun HarmonyApp(
                     AddScreen(
                         actions = AddActions(
                             onSearch = { q -> open("downloads?q=${android.net.Uri.encode(q)}") },
+                            onOpen = { mode, q ->
+                                open("downloads?mode=$mode" + if (q.isEmpty()) "" else "&q=${android.net.Uri.encode(q)}")
+                            },
                             onIdentify = { open(Routes.RECOGNIZE) },
                             onSpotify = { open(Routes.SPOTIFY_TRANSFER) },
-                            onDiscover = { open(Routes.DISCOVER) },
                             onComputer = { open(Routes.NOW_PLAYING_PLAY_ON) },
                         ),
                         contentPadding = PaddingValues(bottom = chromeHeight),
                         topActions = topActions,
-                    )
-                }
-                page(Routes.DISCOVER, wideMaxWidth = TabletPageMaxWidth) {
-                    DiscoverScreen(
-                        onOpenPlaylists = { librarySearchResetSignal++; goTo(Routes.LIBRARY) },
-                        // The playlist Discover just saved opens over Discover; Back returns to the flow.
-                        onOpenPlaylist = { navController.navigate("playlist/$it") },
-                        downloadPanel = { batch -> com.harmony.feature.downloads.DiscoveryDownloadPanel(batch,
-                            onOpenDownloads = { open(Routes.DOWNLOADS) }) },
                     )
                 }
                 page(
@@ -409,28 +393,28 @@ fun HarmonyApp(
                 }
                 page(
                     Routes.DOWNLOADS_PATTERN,
-                    arguments = listOf(navArgument("q") { type = NavType.StringType; nullable = true; defaultValue = null }),
+                    arguments = listOf("q", "mode").map { navArgument(it) { type = NavType.StringType; nullable = true; defaultValue = null } },
                     wideMaxWidth = TabletPageMaxWidth,
                 ) { entry ->
                     DownloadsScreen(
                         onOpenAlbum = { if (it.isNotBlank()) open("album_download/${android.net.Uri.encode(it)}") },
                         onOpenRecognize = { open(Routes.RECOGNIZE) },
                         initialQuery = entry.arguments?.getString("q"),
+                        initialMode = entry.arguments?.getString("mode")?.let { m -> GetMusicMode.entries.firstOrNull { it.name == m } },
                         onBack = { navController.popIfCurrent(entry) },
                         onOpenSettings = { open(Routes.SETTINGS) },
                     )
                 }
                 page(
                     Routes.ALBUM_DOWNLOAD,
-                    arguments = listOf(navArgument("discoverId") { type = NavType.StringType }),
+                    arguments = listOf(navArgument("downloadId") { type = NavType.StringType }),
                     wideMaxWidth = TabletPageMaxWidth,
                 ) { entry ->
-                    val id = entry.arguments?.getString("discoverId").orEmpty()
-                    val album = ShflAlbumCatalog.albums.firstOrNull { it.id == id }
-                    AlbumDownloadScreen(id, album?.title ?: "Album", album?.artist.orEmpty(),
+                    val id = entry.arguments?.getString("downloadId").orEmpty()
+                    AlbumDownloadScreen(id, "Album", "",
                         onBack = { navController.popIfCurrent(entry) },
                         onOpenDownloads = { open(Routes.DOWNLOADS) },
-                        onReview = libraryActions::openReview, artistAliases = album?.artistAliases.orEmpty())
+                        onReview = libraryActions::openReview)
                 }
                 page(Routes.SETTINGS) { entry ->
                     SettingsScreen(

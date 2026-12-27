@@ -36,7 +36,7 @@ that also makes adding to it painless.
 Not a streaming client. Harmony plays files the listener owns, shows what
 they actually are (codec, bit depth, sample rate, bitrate), shapes them with
 a native Rust equalizer and perceptual "Clarity Live" bands, and builds mixes
-(Smart Shuffle) and discovery playlists from on-device analysis of the
+(Smart Shuffle) from on-device analysis of the
 listener's own library and history, with the reason for every pick shown.
 
 ## Operating Context
@@ -45,7 +45,7 @@ listener's own library and history, with the reason for every pick shown.
   that can link to the phone (shared queue, PC-to-phone transfer).
 - Downloads through configured SpotiFLAC, Soulseek and a YouTube converter;
   Spotify playlist import; song recognition.
-- Long-lived sessions in Downloads and Discover; short glances everywhere
+- Long-lived sessions in Downloads and Online; short glances everywhere
   else.
 
 ## Capabilities and Constraints
@@ -55,8 +55,7 @@ listener's own library and history, with the reason for every pick shown.
 - Library: songs, albums, artists, search, tag editor, FLAC check.
 - Player: Now Playing, queue with play-next, mini player, output device
   picker ("Play on"), Smart Shuffle, waveform seek.
-- Playlists with generated covers; Discover in three steps (Preferences,
-  Songs, Playlist) with previews; Downloads (albums and tracks); Equalizer
+- Playlists with generated covers; online recommendations; Downloads (albums and tracks); Equalizer
   (graphic, Winamp-style, Clarity Live); Settings.
 - Navigation: Listen · Online · Library · Add, with Activity, Sound and Settings in
   every top bar (docs/redesign/05-screens-and-flows.md).

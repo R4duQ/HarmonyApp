@@ -28,8 +28,6 @@
     <string name="listen_smart_low_energy">Low energy</string>
     <string name="listen_your_playlists">Your playlists</string>
     <string name="listen_see_all">See all</string>
-    <string name="listen_new_for_you">New for you</string>
-    <string name="listen_new_for_you_body">Taste rounds and playlists built from what you love.</string>
     <string name="listen_now_playing">Now playing</string>
     <string name="listen_paused">Paused</string>
     <string name="listen_pick_up">Pick up where you left off</string>

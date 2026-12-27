@@ -15,20 +15,16 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!--
-      Package visibility (Android 11+) for the Discover screen's browser
-      handoff. Without these, resolving a Custom Tabs provider and the plain
-      ACTION_VIEW fallback can come back empty on devices where the browser
-      is not the system default, and the SHFL links would silently do
-      nothing. Declaring the intents Harmony wants to resolve is the narrow
+      Package visibility (Android 11+) for opening web pages. Without
+      this, resolving ACTION_VIEW can come back empty on devices where the
+      browser is not the system default, and links would silently do
+      nothing. Declaring the intent Harmony wants to resolve is the narrow
       alternative to QUERY_ALL_PACKAGES, which this app does not request.
     -->
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
-        </intent>
-        <intent>
-            <action android:name="android.support.customtabs.action.CustomTabsService" />
         </intent>
     </queries>
 

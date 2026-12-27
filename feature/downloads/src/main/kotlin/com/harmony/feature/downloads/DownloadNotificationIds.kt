@@ -7,7 +7,6 @@ package com.harmony.feature.downloads
 internal object DownloadNotificationIds {
     const val ALBUM = 7_846
     const val QUEUE = 7_847
-    const val DISCOVERY = 7_848
     const val TRANSFER = 7_901
 
     /** Transfer results take ids from here up, one per offer. */
@@ -16,5 +15,5 @@ internal object DownloadNotificationIds {
 
     fun transferResult(offerId: String): Int = TRANSFER_RESULT_BASE + (offerId.hashCode() and (TRANSFER_RESULT_SPAN - 1))
 
-    val fixed: List<Int> = listOf(ALBUM, QUEUE, DISCOVERY, TRANSFER)
+    val fixed: List<Int> = listOf(ALBUM, QUEUE, TRANSFER)
 }

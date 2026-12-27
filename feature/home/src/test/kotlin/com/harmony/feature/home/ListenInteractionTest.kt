@@ -39,7 +39,6 @@ class ListenInteractionTest {
         onMood = { log += "mood-$it" },
         onOpenSmart = { log += "smart-$it" },
         onOpenAdd = { log += "add" },
-        onOpenDiscover = { log += "discover" },
     )
 
     private fun show(state: HomeUiState) {

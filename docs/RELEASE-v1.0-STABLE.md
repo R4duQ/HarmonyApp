@@ -4,6 +4,18 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 236 — a quicker Add page
+
+Everything from build 235, plus, on the phone:
+
+- **Songs, Albums and YouTube link** open straight from Add, ready for typing. Whatever is
+  already in the search bar goes along.
+- **A search button** in the bar, so Enter is no longer the only way.
+- A search from Add no longer lands in the YouTube converter because it was used last.
+- **Discover is gone**, with its "New for you" card: the Online page recommends music now.
+  Playlists made with Discover and the songs it downloaded stay. A Discover download that is
+  still unfinished does not continue after the update.
+
 ## Build 235 — Pro equalizer
 
 Everything from build 234, plus, on the Equalizer page:

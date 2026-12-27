@@ -18,7 +18,7 @@ data class InternetState(
         get() = if (secondsUntilReady > 0) {
             "Internet is back. Refreshing in $secondsUntilReady s…"
         } else {
-            "Connect to the internet to use Discover and download music."
+            "Connect to the internet to download music."
         }
 }
 

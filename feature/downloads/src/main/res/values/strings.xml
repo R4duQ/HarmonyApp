@@ -8,8 +8,6 @@
     <string name="add_door_identify_body">Hear it, name it, keep it.</string>
     <string name="add_door_spotify">From Spotify</string>
     <string name="add_door_spotify_body">Bring a playlist over.</string>
-    <string name="add_door_discover">Discover new music</string>
-    <string name="add_door_discover_body">Taste rounds and new playlists.</string>
     <string name="add_door_computer">From your computer</string>
     <string name="add_door_computer_body">Pair, share a queue, receive files.</string>
     <string name="add_in_progress">In progress</string>
@@ -214,7 +212,7 @@
     <!-- Settings › Adding music › Where music is saved (docs/redesign/11-download-rules.md, R17) -->
     <string name="storage_title">Where music is saved</string>
     <string name="storage_music_label">New music goes to</string>
-    <string name="storage_music_body">Songs, albums, Spotify, Discover, kept songs and files from your computer.</string>
+    <string name="storage_music_body">Songs, albums, Spotify, kept songs and files from your computer.</string>
     <string name="storage_music_lost">Android no longer lets Harmony write here.</string>
     <string name="storage_music_lost_body">Nothing was lost. New downloads wait until you choose a folder.</string>
     <string name="storage_choose">Choose folder</string>

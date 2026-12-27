@@ -1,5 +1,6 @@
 package com.harmony.feature.downloads
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -80,20 +81,33 @@ fun DownloadsScreen(
     onOpenRecognize: () -> Unit = {},
     /** A search typed on Add: run once, with the preferred source, when the page opens. */
     initialQuery: String? = null,
+    /** What Add's Songs, Albums and YouTube link buttons ask for; null leaves the page as it was. */
+    initialMode: GetMusicMode? = null,
     onBack: (() -> Unit)? = null,
     /** Where the folders are chosen now (Settings › Adding music). */
     onOpenSettings: () -> Unit = {},
     viewModel: DownloadsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    // A pasted YouTube link goes to the converter, whichever button carried it (docs/redesign/05 §2.9).
+    val wanted = if (initialQuery != null && looksLikeYouTube(initialQuery)) GetMusicMode.YouTube else initialMode
+    // Kept until the listener picks another mode: the source saved last time loads a moment after the page.
+    var holdMode by rememberSaveable { mutableStateOf(wanted != null) }
+    LaunchedEffect(state.preferredDownloadSource) {
+        val link = state.preferredDownloadSource == DownloadSource.YTCONVERTER
+        if (holdMode && link != (wanted == GetMusicMode.YouTube)) {
+            viewModel.selectPreferredDownloadSource(if (link) DownloadSource.SPOTIFLAC else DownloadSource.YTCONVERTER)
+        }
+    }
     var handedQuery by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(initialQuery) {
         val q = initialQuery?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
-        if (handedQuery == q) return@LaunchedEffect
+        if (handedQuery == q || wanted == GetMusicMode.Albums) return@LaunchedEffect
         handedQuery = q
-        // A pasted YouTube link goes to the converter, anything else to the
-        // preferred source (docs/redesign/05 §2.9).
-        if (looksLikeYouTube(q)) viewModel.selectPreferredDownloadSource(DownloadSource.YTCONVERTER)
+        // Anything but a link is a song: the converter armed last time can't look for it.
+        if (wanted != GetMusicMode.YouTube && viewModel.state.value.preferredDownloadSource == DownloadSource.YTCONVERTER) {
+            viewModel.selectPreferredDownloadSource(DownloadSource.SPOTIFLAC)
+        }
         viewModel.setQuery(q)
         viewModel.searchSelectedSource()
     }
@@ -113,7 +127,7 @@ fun DownloadsScreen(
 
     // Songs, Albums or a YouTube link. The link mode arms the converter; leaving
     // it goes back to the source the listener had before.
-    var albumsMode by rememberSaveable { mutableStateOf(false) }
+    var albumsMode by rememberSaveable { mutableStateOf(wanted == GetMusicMode.Albums) }
     var lastSongSource by rememberSaveable { mutableStateOf(DownloadSource.SPOTIFLAC) }
     if (state.preferredDownloadSource != DownloadSource.YTCONVERTER) lastSongSource = state.preferredDownloadSource
     val mode = when {
@@ -161,63 +175,69 @@ fun DownloadsScreen(
             androidx.compose.ui.res.stringResource(R.string.get_title),
             onBack = onBack,
         )
-        GetMusicBody(
-            state = state,
-            mode = mode,
-            onMode = { next ->
-                when (next) {
-                    GetMusicMode.YouTube -> viewModel.selectPreferredDownloadSource(DownloadSource.YTCONVERTER)
-                    else -> {
-                        albumsMode = next == GetMusicMode.Albums
-                        if (state.preferredDownloadSource == DownloadSource.YTCONVERTER) {
-                            viewModel.selectPreferredDownloadSource(lastSongSource)
+        // Opened by a button with nothing typed yet: the next thing is typing.
+        var opensTyping by rememberSaveable { mutableStateOf(initialMode != null && initialQuery.isNullOrBlank()) }
+        CompositionLocalProvider(LocalOpensTyping provides { (opensTyping && mode == wanted).also { if (it) opensTyping = false } }) {
+            GetMusicBody(
+                state = state,
+                mode = mode,
+                onMode = { next ->
+                    holdMode = false
+                    when (next) {
+                        GetMusicMode.YouTube -> viewModel.selectPreferredDownloadSource(DownloadSource.YTCONVERTER)
+                        else -> {
+                            albumsMode = next == GetMusicMode.Albums
+                            if (state.preferredDownloadSource == DownloadSource.YTCONVERTER) {
+                                viewModel.selectPreferredDownloadSource(lastSongSource)
+                            }
                         }
                     }
-                }
-            },
-            actions = actions,
-            soulseek = {
-                SoulseekSongs(
-                    state, actions,
-                    SoulseekActions(
-                        onUsername = viewModel::setSoulseekUsername,
-                        onPassword = viewModel::setSoulseekPassword,
-                        onConnect = viewModel::connectSoulseek,
-                        onDisconnect = viewModel::disconnectSoulseek,
-                        onSearchMode = viewModel::setSoulseekSearchMode,
-                        onFormat = viewModel::setSoulseekFormatPreference,
-                        onOnlyFreeSlots = viewModel::setSoulseekOnlyFreeSlots,
-                        onGet = viewModel::downloadSoulseek,
-                        onGetBest = viewModel::downloadBestSoulseek,
-                        onCancel = viewModel::cancelSoulseekDownload,
-                        onOpenFolders = onOpenSettings,
-                    ),
-                )
-            },
-            albums = {
-                val soulseekArmed = state.preferredDownloadSource == DownloadSource.SOULSEEK
-                val soulseekReady = state.soulseekConnection.status == SoulseekConnectionStatus.CONNECTED
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    if (soulseekArmed && !soulseekReady) {
-                        SoulseekSignIn(state, SoulseekActions(
+                },
+                actions = actions,
+                soulseek = {
+                    SoulseekSongs(
+                        state, actions,
+                        SoulseekActions(
                             onUsername = viewModel::setSoulseekUsername,
                             onPassword = viewModel::setSoulseekPassword,
                             onConnect = viewModel::connectSoulseek,
-                        ))
-                    } else {
-                        AlbumSearchSection(
-                            source = state.preferredDownloadSource,
-                            format = if (soulseekArmed) {
-                                if (state.soulseekFormatPreference.preferredExtension == "mp3") SpotiFlacOutputFormat.MP3_320
-                                else SpotiFlacOutputFormat.FLAC_LOSSLESS
-                            } else state.spotiFlacOutputFormat,
-                            onOpenAlbum = onOpenAlbum,
-                        )
+                            onDisconnect = viewModel::disconnectSoulseek,
+                            onSearchMode = viewModel::setSoulseekSearchMode,
+                            onFormat = viewModel::setSoulseekFormatPreference,
+                            onOnlyFreeSlots = viewModel::setSoulseekOnlyFreeSlots,
+                            onGet = viewModel::downloadSoulseek,
+                            onGetBest = viewModel::downloadBestSoulseek,
+                            onCancel = viewModel::cancelSoulseekDownload,
+                            onOpenFolders = onOpenSettings,
+                        ),
+                    )
+                },
+                albums = {
+                    val soulseekArmed = state.preferredDownloadSource == DownloadSource.SOULSEEK
+                    val soulseekReady = state.soulseekConnection.status == SoulseekConnectionStatus.CONNECTED
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        if (soulseekArmed && !soulseekReady) {
+                            SoulseekSignIn(state, SoulseekActions(
+                                onUsername = viewModel::setSoulseekUsername,
+                                onPassword = viewModel::setSoulseekPassword,
+                                onConnect = viewModel::connectSoulseek,
+                            ))
+                        } else {
+                            AlbumSearchSection(
+                                source = state.preferredDownloadSource,
+                                format = if (soulseekArmed) {
+                                    if (state.soulseekFormatPreference.preferredExtension == "mp3") SpotiFlacOutputFormat.MP3_320
+                                    else SpotiFlacOutputFormat.FLAC_LOSSLESS
+                                } else state.spotiFlacOutputFormat,
+                                onOpenAlbum = onOpenAlbum,
+                                initialQuery = initialQuery.takeIf { wanted == GetMusicMode.Albums },
+                            )
+                        }
+                        AlbumDownloadsShelf(onOpenAlbum)
                     }
-                    AlbumDownloadsShelf(onOpenAlbum)
-                }
-            },
-        )
+                },
+            )
+        }
     }
 
     if (sourceSheet) {
@@ -233,7 +253,7 @@ fun DownloadsScreen(
         SourceSheet(
             selected = state.selectedDownloadSource,
             onSelect = viewModel::selectPendingDownloadSource,
-            onConfirm = viewModel::confirmDownloadSource,
+            onConfirm = { holdMode = false; viewModel.confirmDownloadSource() },
             onDismiss = viewModel::dismissDownloadSourceSelector,
         )
     }

@@ -8,8 +8,6 @@
     <string name="add_door_identify_body">Ascult-o, afl-o, păstreaz-o.</string>
     <string name="add_door_spotify">Din Spotify</string>
     <string name="add_door_spotify_body">Adu un playlist.</string>
-    <string name="add_door_discover">Descoperă muzică</string>
-    <string name="add_door_discover_body">Runde de gust și playlisturi noi.</string>
     <string name="add_door_computer">De pe calculator</string>
     <string name="add_door_computer_body">Conectează, coadă comună, primește fișiere.</string>
     <string name="add_in_progress">În lucru</string>
@@ -219,7 +217,7 @@
     <!-- Setări › Adăugarea muzicii › Unde se salvează muzica (docs/redesign/11-download-rules.md, R17) -->
     <string name="storage_title">Unde se salvează muzica</string>
     <string name="storage_music_label">Muzica nouă merge în</string>
-    <string name="storage_music_body">Melodii, albume, Spotify, Discover, piese păstrate și fișiere de pe calculator.</string>
+    <string name="storage_music_body">Melodii, albume, Spotify, piese păstrate și fișiere de pe calculator.</string>
     <string name="storage_music_lost">Android nu mai lasă Harmony să scrie aici.</string>
     <string name="storage_music_lost_body">Nu s-a pierdut nimic. Descărcările noi așteaptă până alegi un dosar.</string>
     <string name="storage_choose">Alege dosarul</string>

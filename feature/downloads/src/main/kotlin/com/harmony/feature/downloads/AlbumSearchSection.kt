@@ -1,5 +1,10 @@
 package com.harmony.feature.downloads
 
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -29,6 +34,8 @@ internal fun AlbumSearchSection(
     source: DownloadSource,
     format: SpotiFlacOutputFormat,
     onOpenAlbum: (String) -> Unit,
+    /** Typed on Add for this page: searched once, when it opens. */
+    initialQuery: String? = null,
     viewModel: AlbumSearchViewModel = hiltViewModel(),
     queue: AlbumQueueViewModel = hiltViewModel(),
 ) {
@@ -36,6 +43,13 @@ internal fun AlbumSearchSection(
     val batches by queue.batches.collectAsStateWithLifecycle()
     val r = com.harmony.core.ui.theme.Room
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        var handed by rememberSaveable { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            if (handed || initialQuery.isNullOrBlank()) return@LaunchedEffect
+            handed = true
+            viewModel.setQuery(initialQuery)
+            viewModel.search()
+        }
         GetSearchField(state.query, viewModel::setQuery, viewModel::search,
             androidx.compose.ui.res.stringResource(R.string.albums_search_label), enabled = !state.busy)
         com.harmony.core.ui.room.RoomButton(

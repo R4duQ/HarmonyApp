@@ -12,7 +12,7 @@ android {
 
     defaultConfig {
         applicationId = "com.harmony.app"
-        versionCode = 235
+        versionCode = 236
         versionName = "1.0"
         manifestPlaceholders["harmonyLabel"] = "@string/app_name"
 
@@ -161,7 +161,6 @@ dependencies {
     implementation(projects.feature.equalizer)
     implementation(projects.feature.settings)
     implementation(projects.feature.downloads)
-    implementation(projects.feature.discover)
     implementation(projects.feature.home)
     implementation(projects.data.library)
     implementation(projects.data.analysis)

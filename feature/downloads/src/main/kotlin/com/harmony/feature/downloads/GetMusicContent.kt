@@ -1,5 +1,8 @@
 package com.harmony.feature.downloads
 
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.background
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.border
@@ -166,6 +169,9 @@ internal fun ModeAndSource(
     }
 }
 
+/** Answers true once, to the field the page was opened for: it takes the keyboard at once. */
+internal val LocalOpensTyping = compositionLocalOf { { false } }
+
 /** The search field shared by songs, albums and links. */
 @Composable
 internal fun GetSearchField(
@@ -178,10 +184,13 @@ internal fun GetSearchField(
     enabled: Boolean = true,
 ) {
     val r = Room
+    val focus = remember { FocusRequester() }
+    val opensTyping = LocalOpensTyping.current
+    LaunchedEffect(Unit) { if (enabled && opensTyping()) focus.requestFocus() }
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("get_search"),
+        modifier = modifier.fillMaxWidth().heightIn(min = 56.dp).focusRequester(focus).testTag("get_search"),
         label = { Text(label) },
         leadingIcon = { Icon(leading, contentDescription = null) },
         trailingIcon = {

@@ -26,7 +26,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.History
@@ -85,7 +84,6 @@ class ListenActions(
     val onPlayRecent: (Song) -> Unit = {},
     val onOpenSmart: (SmartPlaylistType) -> Unit = {},
     val onOpenPlaylist: (Long) -> Unit = {},
-    val onOpenDiscover: () -> Unit = {},
     val onOpenAdd: () -> Unit = {},
     val onOpenLibrary: () -> Unit = {},
 )
@@ -295,19 +293,6 @@ fun ListenContent(
             } else {
                 items(state.playlists.take(4), key = { "p${it.id}" }) { playlist ->
                     PlaylistRow(playlist) { actions.onOpenPlaylist(playlist.id) }
-                }
-            }
-        }
-
-        item("discover") {
-            RoomCard(Modifier.padding(horizontal = hPad).fillMaxWidth(), onClick = actions.onOpenDiscover) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.AutoAwesome, null, tint = r.amberText, modifier = Modifier.size(28.dp))
-                    Spacer(Modifier.width(16.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.listen_new_for_you), style = RoomType.nameM, color = r.ink)
-                        Text(stringResource(R.string.listen_new_for_you_body), style = RoomType.bodySmall, color = r.muted)
-                    }
                 }
             }
         }

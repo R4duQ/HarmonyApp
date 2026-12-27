@@ -4336,7 +4336,7 @@ class SpotiFlacDownloadEngine @Inject constructor(
         private const val TIMELINE_FILE = "download-timings.txt"
         private const val TIMELINE_FILE_MAX_BYTES = 128L * 1024L
         private const val TIMELINES_KEPT = 40
-        private val ALBUM_OWNERS = setOf(SpotiFlacRequestOwner.ALBUM_DOWNLOAD, SpotiFlacRequestOwner.DISCOVERY_DOWNLOAD)
+        private val ALBUM_OWNERS = setOf(SpotiFlacRequestOwner.ALBUM_DOWNLOAD)
         private const val CANCEL_DELIVERY_TIMEOUT_MS = 8_000L
         private const val LOSSLESS_FINALIZER_TIMEOUT_SECONDS = 180L
         private const val MP3_ENCODER_TIMEOUT_SECONDS = 240L

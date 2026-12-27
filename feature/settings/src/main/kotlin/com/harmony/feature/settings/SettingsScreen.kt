@@ -424,7 +424,7 @@ fun SettingsScreen(
                 ThirdPartyLine("ONNX Runtime (Microsoft)", "MIT License", palette)
                 Text("Third-party services", style = T.nameM, color = r.ink, modifier = Modifier.padding(top = 8.dp))
                 Text(
-                    "Soulseek, YouTube, Google, SHFL and other third-party service names, trademarks " +
+                    "Soulseek, YouTube, Google and other third-party service names, trademarks " +
                         "and content belong to their respective owners. Harmony and r4duq are not " +
                         "affiliated with, sponsored by, or endorsed by those services or by the " +
                         "open-source projects listed above.",
