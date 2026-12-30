@@ -159,8 +159,11 @@ object Ffprobe {
  * few at a time.
  */
 class LibraryScanner(private val read: (File) -> LocalTrack? = { Ffprobe.read(it) }) {
+    /** A folder that isn't there now (a drive unplugged, a network share away) keeps its known songs. */
     fun scan(folders: List<File>, known: Map<String, LocalTrack>, onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }): List<LocalTrack> {
-        val files = folders.flatMap { root ->
+        val (there, away) = folders.partition { it.isDirectory }
+        val kept = away.flatMap { root -> known.values.filter { File(it.path).startsWith(root) } }
+        val files = there.flatMap { root ->
             root.walkTopDown().onEnter { !it.name.startsWith(".") }.filter { it.isFile && it.extension.lowercase(Locale.ROOT) in EXTENSIONS }.toList()
         }.distinctBy { it.absolutePath }
         val done = AtomicInteger()
@@ -170,12 +173,13 @@ class LibraryScanner(private val read: (File) -> LocalTrack? = { Ffprobe.read(it
             val futures = files.map { f ->
                 pool.submit<LocalTrack?> {
                     val cached = known[f.absolutePath]
-                    val track = if (cached != null && cached.modified == f.lastModified()) cached else read(f)
+                    // One that can't be read just now (being written, locked) stays as it was known.
+                    val track = if (cached != null && cached.modified == f.lastModified()) cached else read(f) ?: cached
                     onProgress(done.incrementAndGet(), files.size)
                     track
                 }
             }
-            return futures.mapNotNull { runCatching { it.get() }.getOrNull() }
+            return (futures.mapNotNull { runCatching { it.get() }.getOrNull() } + kept).distinctBy { it.path }
         } finally {
             pool.shutdownNow()
         }

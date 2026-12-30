@@ -78,6 +78,11 @@ fun DesktopApp.safetyLimit(): Float = user.current.int("safetyLimit", 100) / 100
 /** Sets the volume, never above the safety limit. */
 fun DesktopApp.setVolumeLimited(v: Float) = setVolume((v.coerceAtMost(safetyLimit()) * 100).roundToInt() / 100f)
 
+/** Louder or quieter by [step], here or on the phone shown. */
+fun DesktopApp.changeVolume(step: Float) {
+    if (deck.nowPlaying.value?.onPhone == true) setPhoneVolume((deck.phoneVolume.value ?: return) + step) else setVolumeLimited(settingsFlow.value.volume + step)
+}
+
 /**
  * What opens over the window from the player: the signal path, volume and
  * sound, the More menu, the toast, and covers flying to the queue. A click

@@ -38,7 +38,7 @@ class ListeningLog(private val file: File? = null, private val today: () -> Loca
         val f = file ?: return
         val o = JSONObject()
         _days.value.forEach { (d, v) -> o.put(d.toString(), JSONArray(listOf(v.seconds, v.plays))) }
-        runCatching { f.parentFile?.mkdirs(); f.writeText(o.toString()) }
+        runCatching { f.writeSafely(o.toString()) }
     }
 
     private fun load(): Map<LocalDate, ListeningDay> = runCatching {

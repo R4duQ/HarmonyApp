@@ -5,9 +5,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledFuture
-import java.util.concurrent.TimeUnit
 
 /** How often a song was played, and when last. */
 data class PlayStat(val count: Int, val lastPlayed: Long)
@@ -21,8 +18,7 @@ class PlayStats(private val file: File = AppDirs.plays, private val clock: () ->
     private val _stats = MutableStateFlow(load())
     val stats: StateFlow<Map<String, PlayStat>> = _stats.asStateFlow()
 
-    private val writer = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "harmony-plays").apply { isDaemon = true } }
-    private var pending: ScheduledFuture<*>? = null
+    private val saved = LateFile(file)
 
     /** One more play of the song at [path]. */
     @Synchronized
@@ -30,15 +26,11 @@ class PlayStats(private val file: File = AppDirs.plays, private val clock: () ->
         val now = clock()
         val old = _stats.value[path]
         _stats.value = _stats.value + (path to PlayStat((old?.count ?: 0) + 1, now))
-        pending?.cancel(false)
-        pending = writer.schedule({ save() }, 1, TimeUnit.SECONDS)
+        saved.save(::toJson)
     }
 
     /** Writes what's pending now (the app is closing). */
-    @Synchronized
-    fun flush() {
-        if (pending?.cancel(false) == true) save()
-    }
+    fun flush() = saved.flush()
 
     private fun load(): Map<String, PlayStat> = runCatching {
         if (!file.isFile) return emptyMap()
@@ -47,19 +39,11 @@ class PlayStats(private val file: File = AppDirs.plays, private val clock: () ->
             val s = o.getJSONObject(k)
             PlayStat(s.optInt("count"), s.optLong("last"))
         }
-    }.getOrDefault(emptyMap())
+    }.getOrElse { file.setAsideDamaged(); emptyMap() }
 
-    private fun save() {
-        runCatching {
-            val o = JSONObject()
-            for ((path, s) in _stats.value) o.put(path, JSONObject().put("count", s.count).put("last", s.lastPlayed))
-            file.parentFile?.mkdirs()
-            val tmp = File(file.path + ".tmp")
-            tmp.writeText(o.toString())
-            if (!tmp.renameTo(file)) {
-                file.delete()
-                tmp.renameTo(file)
-            }
-        }
+    private fun toJson(): String {
+        val o = JSONObject()
+        for ((path, s) in _stats.value) o.put(path, JSONObject().put("count", s.count).put("last", s.lastPlayed))
+        return o.toString()
     }
 }

@@ -20,6 +20,7 @@ import com.harmony.core.remote.ControlAction
 import com.harmony.core.remote.ControlRequest
 import com.harmony.core.remote.Discovery
 import com.harmony.core.remote.PlayRequest
+import com.harmony.core.remote.RemoteCommands
 import com.harmony.core.remote.RemoteRepeat
 import com.harmony.core.remote.RemoteRequest
 import com.harmony.core.remote.RemoteState
@@ -63,9 +64,8 @@ import javax.inject.Singleton
  * the song, whether it finished one (the phone then moves its queue on and
  * sends the next) and whether someone pressed next or previous there.
  *
- * Everything here runs on the main thread, as the ExoPlayer requires; the
- * network calls go one at a time on their own thread, so they arrive in the
- * order they were made.
+ * Everything here runs on the main thread, as the ExoPlayer requires; what the
+ * computer is told goes one at a time on its own thread ([RemoteCommands]).
  */
 @OptIn(UnstableApi::class)
 @Singleton
@@ -75,8 +75,19 @@ class ConnectSession @Inject constructor(
     private val remoteMedia: RemoteMedia,
 ) : ConnectController, com.harmony.domain.playback.PairedComputers {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val net = Executors.newSingleThreadExecutor { Thread(it, "harmony-connect").apply { isDaemon = true } }
+    private val netThread = Executors.newSingleThreadScheduledExecutor { Thread(it, "harmony-connect").apply { isDaemon = true } }
+    private val net = netThread.asCoroutineDispatcher()
+
+    /** The computer's status is read apart from the commands: a song's covers being read, or a slow answer, holds up neither. */
+    private val polls = Executors.newSingleThreadExecutor { Thread(it, "harmony-connect-status").apply { isDaemon = true } }
         .asCoroutineDispatcher()
+
+    private val commands = RemoteCommands(
+        netThread,
+        // The computer has it now; its next answers can still be from a moment before.
+        onDone = { scope.launch { trustLocalUntil = maxOf(trustLocalUntil, SystemClock.elapsedRealtime() + SETTLE_MS) } },
+        onFailure = { c, e -> scope.launch { if (client === c) onFailure(e) } },
+    )
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val pairedLock = Any()
     internal val fileListener = PhoneFileListener()
@@ -124,7 +135,7 @@ class ConnectSession @Inject constructor(
     val shuffleRequests: SharedFlow<Unit> = _shuffleRequests
 
     /** What the listener wants: playing or paused. */
-    private var wantPlay = false
+    @Volatile private var wantPlay = false
     private var remoteState: RemoteState? = null
     private var remoteVolume = 1f
     private val volumeSeq = java.util.concurrent.atomic.AtomicLong(0L)
@@ -530,6 +541,7 @@ class ConnectSession @Inject constructor(
             ConnectDiagnostics.log("session with ${target.name} started (direct) · playing=$playing at $position ms")
             val wasActive = isActive
             client = fresh
+            commands.open()
             _queueClient.value = fresh
             computer = target
             sentId = item?.mediaId
@@ -562,6 +574,7 @@ class ConnectSession @Inject constructor(
         pollJob?.cancel()
         pollJob = null
         client = null
+        commands.close()
         _queueClient.value = null
         computer = null
         sentId = null
@@ -903,9 +916,12 @@ class ConnectSession @Inject constructor(
         override fun readiness() = if (isPlaying()) com.harmony.core.remote.handoff.Readiness.PLAYING else com.harmony.core.remote.handoff.Readiness.READY
         override fun start() {
             // Handing back after the phone failed: the computer plays on.
+            commands.open()
             scope.launch(net) { runCatching { c.control(ControlRequest(ControlAction.PLAY)) } }
         }
         override fun stop() {
+            // Nothing pressed earlier may start it again after this pause.
+            commands.close()
             stopState = false
             stopAskedAt = SystemClock.elapsedRealtime()
             stopJob?.cancel()
@@ -930,6 +946,7 @@ class ConnectSession @Inject constructor(
         val wasActive = isActive
         ConnectDiagnostics.log("session with ${target.name} started (handoff) · at $positionMs ms")
         client = fresh
+        commands.open()
         _queueClient.value = fresh
         computer = target
         sentId = item.mediaId
@@ -980,7 +997,14 @@ class ConnectSession @Inject constructor(
         }
         val shuffle = shuffleOn(exo)
         val repeat = repeatOf(exo)
-        send { c.play(playRequest(c, item, position, playing, duration, upNext, canAdvance, catchUp, shuffle, repeat)) }
+        // Paused or played by the time it goes: a catch-up mustn't undo that.
+        val followUp = { it: ConnectClient -> it.play(playRequest(it, item, position, wantPlay, duration, upNext, canAdvance, true, shuffle, repeat)); Unit }
+        if (catchUp) return commands.send(RemoteCommands.Kind.FOLLOW_UP, c, followUp)
+        commands.send(RemoteCommands.Kind.PLAY, c) {
+            // The song first, with the covers at hand; reading those of the songs after it would keep it (and a pause) waiting.
+            it.play(playRequest(it, item, position, playing, duration, upNext, canAdvance, false, shuffle, repeat, readCovers = false))
+            if (upNext.isNotEmpty()) scope.launch { if (client === it && sentId == item.mediaId) commands.send(RemoteCommands.Kind.FOLLOW_UP, it, followUp) }
+        }
     }
 
     /** The computer went on to [id] by itself: move the phone's queue there too, without restarting it. */
@@ -1021,8 +1045,10 @@ class ConnectSession @Inject constructor(
         followUp: Boolean,
         shuffle: Boolean,
         repeat: RemoteRepeat,
+        /** False: only the covers of "up next" already read before. */
+        readCovers: Boolean = true,
     ): PlayRequest {
-        val uri = item.localConfiguration?.uri ?: throw IOException("nothing to play")
+        val uri = item.localConfiguration?.uri ?: error("nothing to play")
         val host = localAddressToward(c.host)
         val (url, art) = share(item, uri, host)
         val md = item.mediaMetadata
@@ -1041,10 +1067,11 @@ class ConnectSession @Inject constructor(
             // The first one can be played straight on; the computer fetches it and the
             // one or two after it ahead of time, so a skip there doesn't wait on the Wi-Fi.
             val nextUri = it.localConfiguration?.uri
+            val cover = { if (readCovers) coverFor(it) else files.sharedCover(it.mediaId) }
             val (nextUrl, nextArt) = when {
-                i < FETCHED_AHEAD && autoAdvance && nextUri != null -> share(it, nextUri, host)
+                i < FETCHED_AHEAD && autoAdvance && nextUri != null -> share(it, nextUri, host, cover)
                 // Covers for the first few, so the computer's queue has pictures.
-                i < COVERED_UP_NEXT -> "" to files.shareCover(it.mediaId, coverFor(it), host)
+                i < COVERED_UP_NEXT -> "" to files.shareCover(it.mediaId, cover(), host)
                 else -> "" to null
             }
             RemoteTrack(it.mediaId, m.title?.toString() ?: "", m.artist?.toString() ?: "", m.albumTitle?.toString() ?: "", m.durationMs ?: 0L, nextUrl, nextArt, key = contentKey(it.mediaId))
@@ -1059,9 +1086,9 @@ class ConnectSession @Inject constructor(
      * phone, or for a computer's own song (Universal Queue, stage 6) that
      * computer's address for it (the computer it belongs to plays its own file).
      */
-    private fun share(item: MediaItem, uri: android.net.Uri, host: String): Pair<String, String?> =
+    private fun share(item: MediaItem, uri: android.net.Uri, host: String, cover: () -> ByteArray? = { coverFor(item) }): Pair<String, String?> =
         if (com.harmony.domain.playback.RemoteSongs.isRemoteKey(item.mediaId)) (remoteMedia.urlFor(item.mediaId) ?: "") to null
-        else files.share(item.mediaId, uri, coverFor(item), host)
+        else files.share(item.mediaId, uri, cover(), host)
 
     /**
      * The current song's length: the player's once it has read the file, else
@@ -1099,12 +1126,8 @@ class ConnectSession @Inject constructor(
         return out
     }
 
-    private fun send(call: (ConnectClient) -> Any?) {
-        val c = client ?: return
-        scope.launch {
-            val failure = withContext(net) { runCatching { call(c) }.exceptionOrNull() }
-            if (failure != null && client === c) onFailure(failure)
-        }
+    private fun send(kind: RemoteCommands.Kind, call: (ConnectClient) -> Unit) {
+        commands.send(kind, client ?: return, call)
     }
 
     // ---- Called by ConnectPlayer ---------------------------------------------------
@@ -1148,7 +1171,7 @@ class ConnectSession @Inject constructor(
         trustLocalUntil = SystemClock.elapsedRealtime() + TRUST_LOCAL_MS
         player?.notifyPlayState()
         updateLocks()
-        send { it.control(ControlRequest(ControlAction.PLAY)) }
+        send(RemoteCommands.Kind.PLAYING) { it.control(ControlRequest(ControlAction.PLAY)) }
     }
 
     fun remotePause() {
@@ -1158,7 +1181,7 @@ class ConnectSession @Inject constructor(
         trustLocalUntil = SystemClock.elapsedRealtime() + TRUST_LOCAL_MS
         player?.notifyPlayState()
         updateLocks()
-        send { it.control(ControlRequest(ControlAction.PAUSE)) }
+        send(RemoteCommands.Kind.PLAYING) { it.control(ControlRequest(ControlAction.PAUSE)) }
     }
 
     fun remoteSeek(positionMs: Long) {
@@ -1171,7 +1194,11 @@ class ConnectSession @Inject constructor(
             sendCurrent(playing = wantPlay)
             return
         }
-        send { it.control(ControlRequest(ControlAction.SEEK, anchorMs)) }
+        val to = anchorMs
+        val askedAt = SystemClock.elapsedRealtime()
+        val moving = wantPlay && remoteState == RemoteState.PLAYING
+        // Sent late (the Wi-Fi was away), it goes to where the phone shows the song by then.
+        send(RemoteCommands.Kind.SEEK) { it.control(ControlRequest(ControlAction.SEEK, if (moving) to + SystemClock.elapsedRealtime() - askedAt else to)) }
     }
 
     fun remoteVolumeSteps(): Int = Math.round(remoteVolume * VOLUME_STEPS)
@@ -1190,7 +1217,7 @@ class ConnectSession @Inject constructor(
             seq = volumeSeq.incrementAndGet(),
         )
         _state.update { it.copy(remoteVolume = v, volumeFeedback = fb) }
-        send { it.volume(v) }
+        send(RemoteCommands.Kind.VOLUME) { it.volume(v) }
     }
 
     fun activeName(): String? = computer?.name
@@ -1203,9 +1230,10 @@ class ConnectSession @Inject constructor(
         pollJob = scope.launch {
             while (isActive && client === c) {
                 delay(nextPollDelay())
-                val result = withContext(net) { runCatching { c.status() } }
+                val asked = commands.stamp
+                val result = withContext(polls) { runCatching { c.status() } }
                 if (client !== c) break
-                result.onSuccess { onStatus(it) }.onFailure { onFailure(it) }
+                result.onSuccess { onStatus(it, current = asked == commands.stamp && !commands.pending) }.onFailure { onFailure(it) }
             }
         }
     }
@@ -1257,7 +1285,8 @@ class ConnectSession @Inject constructor(
         }
     }
 
-    private fun onStatus(status: RemoteStatus) {
+    /** [current]: the computer had everything it was told when it answered. If not, only what was pressed there counts. */
+    private fun onStatus(status: RemoteStatus, current: Boolean) {
         if (failures > 0) ConnectDiagnostics.log("computer answering again after $failures failed reads")
         // Answering again, and playing: it's known where the music is.
         if (unsureCase == UnsureCase.MOVED && status.state == RemoteState.PLAYING) clearUnsure("the computer is playing")
@@ -1266,6 +1295,8 @@ class ConnectSession @Inject constructor(
         val exo = exo ?: return
         val player = player ?: return
         val now = SystemClock.elapsedRealtime()
+        val trustLocal = !current || now < trustLocalUntil
+        if (status.trackId == sentId && status.playing) commands.playArrived()
 
         // Gone on by itself to the song it was told comes next: the phone follows first,
         // so a next pressed after that on the computer moves on from there.
@@ -1286,7 +1317,7 @@ class ConnectSession @Inject constructor(
         }
         if (status.requests.isNotEmpty()) return
 
-        if (kotlin.math.abs(status.volume - remoteVolume) > 0.005f && now >= trustLocalUntil) {
+        if (kotlin.math.abs(status.volume - remoteVolume) > 0.005f && !trustLocal) {
             remoteVolume = status.volume
             player.notifyVolume()
             val targetName = computer?.name ?: "PC"
@@ -1303,7 +1334,7 @@ class ConnectSession @Inject constructor(
 
         // The computer let go of this phone's song (its own music took over, or it
         // restarted): it's paused as far as the phone goes, and play sends it again.
-        if (status.state == RemoteState.IDLE && status.trackId == null && sentId != null && now >= trustLocalUntil) {
+        if (status.state == RemoteState.IDLE && status.trackId == null && sentId != null && !trustLocal) {
             if (remoteState != RemoteState.IDLE || wantPlay) {
                 remoteState = RemoteState.IDLE
                 wantPlay = false
@@ -1317,6 +1348,8 @@ class ConnectSession @Inject constructor(
         if (status.trackId != sentId) return
 
         val before = remoteState
+        // An end or an error from before what is still on its way: the next answer says how it is now.
+        if (!current && (status.state == RemoteState.ENDED || status.state == RemoteState.ERROR)) return
         when (status.state) {
             RemoteState.ENDED -> {
                 remoteState = RemoteState.ENDED
@@ -1354,7 +1387,7 @@ class ConnectSession @Inject constructor(
             else -> Unit
         }
 
-        if (now < trustLocalUntil) {
+        if (trustLocal) {
             // A command is still on its way; only learn that the song has loaded.
             if (status.state != RemoteState.LOADING && before == RemoteState.LOADING) {
                 remoteState = status.state
@@ -1533,6 +1566,8 @@ class ConnectSession @Inject constructor(
         /** The longest pause between reads while the computer doesn't answer (plus up to a quarter of jitter). */
         const val MAX_POLL_BACKOFF_MS = 2_000L
         const val TRUST_LOCAL_MS = 1_500L
+        /** After a command arrives, the answers of this long can still be from before it. */
+        const val SETTLE_MS = 600L
         const val DRIFT_MS = 1_500L
         const val MIN_FAILURES = 6
         /** How long the computer may stay silent before the music comes back to the phone. */

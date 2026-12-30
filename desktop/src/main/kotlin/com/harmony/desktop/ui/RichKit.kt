@@ -38,12 +38,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -496,6 +499,12 @@ fun RTabs(tabs: List<Pair<String, String?>>, selected: Int, onSelect: (Int) -> U
 @Composable
 fun RFilterField(value: String, onChange: (String) -> Unit, hint: String = "Filter", modifier: Modifier = Modifier, width: Dp = 200.dp, tag: String? = null) {
     val c = LocalHarmonyColors.current
+    val focus = remember { FocusRequester() }
+    DisposableEffect(focus) {
+        val open = { focus.requestFocus() }
+        Shortcuts.filter = open
+        onDispose { if (Shortcuts.filter === open) Shortcuts.filter = null }
+    }
     Row(
         modifier.width(width).height(32.dp).clip(RoundedCornerShape(8.dp)).background(c.surface).border(1.dp, c.line, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -507,7 +516,7 @@ fun RFilterField(value: String, onChange: (String) -> Unit, hint: String = "Filt
                 value, onChange, singleLine = true,
                 textStyle = TextStyle(fontFamily = Inter, fontSize = 13.sp, color = c.ink),
                 cursorBrush = SolidColor(c.accent),
-                modifier = Modifier.fillMaxWidth().then(if (tag != null) Modifier.testTag(tag) else Modifier),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus).typingField().then(if (tag != null) Modifier.testTag(tag) else Modifier),
             )
         }
         Box(Modifier.clip(RoundedCornerShape(4.dp)).background(c.soft).padding(horizontal = 5.dp, vertical = 1.dp)) { MonoText("/") }

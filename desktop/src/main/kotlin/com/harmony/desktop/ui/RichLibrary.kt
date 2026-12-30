@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -39,6 +40,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -129,7 +131,7 @@ fun RMenuField(hint: String, onDone: (String) -> Unit) {
             BasicTextField(
                 text, { text = it.replace("\n", "") }, singleLine = true,
                 textStyle = TextStyle(fontFamily = Inter, fontSize = 13.sp, color = c.ink), cursorBrush = SolidColor(c.accent),
-                modifier = Modifier.fillMaxWidth().onEnter { if (text.isNotBlank()) { onDone(text.trim()); text = "" } },
+                modifier = Modifier.fillMaxWidth().typingField().onEnter { if (text.isNotBlank()) { onDone(text.trim()); text = "" } },
             )
         }
     }
@@ -207,7 +209,7 @@ fun RichAlbumsPage(app: DesktopApp, loader: ImageLoader) {
     val settings by app.settingsFlow.collectAsState()
     val user by app.user.data.collectAsState()
     var focusOpen by remember { mutableStateOf(false) }
-    var filter by remember { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf("") }
     val focus = FocusMemory.albums
     val sort = user.pref("albumSort", AlbumSorts[0])
     val quick = user.pref("albumQuick", "All")
@@ -280,7 +282,7 @@ fun RichArtistsPage(app: DesktopApp, loader: ImageLoader) {
     val nav = LocalNav.current
     val index = LocalIndex.current
     val user by app.user.data.collectAsState()
-    var filter by remember { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf("") }
     val sort = user.pref("artistSort", "Name · A–Z")
     val shown = remember(index, filter, sort) {
         index.artists.filter { filter.isBlank() || it.contains(filter, true) }.let { l ->
@@ -328,9 +330,22 @@ private val OptionalColumns = listOf("Format", "Plays", "Added", "Sample rate", 
  * and its chips; the selection bar (play now, play next, queue, playlist,
  * tag, file info); the table, sortable by its headers; the columns to show.
  */
+@Composable
+fun RichTracksPage(app: DesktopApp, loader: ImageLoader, favoritesOnly: Boolean, onFileInfo: (LocalTrack) -> Unit) = BoxWithConstraints {
+    TracksPage(app, loader, favoritesOnly, maxWidth - RichGutter * 2, onFileInfo)
+}
+
+private val ColumnWidths = listOf("Format" to 112.dp, "Plays" to 96.dp, "Added" to 84.dp, "Sample rate" to 70.dp, "Tags" to 90.dp)
+
+/** The columns of [chosen] with room in a table [width] wide: title, artist and album keep enough to be read. */
+internal fun fittingColumns(chosen: Set<String>, width: Dp): Set<String> {
+    var left = width - 580.dp // Title, artist, album, and what every row has.
+    return ColumnWidths.filter { (name, w) -> name in chosen && (left - w >= 0.dp).also { if (it) left -= w } }.map { it.first }.toSet()
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun RichTracksPage(app: DesktopApp, loader: ImageLoader, favoritesOnly: Boolean, onFileInfo: (LocalTrack) -> Unit) {
+private fun TracksPage(app: DesktopApp, loader: ImageLoader, favoritesOnly: Boolean, width: Dp, onFileInfo: (LocalTrack) -> Unit) {
     val devices by app.connect.state.collectAsState()
     val c = LocalHarmonyColors.current
     val index = LocalIndex.current
@@ -339,14 +354,15 @@ fun RichTracksPage(app: DesktopApp, loader: ImageLoader, favoritesOnly: Boolean,
     val user by app.user.data.collectAsState()
     val np by app.deck.nowPlaying.collectAsState()
     var focusOpen by remember { mutableStateOf(false) }
-    var filter by remember { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf("") }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var menu by remember { mutableStateOf<String?>(null) }
     var barAnchor by remember { mutableStateOf<Offset?>(null) }
     val focus = FocusMemory.tracks
     val sort = user.pref("trackSort", "Plays")
     val desc = user.flag("trackSortDesc", true)
-    val cols = user.pref("trackCols", "Format,Plays,Added").split(',').filter { it.isNotBlank() }.toSet()
+    val chosen = user.pref("trackCols", "Format,Plays,Added").split(',').filter { it.isNotBlank() }.toSet()
+    val cols = fittingColumns(chosen, width)
     val favorites = settings.favorites.toSet()
     val base = if (favoritesOnly) index.tracks.filter { it.path in favorites } else index.tracks
     val shown = remember(base, focus, filter, sort, desc, user, favorites) {
@@ -429,7 +445,7 @@ fun RichTracksPage(app: DesktopApp, loader: ImageLoader, favoritesOnly: Boolean,
                         if ("Plays" in cols) HeaderCell("Plays", Modifier.width(96.dp), "Plays", sort, desc, app)
                         if ("Added" in cols) HeaderCell("Added", Modifier.width(84.dp), "Added", sort, desc, app)
                         HeaderCell("Time", Modifier.width(44.dp), "Time", sort, desc, app)
-                        Spacer(Modifier.width(30.dp))
+                        Spacer(Modifier.width(if (devices.phones.isNotEmpty()) 60.dp else 30.dp)) // The rows' buttons, so each name is over its column.
                     }
                 }
             }
@@ -483,8 +499,8 @@ fun RichTracksPage(app: DesktopApp, loader: ImageLoader, favoritesOnly: Boolean,
                 Body("Showing ${grouped(shown.size)} of ${grouped(base.size)}", Modifier.weight(1f), size = 12.sp)
                 Body("Columns", Modifier.padding(end = 10.dp), size = 12.sp)
                 OptionalColumns.forEach { col ->
-                    RChip(col, col in cols, {
-                        val next = if (col in cols) cols - col else cols + col
+                    RChip(col, col in chosen, {
+                        val next = if (col in chosen) chosen - col else chosen + col
                         app.user.setPref("trackCols", OptionalColumns.filter { it in next }.joinToString(","))
                     }, Modifier.padding(start = 6.dp), tag = "col_$col")
                 }

@@ -218,7 +218,10 @@ class SettingsStore(private val file: File = AppDirs.settings) {
 
     private fun load(): DesktopSettings {
         val exists = file.isFile
-        val s = if (exists) DesktopSettings.fromJson(file.readText()) else DesktopSettings()
+        val text = if (exists) file.readText() else "{}"
+        // The paired phones are in here: a file that can't be read is kept before the defaults replace it.
+        if (runCatching { JSONObject(text) }.isFailure) file.setAsideDamaged()
+        val s = DesktopSettings.fromJson(text)
         if (!exists) save(s) else synchronized(saveLock) { lastSaved = s }
         return s
     }
@@ -249,29 +252,8 @@ class SettingsStore(private val file: File = AppDirs.settings) {
 
     private fun save(s: DesktopSettings) = synchronized(saveLock) {
         runCatching {
-            file.parentFile?.mkdirs()
-            // Written beside it, then swapped in atomically, so a crash mid-write never loses the settings.
-            val tmp = File(file.parentFile, "${file.name}.${UUID.randomUUID()}.tmp")
-            try {
-                tmp.writeText(s.toJson())
-                try {
-                    java.nio.file.Files.move(
-                        tmp.toPath(),
-                        file.toPath(),
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                    )
-                } catch (_: Exception) {
-                    java.nio.file.Files.move(
-                        tmp.toPath(),
-                        file.toPath(),
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                    )
-                }
-                lastSaved = s
-            } finally {
-                if (tmp.exists()) tmp.delete()
-            }
+            file.writeSafely(s.toJson())
+            lastSaved = s
         }
     }
 

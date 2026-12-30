@@ -272,7 +272,7 @@ private fun BigSearchField(query: String, onChange: (String) -> Unit, suggestion
                 query, onChange, singleLine = true,
                 textStyle = TextStyle(fontFamily = Inter, fontSize = 20.sp, color = c.ink),
                 cursorBrush = SolidColor(c.accent),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { focused = it.isFocused }.testTag("search"),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus).typingField().onFocusChanged { focused = it.isFocused }.testTag("search"),
             )
         }
         if (query.isNotEmpty()) PillButton("Clear", { onChange("") }, kind = PillKind.Tonal, height = 40.dp, tag = "search_clear")

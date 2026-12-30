@@ -53,6 +53,7 @@ class ConnectHost(
     private val suspectAfterMs: Long = PhoneSessions.SUSPECT_AFTER_MS,
     private val lostAfterMs: Long = PhoneSessions.LOST_AFTER_MS,
     private val tickMs: Long = TICK_MS,
+    private val retryMs: Long = RETRY_MS,
     private val log: (String) -> Unit = { LOG.info(it) },
     /** The shared queue (Universal Queue) when it is switched on; null while it is off. */
     private val queue: () -> com.harmony.core.remote.queue.QueueService? = { null },
@@ -88,7 +89,7 @@ class ConnectHost(
     @Volatile private var receiver: ConnectReceiver? = null
     private var watch: ScheduledExecutorService? = null
 
-    private val pairing = Pairing(initialPhones) { phones ->
+    private val pairing = Pairing(initialPhones, onCodeChanged = { refreshPairing() }) { phones ->
         savePhones(phones)
         refreshPairing()
     }
@@ -98,11 +99,11 @@ class ConnectHost(
         val phones = pairing.phones
         _state.update { it.copy(code = code, phones = phones) }
     }
-    private var server: MiniHttpServer? = null
+    @Volatile private var server: MiniHttpServer? = null
 
     /** The port phones reach this computer on: [httpPort], or the free one taken when it was busy. */
     val boundPort: Int get() = server?.boundPort ?: httpPort
-    private var discovery: DiscoveryResponder? = null
+    @Volatile private var discovery: DiscoveryResponder? = null
 
     fun start() {
         if (server != null) return
@@ -128,16 +129,33 @@ class ConnectHost(
             noteRoute(request)
             receiver.handle(request)
         }
-        server = try {
-            MiniHttpServer(httpPort, "connect", handle).start()
-        } catch (_: Exception) {
-            runCatching { MiniHttpServer(0, "connect", handle).start() }.getOrNull()
-        }
-        discovery = runCatching {
-            DiscoveryResponder({ PcInfo(pcId, pcName(), server?.boundPort ?: httpPort) }, discoveryPort).start()
-        }.getOrNull()
+        listen(handle)
         watch = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "harmony-connect-watch").apply { isDaemon = true } }.also {
-            it.scheduleWithFixedDelay({ runCatching { receiver.tick() } }, tickMs, tickMs, TimeUnit.MILLISECONDS)
+            it.scheduleWithFixedDelay({ guarded("watch") { receiver.tick() } }, tickMs, tickMs, TimeUnit.MILLISECONDS)
+            // What couldn't start (the network not up yet, a port just let go) is tried again.
+            it.scheduleWithFixedDelay({ if (server == null || discovery == null) guarded("listen") { listen(handle) } }, retryMs, retryMs, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private fun guarded(what: String, block: () -> Unit) {
+        runCatching(block).onFailure { log("connect $what failed: $it") }
+    }
+
+    /** Starts whichever of the server and the discovery isn't running, and says on screen what is missing. */
+    @Synchronized
+    private fun listen(handle: (com.harmony.core.remote.HttpRequest) -> com.harmony.core.remote.HttpResponse) {
+        if (receiver == null) return
+        if (server == null) {
+            server = try {
+                MiniHttpServer(httpPort, "connect", handler = handle).start()
+            } catch (_: Exception) {
+                runCatching { MiniHttpServer(0, "connect", handler = handle).start() }.getOrNull()
+            }
+        }
+        if (discovery == null) {
+            discovery = runCatching {
+                DiscoveryResponder({ PcInfo(pcId, pcName(), server?.boundPort ?: httpPort) }, discoveryPort).start()
+            }.onFailure { log("connect discovery couldn't start: ${it.message}") }.getOrNull()
         }
         refresh(error = when {
             server == null -> "Harmony couldn't listen for phones. Another program may be using the network port."
@@ -177,6 +195,7 @@ class ConnectHost(
         )
     }
 
+    @Synchronized
     override fun close() {
         watch?.shutdownNow()
         watch = null
@@ -192,6 +211,8 @@ class ConnectHost(
     private companion object {
         /** How often the watch looks: the "reconnecting" and "lost" moments are this precise. */
         const val TICK_MS = 1_000L
+        /** How often a server or discovery that couldn't start is tried again. */
+        const val RETRY_MS = 15_000L
         val LOG: Logger = Logger.getLogger("com.harmony.connect")
     }
 

@@ -64,8 +64,12 @@ class ConnectClient(
         call("POST", Connect.PATH_VOLUME, VolumeRequest(volume).toJson())
     }
 
-    fun status(): RemoteStatus = RemoteStatus.fromJson(call("GET", Connect.PATH_STATUS, null))
-        ?: throw IOException("unreadable status")
+    /** The last press on the computer that arrived here; it keeps the later ones until they do too. */
+    @Volatile private var seenRequests = 0L
+
+    fun status(): RemoteStatus =
+        (RemoteStatus.fromJson(call("GET", Connect.PATH_STATUS + "?seen=" + seenRequests, null)) ?: throw IOException("unreadable status"))
+            .also { seenRequests = it.requestsSeq }
 
     fun disconnect() {
         runCatching { call("POST", Connect.PATH_DISCONNECT, "{}") }

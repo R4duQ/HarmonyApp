@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,8 +51,8 @@ fun GenresPage(app: DesktopApp, loader: ImageLoader) {
     val nav = LocalNav.current
     val index = LocalIndex.current
     var scope by remember { mutableStateOf(0) }
-    var sort by remember { mutableStateOf("Most albums") }
-    var find by remember { mutableStateOf("") }
+    var sort by rememberSaveable { mutableStateOf("Most albums") }
+    var find by rememberSaveable { mutableStateOf("") }
     val month = System.currentTimeMillis() - 30L * 86_400_000
     val albums = if (scope == 0) index.albums else index.albums.filter { it.lastPlayed >= month }
     val families = GenreFamily.entries.map { f -> f to albums.filter { it.genre != null && GenreFamily.of(it.genre) == f } }.filter { it.second.isNotEmpty() }

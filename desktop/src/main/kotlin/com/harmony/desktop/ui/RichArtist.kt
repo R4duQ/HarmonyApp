@@ -27,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,7 +77,7 @@ fun RichArtistPage(app: DesktopApp, loader: ImageLoader, artist: String, tab: In
         RichPage(tag = "artist_page") {
             if (tab == 0) ArtistHero(app, loader, artist, info, albums, songs) else ArtistCompactHeader(app, loader, artist, albums, songs)
             Column(Modifier.padding(horizontal = RichGutter)) {
-                var filter by remember { mutableStateOf("") }
+                var filter by rememberSaveable { mutableStateOf("") }
                 RTabs(
                     listOf("Overview" to null, "Discography" to albums.size.toString(), "Credits" to songs.size.toString(), "Appearances" to appearances.size.toString()), tab,
                     { nav.replace(Place.ArtistPage(artist, it)) },
@@ -328,7 +329,7 @@ private fun Discography(app: DesktopApp, loader: ImageLoader, artist: String, al
     val nav = LocalNav.current
     val user by app.user.data.collectAsState()
     val kinds = listOf("All", "Albums", "Singles & EPs", "Compilations", "Appearances")
-    var kind by remember { mutableStateOf("All") }
+    var kind by rememberSaveable { mutableStateOf("All") }
     val sort = user.pref("discoSort", "Newest")
     val grid = user.flag("discoGrid", true)
     fun sorted(l: List<AlbumEntry>) = when (sort) {

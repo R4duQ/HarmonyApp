@@ -280,6 +280,8 @@ data class RemoteStatus(
     val error: String? = null,
     /** Pressed on the computer since the phone last asked. */
     val requests: List<RemoteRequest> = emptyList(),
+    /** The number of the last of [requests] (0: an older computer, which doesn't number them). */
+    val requestsSeq: Long = 0,
 ) {
     val playing: Boolean get() = state == RemoteState.PLAYING || state == RemoteState.LOADING
 
@@ -291,6 +293,7 @@ data class RemoteStatus(
         .put("volume", volume.toDouble())
         .putOpt("error", error)
         .put("requests", JSONArray().apply { requests.forEach { put(it.name.lowercase(Locale.ROOT)) } })
+        .put("requestsSeq", requestsSeq)
         .toString()
 
     companion object {
@@ -307,6 +310,7 @@ data class RemoteStatus(
                 requests = if (req == null) emptyList() else List(req.length()) {
                     runCatching { RemoteRequest.valueOf(req.getString(it).uppercase(Locale.ROOT)) }.getOrNull()
                 }.filterNotNull(),
+                requestsSeq = o.optLong("requestsSeq"),
             )
         }.getOrNull()
     }

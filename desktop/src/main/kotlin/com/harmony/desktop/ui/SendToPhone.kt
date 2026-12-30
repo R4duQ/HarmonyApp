@@ -64,7 +64,9 @@ fun SendToPhoneDialog(app: DesktopApp, tracks: List<LocalTrack>, onDismiss: () -
     val unique = remember(tracks) { tracks.distinctBy { it.path } }
     val unsupported = remember(unique) { unique.filter { !PcMedia.phoneCanPlay(it) } }
     val going = if (includeUnsupported) unique else unique - unsupported.toSet()
-    val bytes = remember(going) { going.sumOf { File(it.path).length() } }
+    val bytes by androidx.compose.runtime.produceState(0L, going.size, unique) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { going.sumOf { File(it.path).length() } }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = c.surface,

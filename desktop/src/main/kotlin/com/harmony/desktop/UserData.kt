@@ -53,7 +53,8 @@ data class UserData(
     companion object {
         private fun JSONArray?.strings(): Set<String> = this?.let { a -> List(a.length()) { a.getString(it) }.toSet() } ?: emptySet()
 
-        fun fromJson(json: String): UserData = runCatching {
+        /** Null when [json] can't be read. */
+        fun fromJson(json: String): UserData? = runCatching {
             val o = JSONObject(json)
             val tags = o.optJSONArray("tags")?.let { a ->
                 List(a.length()) { i ->
@@ -69,21 +70,31 @@ data class UserData(
                 List(a.length()) { i -> a.getJSONObject(i).let { pl -> Playlist(pl.getString("name"), pl.optJSONArray("tracks")?.let { t -> List(t.length()) { t.getString(it) } } ?: emptyList(), pl.optLong("created")) } }
             } ?: emptyList()
             UserData(tags, bookmarks, p?.keys()?.asSequence()?.associateWith { p.getString(it) } ?: emptyMap(), playlists)
-        }.getOrDefault(UserData())
+        }.getOrNull()
     }
 }
 
-/** Holds [UserData] and writes it back on every change; [file] null keeps it in memory (tests). */
+/** Holds [UserData] and writes it back, in the background, on every change; [file] null keeps it in memory (tests). */
 class UserStore(private val file: File? = null, initial: UserData? = null) {
-    private val _data = MutableStateFlow(initial ?: file?.takeIf { it.exists() }?.let { runCatching { UserData.fromJson(it.readText()) }.getOrNull() } ?: UserData())
+    private val saved = file?.let { LateFile(it) }
+    private val _data = MutableStateFlow(initial ?: load() ?: UserData())
     val data: StateFlow<UserData> = _data.asStateFlow()
     val current: UserData get() = _data.value
 
+    private fun load(): UserData? {
+        val f = file?.takeIf { it.exists() } ?: return null
+        return runCatching { UserData.fromJson(f.readText()) }.getOrNull() ?: run { f.setAsideDamaged(); null }
+    }
+
+    @Synchronized
     fun update(change: (UserData) -> UserData) {
         val next = change(_data.value)
         _data.value = next
-        file?.let { f -> runCatching { f.parentFile?.mkdirs(); f.writeText(next.toJson()) } }
+        saved?.save(next::toJson)
     }
+
+    /** Writes what's pending now (the app is closing). */
+    fun flush() = saved?.flush()
 
     fun setPref(key: String, value: Any) = update { it.copy(prefs = it.prefs + (key to value.toString())) }
 

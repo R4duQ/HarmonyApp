@@ -25,7 +25,14 @@ interface RemoteRenderer {
  * [code] on screen and gets a token; [tokens] are kept by the app between
  * runs (see [onTokensChanged]). The code changes after each pairing.
  */
-class Pairing(initialTokens: Map<String, String> = emptyMap(), private val onTokensChanged: (Map<String, String>) -> Unit = {}) {
+class Pairing(
+    initialTokens: Map<String, String> = emptyMap(),
+    /** Milliseconds, monotonic. */
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** The code on screen changed without a phone pairing (too many wrong ones). */
+    private val onCodeChanged: () -> Unit = {},
+    private val onTokensChanged: (Map<String, String>) -> Unit = {},
+) {
     private val random = SecureRandom()
 
     /** token -> phone name. */
@@ -34,11 +41,34 @@ class Pairing(initialTokens: Map<String, String> = emptyMap(), private val onTok
     @Volatile var code: String = newCode()
         private set
 
+    /** Wrong codes since the last pause, the pauses in a row, and when the current one ends. */
+    private var wrong = 0
+    private var pauses = 0
+    private var pausedUntil: Long? = null
+
     val phones: Map<String, String> @Synchronized get() = LinkedHashMap(tokens)
 
+    /**
+     * The token for a phone that knows the code, else null. Four digits are
+     * soon guessed by a program, so after [MAX_WRONG] wrong ones the code
+     * changes and nothing pairs for a while, longer each time.
+     */
     @Synchronized
     fun pair(request: PairRequest): String? {
-        if (request.code.trim() != code) return null
+        pausedUntil?.let { if (clock() < it) return null }
+        pausedUntil = null
+        if (request.code.trim() != code) {
+            if (++wrong >= MAX_WRONG) {
+                wrong = 0
+                pausedUntil = clock() + (FIRST_PAUSE_MS shl pauses).coerceAtMost(MAX_PAUSE_MS)
+                if (pauses < 5) pauses++
+                code = newCode()
+                onCodeChanged()
+            }
+            return null
+        }
+        wrong = 0
+        pauses = 0
         val token = UUID.randomUUID().toString()
         tokens[token] = request.phoneName
         code = newCode()
@@ -62,6 +92,12 @@ class Pairing(initialTokens: Map<String, String> = emptyMap(), private val onTok
     }
 
     private fun newCode(): String = String.format("%04d", random.nextInt(10_000))
+
+    companion object {
+        const val MAX_WRONG = 5
+        const val FIRST_PAUSE_MS = 30_000L
+        const val MAX_PAUSE_MS = 600_000L
+    }
 }
 
 /**
@@ -114,9 +150,38 @@ class ConnectReceiver(
     private val prepareUsbPort: ((Int) -> Boolean)? = null,
 ) {
     private val lock = Any()
+    /**
+     * Next, previous, shuffle and repeat pressed here, numbered, until the
+     * phone says it has them. The numbers go on from the clock, so a phone
+     * that talked to this computer before it restarted never takes new ones for old.
+     */
+    private val presses = ArrayDeque<Pair<Long, RemoteRequest>>()
+    private var pressSeq = System.currentTimeMillis()
+    private var pressesFor = 0L
+
     private val sessions = PhoneSessions(suspectAfterMs, lostAfterMs, log) { link ->
+        // Pressed for another session, or before the phone went quiet: stale by the time one is back.
+        val session = (link as? PhoneLink.Connected)?.session ?: 0L
+        if (session != pressesFor) presses.clear()
+        pressesFor = session
         renderer.linkChanged(link)
         onLink(link)
+    }
+
+    /**
+     * How the music is, for the phone. Only an answer to [Connect.PATH_STATUS]
+     * [carries][carry] the presses: phones don't look for them elsewhere.
+     * [seen] is the last press the phone has; null: an older phone, which
+     * can't say, so what it is given counts as received.
+     */
+    private fun status(carry: Boolean = false, seen: Long? = null): HttpResponse {
+        val now = renderer.status()
+        now.requests.forEach { presses.addLast(++pressSeq to it) }
+        if (!carry) return HttpResponse.json(now.copy(requests = emptyList()).toJson())
+        if (seen != null) presses.removeAll { it.first <= seen }
+        val answer = now.copy(requests = presses.map { it.second }, requestsSeq = pressSeq)
+        if (seen == null) presses.clear()
+        return HttpResponse.json(answer.toJson())
     }
 
     val link: PhoneLink get() = synchronized(lock) { sessions.link }
@@ -183,7 +248,7 @@ class ConnectReceiver(
             }
             onPhone(phone)
             renderer.play(play)
-            return HttpResponse.json(renderer.status().toJson())
+            return status()
         }
         val verdict = sessions.check(token, phoneSession, now)
         if (request.path == Connect.PATH_DISCONNECT) {
@@ -197,14 +262,14 @@ class ConnectReceiver(
             // A phone that let go itself already knows: reading the status changes nothing, so it
             // gets one. Anything that could start, stop or change something stays refused.
             val readOnly = request.path == Connect.PATH_STATUS && verdict.reason == LinkEnd.DISCONNECTED_BY_PHONE
-            if (!readOnly) return ended(verdict.reason)
+            return if (readOnly) status() else ended(verdict.reason)
         }
         return when (request.path) {
-            Connect.PATH_STATUS -> HttpResponse.json(renderer.status().toJson())
+            Connect.PATH_STATUS -> status(carry = true, seen = request.query["seen"]?.toLongOrNull())
             Connect.PATH_CONTROL -> {
                 val control = ControlRequest.fromJson(request.text) ?: return HttpResponse.text(400, "bad control request")
                 renderer.control(control)
-                HttpResponse.json(renderer.status().toJson())
+                status()
             }
             Connect.PATH_VOLUME -> {
                 val volume = VolumeRequest.fromJson(request.text) ?: return HttpResponse.text(400, "bad volume request")

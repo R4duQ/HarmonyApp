@@ -36,10 +36,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -98,8 +100,8 @@ fun SettingsPage(app: DesktopApp) {
     val scroll = rememberScrollState()
     val sidebarScroll = rememberScrollState()
     val scope = rememberCoroutineScope()
-    var find by remember { mutableStateOf("") }
-    var current by remember { mutableStateOf("General") }
+    var find by rememberSaveable { mutableStateOf("") }
+    var current by rememberSaveable { mutableStateOf("General") }
     val tops = remember(find) { mutableStateMapOf<String, Int>() }
     val topPadPx = with(LocalDensity.current) { 34.dp.roundToPx() }
     val activeSection by remember {
@@ -129,7 +131,7 @@ fun SettingsPage(app: DesktopApp) {
                 Icon(RichIcons.Search, null, tint = c.muted, modifier = Modifier.size(14.dp))
                 Box(Modifier.padding(start = 8.dp).weight(1f)) {
                     if (find.isEmpty()) Body("Find a setting", size = 13.sp)
-                    BasicTextField(find, { find = it }, singleLine = true, textStyle = TextStyle(fontFamily = Inter, fontSize = 13.sp, color = c.ink), cursorBrush = SolidColor(c.accent), modifier = Modifier.fillMaxWidth().testTag("settings_find"))
+                    BasicTextField(find, { find = it }, singleLine = true, textStyle = TextStyle(fontFamily = Inter, fontSize = 13.sp, color = c.ink), cursorBrush = SolidColor(c.accent), modifier = Modifier.fillMaxWidth().typingField().testTag("settings_find"))
                 }
             }
             Column(Modifier.padding(top = 14.dp).weight(1f).verticalScroll(sidebarScroll)) {
@@ -357,7 +359,7 @@ fun BookmarksMenu(app: DesktopApp, onClose: () -> Unit) {
                     Box(Modifier.weight(1f).height(36.dp).clip(RoundedCornerShape(7.dp)).background(c.surface).border(1.5.dp, c.accent, RoundedCornerShape(7.dp)).padding(horizontal = 10.dp), contentAlignment = Alignment.CenterStart) {
                         BasicTextField(
                             name, { name = it }, singleLine = true, textStyle = TextStyle(fontFamily = Inter, fontSize = 13.sp, color = c.ink), cursorBrush = SolidColor(c.accent),
-                            modifier = Modifier.fillMaxWidth().testTag("bookmark_name").onPreviewKeyEvent { if (it.key == Key.Enter) { save(app, name, page, focus, fx); onClose(); true } else false },
+                            modifier = Modifier.fillMaxWidth().typingField().testTag("bookmark_name").onPreviewKeyEvent { if (it.key == Key.Enter) { save(app, name, page, focus, fx); onClose(); true } else false },
                         )
                     }
                     RButton("Save", { save(app, name, page, focus, fx); onClose() }, Modifier.padding(start = 8.dp), icon = RichIcons.Check, kind = RKind.Primary, height = 36.dp, enabled = name.isNotBlank(), tag = "bookmark_save")
@@ -545,7 +547,25 @@ private fun showInFolder(f: File) {
     }
 }
 
-/** Ctrl+B and Ctrl+1…9 from anywhere in the window. */
+/** The keyboard, from anywhere in the window. */
 object Shortcuts {
+    /** Space, Ctrl+B, Ctrl+1…9 and Esc: before anything in the window sees them. */
     var handler: ((androidx.compose.ui.input.key.KeyEvent) -> Boolean)? = null
+
+    /** Seek, next, volume and find: only what nothing in the window took for itself. */
+    var fallback: ((androidx.compose.ui.input.key.KeyEvent) -> Boolean)? = null
+
+    /** Puts the keyboard in the page's filter; null on a page without one. */
+    var filter: (() -> Unit)? = null
+
+    /** The text field being typed in: letters, space and arrows are its own. */
+    internal var typing: Any? = null
+}
+
+/** Marks a text field, so the player's keys leave it alone while it has the keyboard. */
+@Composable
+fun Modifier.typingField(): Modifier {
+    val me = remember { Any() }
+    androidx.compose.runtime.DisposableEffect(me) { onDispose { if (Shortcuts.typing === me) Shortcuts.typing = null } }
+    return onFocusChanged { if (it.isFocused) Shortcuts.typing = me else if (Shortcuts.typing === me) Shortcuts.typing = null }
 }

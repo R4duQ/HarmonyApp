@@ -30,6 +30,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,9 +69,9 @@ fun HistoryPage(app: DesktopApp, loader: ImageLoader) {
     val np by app.deck.nowPlaying.collectAsState()
     val days by app.listening.days.collectAsState()
     val phones = app.pairedPhones()
-    var period by remember { mutableStateOf("Last 7 days") }
+    var period by rememberSaveable { mutableStateOf("Last 7 days") }
     var device by remember { mutableStateOf<String?>(null) }
-    var filter by remember { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf("") }
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now()
     val byPath = index.trackByPath

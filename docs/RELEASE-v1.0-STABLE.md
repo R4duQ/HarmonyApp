@@ -4,6 +4,21 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 239 — a steadier Connect
+
+Everything from build 238, plus, when playing on a computer:
+
+- **Presses are no longer lost** when the Wi-Fi drops for a moment: pause, play, seek and volume are
+  sent again, only the newest of each, and never over something newer.
+- **Pause answers sooner**: it no longer waits while covers of the next songs are being read.
+- **The volume and the position stop jumping back** after you change them.
+- **Next or previous pressed on the computer** reaches the phone even if an answer got lost.
+- **Safer pairing**: after five wrong codes the computer shows a new one and pauses pairing,
+  longer each time.
+
+Harmony for Windows got its own round of fixes in the same change (queue, small windows, keyboard,
+library, saving). Update both for all the Connect fixes.
+
 ## Build 238 — a shorter hold on the vinyl
 
 Everything from build 237, plus, in Now Playing:

@@ -41,7 +41,8 @@ class PhoneLinks(
     private val lock = Object()
     private var current: LinkedPhone? = null
     private var lastSeen = 0L
-    private var seq = 0L
+    /** Goes on from the clock: after a restart here, a phone still asking from its old mark gets the new presses. */
+    private var seq = System.currentTimeMillis()
     private val pending = ArrayDeque<Pair<LinkCommand, Long>>()
     private var notifying = false
     private var pendingNotify = false
@@ -93,13 +94,13 @@ class PhoneLinks(
                 val left = wait - (now - start)
                 if (left <= 0) {
                     if (isCurrent) lastSeen = now
-                    return LinkCommands(emptyList(), maxOf(after, seq))
+                    return LinkCommands(emptyList(), seq)
                 }
                 try {
                     lock.wait(left.coerceAtLeast(1))
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
-                    return LinkCommands(emptyList(), maxOf(after, seq))
+                    return LinkCommands(emptyList(), seq)
                 }
             }
         }

@@ -31,6 +31,7 @@ class PcMedia(
     private val converted: File,
     private val ffmpeg: () -> String = { FfmpegTools.ffmpeg },
     private val convertedLimitBytes: Long = 2L * 1024 * 1024 * 1024,
+    private val convertLimitMs: Long = 10L * 60_000,
     private val log: (String) -> Unit = {},
 ) : (String) -> ServedMedia, AutoCloseable {
     private val lock = Any()
@@ -82,11 +83,16 @@ class PcMedia(
             if (dsd) args += listOf("-ar", "88200")
             args += tmp.absolutePath
             val p = ProcessBuilder(args).redirectErrorStream(true).start()
-            val said = p.inputStream.bufferedReader().readText()
-            if (!p.waitFor(10, TimeUnit.MINUTES)) {
-                p.destroyForcibly()
-                error("took too long")
+            // Read on its own: a stuck ffmpeg never closes its output, and the time limit must still count.
+            val said = StringBuffer()
+            val reading = Thread({ runCatching { p.inputStream.bufferedReader().forEachLine { if (said.length < 300) said.append(it).append(' ') } } }, "harmony-convert-log").apply { isDaemon = true; start() }
+            try {
+                if (!p.waitFor(convertLimitMs, TimeUnit.MILLISECONDS)) error("took too long")
+            } finally {
+                // Also when the app closes: the conversion doesn't outlive it.
+                if (p.isAlive) p.destroyForcibly().waitFor(2, TimeUnit.SECONDS)
             }
+            reading.join(1_000)
             if (p.exitValue() != 0 || tmp.length() == 0L) error("ffmpeg ${p.exitValue()}: ${said.take(300)}")
             makeRoom(tmp.length())
             if (!tmp.renameTo(out)) error("could not keep it")

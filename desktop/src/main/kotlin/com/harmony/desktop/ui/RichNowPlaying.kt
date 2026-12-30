@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -98,7 +101,7 @@ fun NowPlayingScreen(app: DesktopApp, loader: ImageLoader, tab: Int, onPopover: 
         val now = np!!
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val side = (maxWidth * 0.066f).coerceIn(28.dp, 96.dp)
-            val cover = minOf(maxWidth * 0.31f, maxHeight - 340.dp).coerceIn(220.dp, 600.dp)
+            val cover = minOf(maxWidth * 0.31f, maxHeight - 372.dp).coerceIn(200.dp, 600.dp) // Room under it for a title of two lines and the artist.
             Column(Modifier.fillMaxSize()) {
                 NpTopBar(app, now, track, tab, popover, onPopover, onFileInfo)
                 Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = side).padding(top = 30.dp), horizontalArrangement = Arrangement.spacedBy(side.coerceAtMost(72.dp))) {
@@ -261,10 +264,11 @@ private fun LyricsPane(app: DesktopApp, np: NowPlaying, track: LocalTrack?, play
 }
 
 @Composable
-private fun SyncedLyricsList(app: DesktopApp, lines: List<Pair<Long?, String>>, playing: Boolean, follow: Boolean, modifier: Modifier) {
+internal fun SyncedLyricsList(app: DesktopApp, lines: List<Pair<Long?, String>>, playing: Boolean, follow: Boolean, modifier: Modifier) {
     val c = LocalHarmonyColors.current
-    val position by rememberPosition(playing) { app.deck.positionMs() }
-    val cur = currentLine(lines, position)
+    val position = rememberPosition(playing) { app.deck.positionMs() }
+    // Only a new line redraws the list, not every step of the clock.
+    val cur by remember(lines) { derivedStateOf { currentLine(lines, position.value) } }
     val state = rememberLazyListState()
     LaunchedEffect(cur, follow) { if (follow && cur >= 0) state.animateScrollToItem((cur - 2).coerceAtLeast(0)) }
     LazyColumn(modifier, state = state, contentPadding = PaddingValues(bottom = 200.dp)) {
@@ -398,9 +402,13 @@ private fun NpControls(app: DesktopApp, loader: ImageLoader, np: NowPlaying, tra
     val settings by app.settingsFlow.collectAsState()
     val muted by app.muted.collectAsState()
     val phoneVolume by app.deck.phoneVolume.collectAsState()
-    Row(Modifier.fillMaxWidth().height(112.dp).padding(horizontal = side), verticalAlignment = Alignment.CenterVertically) {
+    BoxWithConstraints(Modifier.fillMaxWidth().height(112.dp).padding(horizontal = side)) {
+    // The transport (272) and the volume with Connect (205) always fit; "up next" and the progress share the rest.
+    val room = maxWidth - 272.dp - 205.dp
+    val nextWidth = if (room < 360.dp) 0.dp else (room - cover).coerceIn(140.dp, 220.dp)
+    Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
         // Progress, as wide as the cover.
-        NpProgressBar(app, np, playing, cover)
+        NpProgressBar(app, np, playing, minOf(cover, room - nextWidth))
         Spacer(Modifier.weight(0.6f))
         // The transport.
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -425,8 +433,8 @@ private fun NpControls(app: DesktopApp, loader: ImageLoader, np: NowPlaying, tra
         Spacer(Modifier.weight(0.6f))
         // Up next.
         val next = np.upNext.firstOrNull()
-        Row(
-            Modifier.width(220.dp).height(66.dp).clip(RoundedCornerShape(9.dp)).background(c.surface.copy(alpha = 0.92f)).border(1.dp, c.line, RoundedCornerShape(9.dp))
+        if (nextWidth > 0.dp) Row(
+            Modifier.width(nextWidth).height(66.dp).clip(RoundedCornerShape(9.dp)).background(c.surface.copy(alpha = 0.92f)).border(1.dp, c.line, RoundedCornerShape(9.dp))
                 .press({ nav.go(Place.Queue) }, label = "Open queue", tag = "np_upnext").padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -475,6 +483,7 @@ private fun NpControls(app: DesktopApp, loader: ImageLoader, np: NowPlaying, tra
         }
         MonoText("${kotlin.math.round(v * 100f).toInt().coerceIn(0, 100)}", Modifier.padding(start = 8.dp).width(26.dp), size = 11.sp, color = c.ink)
         SmallRound(RichIcons.Cast, "Connect", { nav.section(Section.CONNECT) }, 36.dp, tag = "np_connect")
+    }
     }
 }
 
@@ -525,8 +534,15 @@ fun RichQueuePage(app: DesktopApp, loader: ImageLoader) {
     val user by app.user.data.collectAsState()
     val listState = rememberLazyListState()
     val upcoming: List<Pair<Int, LocalTrack>> = remember(np, queue, qi) {
-        (np?.upNext?.mapNotNull { u -> u.queueIndex?.let { i -> queue.getOrNull(i)?.let { i to it } } }?.takeIf { it.isNotEmpty() }
-            ?: queue.withIndex().filter { it.index > qi }.map { it.index to it.value })
+        // In the order they play. While a phone plays here, this computer's own queue as it waits.
+        np?.takeIf { it.fromPhone == null }?.upNext?.mapNotNull { u -> u.queueIndex?.let { i -> queue.getOrNull(i)?.let { i to it } } }
+            ?: queue.withIndex().filter { it.index > qi }.map { it.index to it.value }
+    }
+    val drag = remember(listState) { QueueDrag(listState) }
+    val latest by rememberUpdatedState(upcoming)
+    if (drag.key != null) {
+        val density = androidx.compose.ui.platform.LocalDensity.current.density
+        LaunchedEffect(drag) { drag.scrollAtEdges(edge = 52 * density, step = 24 * density) }
     }
     val upcomingDurationMs = remember(upcoming) { upcoming.sumOf { it.second.durationMs } }
     var menu by remember { mutableStateOf<String?>(null) }
@@ -539,7 +555,13 @@ fun RichQueuePage(app: DesktopApp, loader: ImageLoader) {
             }
             Row(Modifier.padding(top = 20.dp).weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 44.dp)) {
+                    LazyColumn(
+                        Modifier.fillMaxSize().testTag("queue_list").dragRows(drag) { from, to ->
+                            val a = latest.firstOrNull { queueKey(it) == from }?.first
+                            val b = latest.firstOrNull { queueKey(it) == to }?.first
+                            if (a != null && b != null) app.player.moveInQueue(a, b)
+                        },
+                        state = listState, contentPadding = PaddingValues(bottom = 44.dp)) {
                         item(key = "now_playing") {
                             val now = np
                             if (now == null) RichEmpty(RichIcons.Playlist, "The queue is empty", "Play an album, a song or a mix, or add songs with “Add to queue” from any menu.", action = "Open albums", onAction = { nav.section(Section.ALBUMS) })
@@ -565,7 +587,7 @@ fun RichQueuePage(app: DesktopApp, loader: ImageLoader) {
                                     Body(if (np?.fromPhone == null) "Drag to reorder" else "", size = 12.sp)
                                 }
                             }
-                            itemsIndexed(upcoming, key = { _, (qIndex, t) -> "q_${qIndex}_${t.path}" }) { pos, (qIndex, t) ->
+                            itemsIndexed(upcoming, key = { _, row -> queueKey(row) }) { pos, (qIndex, t) ->
                                 val isFirst = pos == 0
                                 val isLast = pos == upcoming.lastIndex
                                 val shape = RoundedCornerShape(
@@ -583,12 +605,29 @@ fun RichQueuePage(app: DesktopApp, loader: ImageLoader) {
                                         .padding(horizontal = 6.dp)
                                         .padding(top = if (isFirst) 6.dp else 0.dp, bottom = if (isLast) 6.dp else 0.dp),
                                 ) {
-                                    QueueRow(app, loader, t, qIndex, pos, upcoming)
+                                    val key = queueKey(qIndex to t)
+                                    val held = drag.key
+                                    QueueRow(app, loader, t, qIndex, pos, Modifier.graphicsLayer { alpha = if (held == key) 0.35f else 1f })
+                                    // Where the row would land.
+                                    if (held != null && held != key && drag.over == key) {
+                                        val below = upcoming.indexOfFirst { queueKey(it) == held } < pos
+                                        Box(Modifier.align(if (below) Alignment.BottomCenter else Alignment.TopCenter).fillMaxWidth().height(2.dp).background(c.accent).testTag("queue_drop"))
+                                    }
                                 }
                             }
                         }
                         item(key = "radio") {
                             RadioSection(app, loader, queue.getOrNull(qi), queue)
+                        }
+                    }
+                    drag.key?.let { key -> upcoming.firstOrNull { queueKey(it) == key } }?.let { (_, t) ->
+                        Row(
+                            Modifier.offset { IntOffset(0, drag.top.toInt()) }.fillMaxWidth().height(52.dp)
+                                .shadow(8.dp, RoundedCornerShape(8.dp)).background(c.selected, RoundedCornerShape(8.dp)).padding(start = 12.dp).testTag("queue_dragged"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) { Icon(RichIcons.ListIcon, null, tint = c.muted, modifier = Modifier.size(14.dp)) }
+                            QueueSong(t, loader)
                         }
                     }
                     VerticalScrollbar(rememberScrollbarAdapter(listState), Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 4.dp))
@@ -633,7 +672,7 @@ fun RichQueuePage(app: DesktopApp, loader: ImageLoader) {
 }
 
 @Composable
-private fun QueueHeader(
+internal fun QueueHeader(
     app: DesktopApp,
     np: NowPlaying?,
     playing: Boolean,
@@ -644,9 +683,11 @@ private fun QueueHeader(
     onMenu: (String?) -> Unit,
     fx: PlayerFx,
 ) {
-    val position by rememberPosition(playing) { app.deck.positionMs() }
-    val left = upcomingDurationMs + ((np?.durationMs ?: 0) - position).coerceAtLeast(0)
-    RichTitle("Queue", eyebrow = "This computer · ${upcoming.size + if (np != null) 1 else 0} tracks · ${longDuration(left)} left") {
+    val position = rememberPosition(playing) { app.deck.positionMs() }
+    val left by remember(upcomingDurationMs, np?.durationMs) {
+        derivedStateOf { longDuration(upcomingDurationMs + ((np?.durationMs ?: 0) - position.value).coerceAtLeast(0)) }
+    }
+    RichTitle("Queue", eyebrow = "This computer · ${upcoming.size + if (np != null) 1 else 0} tracks · $left left") {
         RButton("Shuffle", { app.deck.toggleShuffle() }, icon = RichIcons.Shuffle, enabled = upcoming.size > 1, tag = "queue_shuffle")
         Box {
             RButton("Save as playlist", { onMenu("save") }, icon = RichIcons.Playlist, enabled = queue.isNotEmpty())
@@ -674,43 +715,33 @@ private fun ToggleLine(label: String, on: Boolean, tag: String, onChange: (Boole
     }
 }
 
+private fun queueKey(row: Pair<Int, LocalTrack>) = QueueDrag.ROW + row.first + "_" + row.second.path
+
 @Composable
-private fun QueueRow(app: DesktopApp, loader: ImageLoader, t: LocalTrack, qIndex: Int, pos: Int, upcoming: List<Pair<Int, LocalTrack>>) {
+private fun RowScope.QueueSong(t: LocalTrack, loader: ImageLoader) {
+    val c = LocalHarmonyColors.current
+    Cover(t.art(), loader, 34.dp, Modifier.padding(start = 6.dp), radius = 4.dp)
+    Column(Modifier.padding(start = 12.dp).weight(1f)) {
+        Body(plainTitle(t.title), size = 13.sp, weight = FontWeight.SemiBold, color = c.ink)
+        Body(listOfNotNull(t.artist, LocalIndex.current.featured(t).firstOrNull()).distinct().joinToString(" · "), size = 12.sp)
+    }
+    MonoText(clock(t.durationMs), Modifier.padding(end = 10.dp))
+}
+
+@Composable
+private fun QueueRow(app: DesktopApp, loader: ImageLoader, t: LocalTrack, qIndex: Int, pos: Int, modifier: Modifier) {
     val c = LocalHarmonyColors.current
     val nav = LocalNav.current
     var menu by remember { mutableStateOf(false) }
-    var dy by remember { mutableFloatStateOf(0f) }
-    val rowPx = with(androidx.compose.ui.platform.LocalDensity.current) { 52.dp.toPx() }
-    val latestQIndex by rememberUpdatedState(qIndex)
-    val latestPos by rememberUpdatedState(pos)
-    val latestUpcoming by rememberUpdatedState(upcoming)
     HoverRow(
-        Modifier.fillMaxWidth().height(52.dp).graphicsLayer { translationY = dy; shadowElevation = if (dy != 0f) 8f else 0f }.testTag("queue_row_$pos"),
-        selected = dy != 0f, onClick = { app.player.playQueueItem(qIndex) },
+        modifier.fillMaxWidth().height(52.dp).testTag("queue_row_$pos"),
+        selected = false, onClick = { app.player.playQueueItem(qIndex) },
     ) { hovered ->
         Box(
-            Modifier.padding(start = 6.dp).size(24.dp).pointerInput(t.path) {
-                detectDragGestures(
-                    onDragEnd = {
-                        val curUpcoming = latestUpcoming
-                        val curQIndex = latestQIndex
-                        val curPos = latestPos
-                        val steps = (dy / rowPx).let { kotlin.math.round(it).toInt() }
-                        val target = if (curUpcoming.isNotEmpty()) curUpcoming.getOrNull((curPos + steps).coerceIn(0, curUpcoming.lastIndex))?.first else null
-                        if (target != null && target != curQIndex) app.player.moveInQueue(curQIndex, target)
-                        dy = 0f
-                    },
-                    onDragCancel = { dy = 0f },
-                ) { ch, drag -> ch.consume(); dy += drag.y }
-            },
+            Modifier.padding(start = 6.dp).size(24.dp),
             contentAlignment = Alignment.Center,
         ) { Icon(RichIcons.ListIcon, "Drag to reorder", tint = c.muted, modifier = Modifier.size(14.dp)) }
-        Cover(t.art(), loader, 34.dp, Modifier.padding(start = 6.dp), radius = 4.dp)
-        Column(Modifier.padding(start = 12.dp).weight(1f)) {
-            Body(plainTitle(t.title), size = 13.sp, weight = FontWeight.SemiBold, color = c.ink)
-            Body(listOfNotNull(t.artist, LocalIndex.current.featured(t).firstOrNull()).distinct().joinToString(" · "), size = 12.sp)
-        }
-        MonoText(clock(t.durationMs), Modifier.padding(end = 10.dp))
+        QueueSong(t, loader)
         if (hovered) Box(Modifier.size(30.dp).clip(RoundedCornerShape(7.dp)).press({ app.player.removeFromQueue(qIndex) }, label = "Remove ${t.title}", tag = "queue_remove_$pos"), contentAlignment = Alignment.Center) {
             Icon(RichIcons.X, null, tint = c.ink, modifier = Modifier.size(14.dp))
         }

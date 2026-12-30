@@ -23,16 +23,21 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -99,39 +104,44 @@ private fun Place.section(): Section? = when (this) {
 /** Going places: every page opens others through this, and Back and Forward walk the way taken. */
 @Stable
 class Nav(private val onChange: () -> Unit) {
-    private val back = mutableStateListOf<Place>()
-    private val forward = mutableStateListOf<Place>()
-    var place by mutableStateOf<Place>(Place.Top(Section.HOME))
+    /** One stop on the way: its [id] is what its scroll and filter are kept under, so going back finds them, and going there anew starts fresh. */
+    data class Visit(val id: Int, val place: Place)
+
+    private var ids = 0
+    private val back = mutableStateListOf<Visit>()
+    private val forward = mutableStateListOf<Visit>()
+    var visit by mutableStateOf(Visit(0, Place.Top(Section.HOME)))
         private set
+    val place: Place get() = visit.place
 
     val canBack: Boolean get() = back.isNotEmpty()
     val canForward: Boolean get() = forward.isNotEmpty()
 
     fun go(p: Place) {
         if (p == place) return onChange()
-        back.add(place)
+        back.add(visit)
         if (back.size > 60) back.removeAt(0)
         forward.clear()
-        place = p
+        visit = Visit(++ids, p)
         onChange()
     }
 
     /** Changes the tab of the page shown, without a step in the history. */
     fun replace(p: Place) {
-        place = p
+        visit = visit.copy(place = p)
     }
 
     fun back() {
         val p = back.removeLastOrNull() ?: return
-        forward.add(place)
-        place = p
+        forward.add(visit)
+        visit = p
         onChange()
     }
 
     fun forward() {
         val p = forward.removeLastOrNull() ?: return
-        back.add(place)
-        place = p
+        back.add(visit)
+        visit = p
         onChange()
     }
 
@@ -146,7 +156,21 @@ class Nav(private val onChange: () -> Unit) {
 val LocalNav = staticCompositionLocalOf<Nav> { error("No Nav") }
 
 /** The library as the Rich pages count and group it, made again when the songs or their plays change. */
-val LocalIndex = staticCompositionLocalOf { LibraryIndex(emptyList(), emptyMap()) }
+val LocalIndex = compositionLocalOf { LibraryIndex(emptyList(), emptyMap()) }
+
+/** The index of [tracks], made here the first time and in the background after that: a big library takes a while to group. */
+@Composable
+internal fun rememberIndex(tracks: List<LocalTrack>, stats: Map<String, com.harmony.desktop.PlayStat>): androidx.compose.runtime.State<LibraryIndex> {
+    val index = remember { mutableStateOf(LibraryIndex(tracks, stats)) }
+    val made = remember { arrayOf<Any>(tracks, stats) }
+    androidx.compose.runtime.LaunchedEffect(tracks, stats) {
+        if (made[0] === tracks && made[1] === stats) return@LaunchedEffect
+        index.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { LibraryIndex(tracks, stats) }
+        made[0] = tracks
+        made[1] = stats
+    }
+    return index
+}
 
 /**
  * Plays [tracks] from [start]; with "Playing an album: Add to queue" (Queue,
@@ -188,15 +212,18 @@ fun HarmonyDesktopApp(app: DesktopApp, chrome: WindowChrome? = null) {
     val radio = user.flag("radio", false)
     val nav = remember { Nav { popover = null; bookmarksOpen = false } }
     val fx = remember { PlayerFx() }
-    val index = remember(tracks, stats) { LibraryIndex(tracks, stats) }
+    val index by rememberIndex(tracks, stats)
     val phone by app.player.phone.collectAsState()
     val link by app.connect.link.collectAsState()
     val phoneLibrary by app.remote.library.collectAsState()
     val place = nav.place
-    var under by remember { mutableStateOf<Place>(Place.Top(Section.HOME)) }
+    val visit = nav.visit
+    // shortcut: what a page remembers (a scroll, a filter) stays for the whole session, a few bytes a visit; drop it with the visit if pages come to keep more.
+    val pages = rememberSaveableStateHolder()
+    var under by remember { mutableStateOf(visit) }
     var lastNpTab by remember { mutableStateOf(0) }
     SideEffect {
-        if (place !is Place.NowPlaying && under != place) under = place
+        if (place !is Place.NowPlaying && under != visit) under = visit
         if (place is Place.NowPlaying && lastNpTab != place.tab) lastNpTab = place.tab
     }
     val np by app.deck.nowPlaying.collectAsState()
@@ -221,9 +248,23 @@ fun HarmonyDesktopApp(app: DesktopApp, chrome: WindowChrome? = null) {
     }
     // Ctrl+B for Bookmarks, Ctrl+1…9 to open one, Esc to close what's open.
     androidx.compose.runtime.DisposableEffect(nav) {
+        // Held down, a key repeats: Space and next count once, seeking goes on at a pace the player keeps up with.
+        var held: Key? = null
+        var heldAt = 0L
+        var stepAt = 0L
+        fun again(e: androidx.compose.ui.input.key.KeyEvent): Boolean {
+            val down = e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown
+            val now = System.currentTimeMillis()
+            return (down && e.key == held && now - heldAt < 1_000).also { held = e.key.takeIf { down }; heldAt = now }
+        }
         Shortcuts.handler = { e ->
             val bookmarkIdx = if (e.isCtrlPressed) BookmarkKeys.indexOf(e.key) else -1
-            if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) false
+            // Space is play and pause wherever the last click was: a clicked button keeps the focus, and would take it (Enter still presses it).
+            if (e.key == Key.Spacebar && Shortcuts.typing == null && !e.isCtrlPressed && !e.isAltPressed && !e.isMetaPressed) {
+                val repeated = again(e)
+                if (e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && !repeated) app.deck.togglePlay()
+                true
+            } else if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) false
             else if (e.isCtrlPressed && e.key == Key.B) { bookmarksOpen = !bookmarksOpen; popover = null; true }
             else if (bookmarkIdx >= 0) {
                 app.user.current.bookmarks.getOrNull(bookmarkIdx)?.let { openBookmark(it, nav); bookmarksOpen = false; true } ?: false
@@ -234,7 +275,31 @@ fun HarmonyDesktopApp(app: DesktopApp, chrome: WindowChrome? = null) {
                 else -> false
             } else false
         }
-        onDispose { Shortcuts.handler = null }
+        Shortcuts.fallback = { e ->
+            val down = e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown
+            val now = System.currentTimeMillis()
+            val repeated = again(e)
+            fun act(action: () -> Unit): Boolean { if (down && !repeated) action(); return true }
+            fun step(action: () -> Unit): Boolean { if (down && (!repeated || now - stepAt >= 150)) { stepAt = now; action() }; return true }
+            val typing = Shortcuts.typing != null
+            when {
+                e.isCtrlPressed && e.key == Key.F -> act { bookmarksOpen = false; popover = null; Shortcuts.filter?.invoke() ?: nav.go(Place.Search("")) }
+                e.isAltPressed || e.isMetaPressed || typing -> false
+                e.isCtrlPressed -> when (e.key) {
+                    Key.DirectionRight -> act { app.deck.next() }
+                    Key.DirectionLeft -> act { app.deck.previous() }
+                    Key.DirectionUp -> step { app.changeVolume(+0.05f) }
+                    Key.DirectionDown -> step { app.changeVolume(-0.05f) }
+                    else -> false
+                }
+                e.key == Key.DirectionRight -> step { app.deck.seekBy(+5_000) }
+                e.key == Key.DirectionLeft -> step { app.deck.seekBy(-5_000) }
+                // On its way up: pressed, the "/" itself would be typed into the field it opens.
+                e.key == Key.Slash && !e.isShiftPressed -> { if (!down) Shortcuts.filter?.invoke() ?: nav.go(Place.Search("")); true }
+                else -> false
+            }
+        }
+        onDispose { Shortcuts.handler = null; Shortcuts.fallback = null }
     }
     HarmonyTheme(dark = settings.darkTheme) {
         val c = LocalHarmonyColors.current
@@ -266,10 +331,10 @@ fun HarmonyDesktopApp(app: DesktopApp, chrome: WindowChrome? = null) {
                         Column(Modifier.weight(1f).fillMaxHeight()) {
                             Box(Modifier.weight(1f).fillMaxWidth()) {
                                 AnimatedContent(
-                                    targetState = if (place is Place.NowPlaying) under else place,
-                                    contentKey = { p -> if (p is Place.AlbumPage) p.copy(tab = 0) else if (p is Place.ArtistPage) p.copy(tab = 0) else if (p is Place.NowPlaying) Place.NowPlaying(0) else p },
+                                    targetState = if (place is Place.NowPlaying) under else visit,
+                                    contentKey = { v -> v.id },
                                     transitionSpec = { (fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 60 }).togetherWith(fadeOut(tween(110))) },
-                                ) { p -> Page(app, loader, p, onFileInfo = { fileInfo = it }) }
+                                ) { v -> pages.SaveableStateProvider(v.id) { Page(app, loader, v.place, onFileInfo = { fileInfo = it }) } }
                             }
                             RichPlayer(
                                 app, loader,

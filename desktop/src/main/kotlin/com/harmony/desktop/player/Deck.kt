@@ -77,6 +77,10 @@ class Deck(
     fun next() = if (phoneShown) remote.next() else player.next()
     fun previous() = if (phoneShown) remote.previous() else player.previous()
     fun seek(positionMs: Long) = if (phoneShown) remote.seek(positionMs) else player.seek(positionMs)
+    fun seekBy(ms: Long) {
+        val duration = nowPlaying.value?.durationMs?.takeIf { it > 0 } ?: return
+        seek((positionMs() + ms).coerceIn(0, duration))
+    }
     fun toggleShuffle() = if (phoneShown) remote.toggleShuffle() else player.toggleShuffle()
     fun cycleRepeat() = if (phoneShown) remote.cycleRepeat() else player.cycleRepeat()
     fun setPhoneVolume(volume: Float): Boolean = if (phoneShown) remote.setVolume(volume) else false

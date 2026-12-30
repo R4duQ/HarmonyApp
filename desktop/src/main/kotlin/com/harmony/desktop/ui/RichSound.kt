@@ -106,7 +106,7 @@ fun NumField(value: String, onDone: (String) -> Unit, width: Dp = 64.dp, suffix:
             text, { text = it }, singleLine = true,
             textStyle = TextStyle(fontFamily = PlexMono, fontSize = 12.sp, color = c.ink, textAlign = TextAlign.Center),
             cursorBrush = SolidColor(c.accent),
-            modifier = Modifier.weight(1f).onPreviewKeyEvent { if (it.key == Key.Enter && it.type == KeyEventType.KeyDown) { finish(); true } else false }
+            modifier = Modifier.weight(1f).typingField().onPreviewKeyEvent { if (it.key == Key.Enter && it.type == KeyEventType.KeyDown) { finish(); true } else false }
                 .then(if (tag != null) Modifier.testTag(tag) else Modifier)
                 .onFocusLost { if (text != value) finish() },
         )

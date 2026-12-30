@@ -177,7 +177,9 @@ fun RichPlayer(
             .testTag("player_bar"),
     ) {
         val narrow = maxWidth < 980.dp
-        val trackWidth = if (narrow) 222.dp else if (maxWidth < 1150.dp) 250.dp else 286.dp
+        // The window at its smallest: the transport keeps all its buttons, the rest gives way.
+        val tight = maxWidth < 860.dp
+        val trackWidth = if (tight) 180.dp else if (narrow) 222.dp else if (maxWidth < 1150.dp) 250.dp else 286.dp
         Row(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
             // The song.
             Row(Modifier.width(trackWidth), verticalAlignment = Alignment.CenterVertically) {
@@ -215,7 +217,7 @@ fun RichPlayer(
 
             // Playback.
             Column(Modifier.weight(1f).padding(horizontal = if (narrow) 10.dp else 18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (tight) 6.dp else 14.dp)) {
                     ModeButton(RichIcons.Shuffle, "Shuffle", shuffle, app.deck::toggleShuffle, "bar_shuffle")
                     SkipButton(RichIcons.SkipBack, "Previous", app.deck::previous, "bar_previous")
                     PlayPause(playing, toggle, app.deck::togglePlay)
@@ -238,7 +240,7 @@ fun RichPlayer(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SignalPill(
                     signalQuality(track, shown, settings.eq), formatShort(track, shown), leavingFormat, t, change.running, lightAlpha,
-                    open = popover == PlayerPopover.SIGNAL, compact = narrow,
+                    open = popover == PlayerPopover.SIGNAL, compact = narrow, lightOnly = tight,
                     onClick = { onPopover(if (popover == PlayerPopover.SIGNAL) null else PlayerPopover.SIGNAL) },
                 )
                 Spacer(Modifier.width(5.dp))
@@ -256,9 +258,12 @@ fun RichPlayer(
                     onClick = { onPopover(if (popover == PlayerPopover.VOLUME) null else PlayerPopover.VOLUME) },
                 )
                 Spacer(Modifier.width(12.dp))
-                RadioButton(radio, shown?.title, onRadio)
-                Spacer(Modifier.width(8.dp))
-                val upcoming = if (shown?.fromPhone != null) shown?.upNext?.size ?: 0 else (queue.size - qIndex - 1).coerceAtLeast(0)
+                // The queue's page has it too.
+                if (!tight) {
+                    RadioButton(radio, shown?.title, onRadio)
+                    Spacer(Modifier.width(8.dp))
+                }
+                val upcoming = shown?.upNext?.size ?: 0
                 QueueButton(upcoming, queueOpen, onOpenQueue)
                 Spacer(Modifier.width(8.dp))
                 SmallRound(RichIcons.More, "More", { onPopover(if (popover == PlayerPopover.MORE) null else PlayerPopover.MORE) }, 30.dp, "bar_more", Modifier.onGloballyPositioned { fx.moreAnchor = it.boundsInRoot() })
@@ -612,7 +617,7 @@ private fun SideEffectText(text: String, keep: (String) -> Unit) {
 
 /** The signal path's pill: the quality light, "Lossless" or "Enhanced", and the format (Figma "Signal path"). */
 @Composable
-private fun SignalPill(q: SignalQuality, format: String, oldFormat: String, t: Float, changing: Boolean, lightAlpha: Float, open: Boolean, compact: Boolean, onClick: () -> Unit) {
+private fun SignalPill(q: SignalQuality, format: String, oldFormat: String, t: Float, changing: Boolean, lightAlpha: Float, open: Boolean, compact: Boolean, lightOnly: Boolean, onClick: () -> Unit) {
     val c = LocalHarmonyColors.current
     val fx = LocalPlayerFx.current
     val press = rememberTimeline(0.4f)
@@ -631,7 +636,7 @@ private fun SignalPill(q: SignalQuality, format: String, oldFormat: String, t: F
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SignalLight(col, lightAlpha, open)
-        Text(q.label.substringBefore(" quality").let { if (q == SignalQuality.HIGH || q == SignalQuality.LOW) q.label.substringBefore(" ") else it }, fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = if (q == SignalQuality.LOSSLESS) c.accent else col, maxLines = 1, modifier = Modifier.padding(start = 7.dp))
+        if (!lightOnly) Text(q.label.substringBefore(" quality").let { if (q == SignalQuality.HIGH || q == SignalQuality.LOW) q.label.substringBefore(" ") else it }, fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = if (q == SignalQuality.LOSSLESS) c.accent else col, maxLines = 1, modifier = Modifier.padding(start = 7.dp))
         if (!compact && format.isNotBlank()) Box(Modifier.padding(start = 7.dp)) {
             if (changing) MonoText(oldFormat, Modifier.graphicsLayer { alpha = seg(t, 0.30f, 0.42f, 1f, 0f) }, color = (if (q == SignalQuality.LOSSLESS) c.accent else col).copy(alpha = 0.75f))
             MonoText(format, Modifier.graphicsLayer { if (changing) alpha = seg(t, 0.42f, 0.56f, 0f, 1f) }, color = (if (q == SignalQuality.LOSSLESS) c.accent else col).copy(alpha = 0.75f))

@@ -31,6 +31,8 @@ class MiniHttpServer(
     private val name: String,
     private val handler: (HttpRequest) -> HttpResponse,
 ) : Closeable {
+    /** Makes the listening socket (tests give one that fails). */
+    internal var newSocket: () -> ServerSocket = ::ServerSocket
     @Volatile private var socket: ServerSocket? = null
     private var pool: ExecutorService? = null
     private val activeClients = Collections.newSetFromMap(ConcurrentHashMap<Socket, Boolean>())
@@ -41,28 +43,62 @@ class MiniHttpServer(
     @Synchronized
     fun start(): MiniHttpServer {
         if (socket != null) return this
-        val server = ServerSocket()
+        socket = listen(port)
+        val threads = Executors.newCachedThreadPool(daemonThreads(name))
+        pool = threads
+        threads.execute { acceptLoop(threads) }
+        return this
+    }
+
+    private fun listen(on: Int): ServerSocket {
+        val server = newSocket()
         try {
             server.reuseAddress = true
-            server.bind(InetSocketAddress(port))
+            server.bind(InetSocketAddress(on))
         } catch (e: Exception) {
             runCatching { server.close() }
             throw e
         }
-        socket = server
-        val threads = Executors.newCachedThreadPool(daemonThreads(name))
-        pool = threads
-        threads.execute {
-            while (!server.isClosed) {
-                val client = try {
-                    server.accept()
-                } catch (_: IOException) {
-                    break
+        return server
+    }
+
+    /**
+     * Until [close]. An accept that fails (the network going down, no more
+     * handles) is tried again; a socket that keeps failing is replaced by a
+     * new one on the same port.
+     */
+    private fun acceptLoop(threads: ExecutorService) {
+        var failures = 0
+        while (true) {
+            val server = socket ?: return
+            try {
+                val client = server.accept()
+                failures = 0
+                try {
+                    threads.execute { serve(client) }
+                } catch (_: Throwable) {
+                    // No thread for it (closing, or out of memory): this one goes, the next may do.
+                    runCatching { client.close() }
                 }
-                threads.execute { serve(client) }
+            } catch (_: IOException) {
+                if (socket == null) return
+                try {
+                    Thread.sleep(ACCEPT_RETRY_MS)
+                } catch (_: InterruptedException) {
+                    return
+                }
+                if (++failures % FAILURES_BEFORE_REBIND == 0) rebind(server)
             }
         }
-        return this
+    }
+
+    @Synchronized
+    private fun rebind(broken: ServerSocket) {
+        if (socket !== broken) return
+        val on = broken.localPort.takeIf { it > 0 } ?: port
+        runCatching { broken.close() }
+        // Still taken or no network yet: the closed one fails again, and this is tried again.
+        runCatching { listen(on) }.onSuccess { socket = it }
     }
 
     @Synchronized
@@ -112,6 +148,8 @@ class MiniHttpServer(
 
     companion object {
         private const val READ_TIMEOUT_MS = 15_000
+        private const val ACCEPT_RETRY_MS = 100L
+        private const val FAILURES_BEFORE_REBIND = 5
         private const val MAX_HEADER_BYTES = 16 * 1024
         private const val MAX_BODY_BYTES = 1 shl 20
 

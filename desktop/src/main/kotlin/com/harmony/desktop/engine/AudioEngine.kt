@@ -58,6 +58,9 @@ data class EqConfig(
 /** The song to go straight on to when this one ends; [tag] comes back in [AudioEngine.onAdvanced]. */
 data class Upcoming(val source: String, val durationMs: Long, val tag: Any? = null)
 
+/** How the message starts when there is no sound card to play through: no song would play. */
+internal const val NO_OUTPUT = "No sound output"
+
 /**
  * Plays one song after another: ffmpeg decodes each (any format, a file or a
  * URL the phone serves) to 32-bit stereo PCM at [sampleRate], which goes through the Winamp
@@ -268,6 +271,9 @@ class AudioEngine(
         Thread({ run(gen, source, start, durationMs, pre) }, "harmony-playback-$gen").apply { isDaemon = true }.start()
     }
 
+    /** Whether it plays, or would once the song has loaded or been brought back. */
+    val wantsPlay: Boolean get() = !paused
+
     fun play() {
         synchronized(lock) {
             val s = _state.value
@@ -400,7 +406,7 @@ class AudioEngine(
                 sinkFactory().also { it.open(sampleRate, channels); sink = it }
             } catch (e: Exception) {
                 closeLater(stream)
-                fail(gen, source, durationMs, "No sound output: ${e.message}")
+                fail(gen, source, durationMs, "$NO_OUTPUT: ${e.message}")
                 return
             }
         }
@@ -636,11 +642,28 @@ class AudioEngine(
      */
     private fun writeAll(gen: Long, out: PcmSink, buf: ByteArray, len: Int): Boolean {
         var off = 0
+        var waited = 0L
+        var played = -1L
         while (off < len) {
             if (gen != generation) return false
             val room = out.available().let { it - it % frameBytes }
             if (room <= 0) {
+                val from = System.nanoTime()
                 Thread.sleep(WAIT_MS)
+                // A sound card that neither takes nor plays anything is gone (unplugged, or lost in the computer's sleep).
+                val now = out.framesPlayed()
+                if (paused || now != played) {
+                    if (played >= 0 && now != played) reopened = false
+                    played = now
+                    waited = 0
+                } else {
+                    // By the clock: Windows can sleep four times longer than asked. At most a little each time, so the computer's own sleep isn't counted.
+                    waited += ((System.nanoTime() - from) / 1_000_000).coerceIn(WAIT_MS, 50)
+                    if (waited >= DEAD_OUTPUT_MS) {
+                        outputDied(gen)
+                        return false
+                    }
+                }
                 continue
             }
             val n = minOf(room, len - off)
@@ -652,6 +675,21 @@ class AudioEngine(
             off += n
         }
         return true
+    }
+
+    /** The output opened again once and still silent: said so, instead of trying for ever. */
+    @Volatile private var reopened = false
+
+    private fun outputDied(gen: Long) {
+        val s = _state.value
+        if (reopened) {
+            reopened = false
+            return fail(gen, s.source ?: return, s.durationMs, "$NO_OUTPUT: it stopped answering")
+        }
+        reopened = true
+        log("the sound output stopped answering: opening it again")
+        synchronized(lock) { if (gen != generation) return }
+        reopenOutput()
     }
 
     // ---- What comes next ------------------------------------------------------------
@@ -905,6 +943,8 @@ class AudioEngine(
         const val EASE = 0.002f
         const val KNEE = 0.92f
         const val WAIT_MS = 4L
+        /** A full sound card that plays nothing for this long is gone. */
+        const val DEAD_OUTPUT_MS = 2_500L
         /** The next song starts decoding this long before the current one ends. */
         const val PRELOAD_AHEAD_MS = 20_000L
         const val PRELOAD_WAIT_S = 6L

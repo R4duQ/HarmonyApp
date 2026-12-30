@@ -21,6 +21,24 @@ than C:, removing it from Settings fails with "Could not set file security ... C
 it asks for administrator rights and removes Harmony. Then install the new build. The installer isn't signed yet, so Windows may
 say "Windows protected your PC": choose **More info**, then **Run anyway**.
 
+## Latest changes: steadier everywhere
+
+- **Your data is safer.** Playlists, settings, plays and history are written whole or not at all;
+  a damaged file is kept aside instead of being replaced by an empty one.
+- **The queue** shows every song, and dragging a song by its handle moves it where the line shows,
+  also with shuffle on and past the edge of the list.
+- **Playback goes on** after a lost sound output, a song that can't be read, or a phone that went
+  away for a while: it continues from where it stopped.
+- **Songs on an unplugged drive** stay in the library.
+- **Small windows**: every player button stays in view, and tables drop columns before titles get cut.
+- **Back** returns to the page as you left it, with its filter and scroll position.
+- **Keyboard**: Space plays and pauses, arrows seek, Ctrl + arrows skip and change the volume,
+  Ctrl+F or / goes to the filter.
+- **Covers** of the previous song no longer stay under the new one, and missing ones are tried again.
+- **Safer pairing**: five wrong codes change the code and pause pairing for a while.
+
+For all the Harmony Connect fixes, update the phone too (build 239).
+
 ## What's in it
 
 - **A new look.** Harmony's own window frame with search at the top, a sidebar (Listen,

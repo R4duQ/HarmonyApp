@@ -97,6 +97,7 @@ class DesktopApp(
         transfers?.onChange = { _sends.value = transfers.entries() }
         engine.volume = settings.current.volume
         player.crossfadeSeconds = settings.current.crossfadeSeconds
+        player.setVolumeOf = { settings.current.volume }
         // A phone turned this computer up or down: the slider, number and live text follow.
         player.onRemoteVolume = { v ->
             val clamped = v.coerceIn(0f, 1f)
@@ -194,7 +195,7 @@ class DesktopApp(
             var completedNormally = false
             try {
                 while (true) {
-                    val folders = settings.current.folders.map(::File).filter { it.isDirectory }
+                    val folders = settings.current.folders.map(::File)
                     val known = _tracks.value.associateBy { it.path }
                     val found = scanner.scan(folders, known) { done, total -> _scan.value = ScanProgress(done, total) }
                     val sorted = found.sortedWith(
@@ -364,18 +365,20 @@ class DesktopApp(
         _settings.value = settings.update(change)
     }
 
+    /** Saves first, then lets go of everything; a step that fails doesn't stop the ones after it. */
     override fun close() {
-        usb?.close()
-        connect.close()
-        cache?.close()
-        media?.close()
-        transfers?.close()
-        engine.shutdown()
-        settings.flush()
-        plays.flush()
-        listening.save()
-        history.flush()
-        scope.cancel()
+        listOf<() -> Unit>(
+            { settings.flush() }, { user.flush() }, { plays.flush() }, { listening.save() }, { history.flush() },
+            { connect.close() }, { cache?.close() }, { media?.close() }, { transfers?.close() }, { engine.shutdown() },
+            // Pairing by cable asks adb, which can take seconds: last, when nothing is left to lose.
+            { usb?.close() },
+            { scope.cancel() },
+        ).forEach { step ->
+            runCatching(step).onFailure { java.util.logging.Logger.getLogger("com.harmony").log(java.util.logging.Level.WARNING, "closing", it) }
+        }
+        // Anything the last songs and phones changed while closing.
+        runCatching { settings.flush() }
+        runCatching { history.flush() }
     }
 
     companion object {

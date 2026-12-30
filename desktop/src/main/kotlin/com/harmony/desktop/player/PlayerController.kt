@@ -143,8 +143,25 @@ class PlayerController(
     private data class SetAside(val phone: String, val track: RemoteTrack, val upNext: List<RemoteTrack>, val autoAdvance: Boolean, val positionMs: Long)
     private var setAside: SetAside? = null
 
-    /** Tries left to get a broken-off phone song going again. */
+    /** Tries made to get a broken-off phone song going again, while the phone answered. */
     private var recoveries = 0
+
+    /**
+     * A phone song broke off mid-way and is being brought back: where it
+     * stopped, and whether it should play then. To the phone it is loading,
+     * not failed; only when the tries run out is it an error.
+     */
+    private class Broken(val atMs: Long, var play: Boolean)
+    private var broken: Broken? = null
+
+    /** Where the phone's song was last started here: an error past it means it had been playing. */
+    private var remoteFromMs = 0L
+
+    /** Where this computer's own song was when a phone took over. */
+    private var localAtMs = 0L
+
+    /** Own songs in a row that wouldn't play: with nothing playable the queue stops instead of running through. */
+    private var localFailures = 0
     private val pending = mutableListOf<RemoteRequest>()
 
     /**
@@ -188,7 +205,7 @@ class PlayerController(
         engine.onEnded = { onEnded() }
         engine.upcoming = { upcoming() }
         engine.onAdvanced = { onAdvanced(it) }
-        engine.onError = { source, at, _ -> onEngineError(source, at) }
+        engine.onError = { source, at, message -> onEngineError(source, at, message) }
     }
 
     fun positionMs(): Long = engine.positionMs()
@@ -199,6 +216,7 @@ class PlayerController(
     fun playLocal(tracks: List<LocalTrack>, startIndex: Int) {
         if (tracks.isEmpty()) return
         leaveRemote()
+        localFailures = 0
         _queue.value = tracks
         order = makeOrder(tracks.size, startIndex.coerceIn(tracks.indices))
         startLocal(startIndex.coerceIn(tracks.indices), 0, play = true)
@@ -237,25 +255,33 @@ class PlayerController(
         refreshUpNext()
     }
 
-    /** Moves the upcoming song at [from] to [to] (both after the one playing). */
+    /**
+     * Moves the upcoming song at [from] to the place of the one at [to] in
+     * "up next", as shown there: shuffled, that is the order they play in,
+     * and the queue itself stays as it was.
+     */
     @Synchronized
     fun moveInQueue(from: Int, to: Int) {
         val q = _queue.value
-        if (_phone.value != null || from !in q.indices || to !in q.indices || from == to || from <= _index.value || to <= _index.value) return
-        val perm = q.indices.toMutableList().apply { add(to, removeAt(from)) }
-        val newPos = IntArray(q.size).also { a -> perm.forEachIndexed { pos, old -> a[old] = pos } }
-        _queue.value = perm.map { q[it] }
-        order = if (!localShuffle) {
-            _queue.value.indices.toList()
+        val cur = _index.value
+        if (_phone.value != null || from !in q.indices || to !in q.indices || cur !in q.indices || from == to) return
+        if (order.size != q.size) order = makeOrder(q.size, cur)
+        val at = order.indexOf(cur)
+        // What "up next" shows ([localUpNext]): after the current one, then round to the start when repeating.
+        val shown = order.drop(at + 1) + if (localRepeat == Repeat.ALL) order.take(at) else emptyList()
+        val a = shown.indexOf(from)
+        val b = shown.indexOf(to)
+        if (a < 0 || b < 0) return
+        val moved = shown.toMutableList().apply { add(b, removeAt(a)) }
+        // The songs before the current one keep their places, unless they are shown after it (repeating).
+        val played = if (localRepeat == Repeat.ALL) emptyList() else order.take(at)
+        val plays = played + cur + moved
+        if (localShuffle) {
+            order = plays
         } else {
-            val base = if (order.size == q.size) order else makeOrder(q.size, _index.value)
-            val remapped = base.map { newPos[it] }.toMutableList()
-            val fromIdx = remapped.indexOf(newPos[from])
-            val toIdx = remapped.indexOf(newPos[to])
-            if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
-                remapped.add(toIdx, remapped.removeAt(fromIdx))
-            }
-            remapped
+            _queue.value = plays.map { q[it] }
+            _index.value = played.size
+            order = q.indices.toList()
         }
         refreshUpNext()
     }
@@ -283,14 +309,16 @@ class PlayerController(
         if (_phone.value != null) {
             if (resumeFromCopy()) return
             // Broken off and not recovered: try again from where it stopped.
-            val t = remoteTrack
-            if (t != null && engine.state.value.status == EngineStatus.ERROR) {
-                return engine.load(sourceFor(t), engine.positionMs(), play = true, t.durationMs)
+            if (remoteTrack != null && engine.state.value.status == EngineStatus.ERROR) {
+                recoveries = 0
+                broken?.play = true
+                return retryRemote(play = true)
             }
         }
         when (engine.state.value.status) {
             EngineStatus.PLAYING, EngineStatus.LOADING -> engine.pause()
-            EngineStatus.IDLE -> if (_index.value >= 0) startLocal(_index.value, 0, play = true)
+            EngineStatus.IDLE -> if (_index.value >= 0) startLocal(_index.value, localAtMs, play = true)
+            EngineStatus.ERROR -> if (_index.value >= 0) startLocal(_index.value, engine.positionMs(), play = true)
             else -> engine.play()
         }
     }
@@ -330,7 +358,9 @@ class PlayerController(
         if (_phone.value != null && t != null) {
             // From the fetched copy once there is one: no waiting on the phone.
             val s = engine.state.value
-            val playing = s.status == EngineStatus.PLAYING || s.status == EngineStatus.LOADING
+            val playing = broken?.play ?: (s.status == EngineStatus.PLAYING || s.status == EngineStatus.LOADING)
+            broken = null
+            remoteFromMs = pos
             engine.load(sourceFor(t), pos, playing, s.durationMs.takeIf { it > 0 } ?: t.durationMs)
         } else {
             engine.seek(pos)
@@ -387,6 +417,7 @@ class PlayerController(
     private fun startLocal(i: Int, startMs: Long, play: Boolean) {
         val t = _queue.value.getOrNull(i) ?: return
         _index.value = i
+        localAtMs = 0
         engine.load(t.path, startMs, play, t.durationMs)
         _nowPlaying.value = localNowPlaying(t, i)
     }
@@ -415,7 +446,7 @@ class PlayerController(
         if (order.size != q.size) order = makeOrder(q.size, i)
         val at = order.indexOf(i).coerceAtLeast(0)
         val after = order.drop(at + 1) + if (localRepeat == Repeat.ALL) order.take(at) else emptyList()
-        return after.take(UP_NEXT).map { qi -> UpNext(q[qi].title, q[qi].artist, Art.Local(q[qi]), qi) }
+        return after.map { qi -> UpNext(q[qi].title, q[qi].artist, Art.Local(q[qi]), qi) }
     }
 
     private fun refreshUpNext() {
@@ -426,6 +457,7 @@ class PlayerController(
     @Synchronized
     private fun onEnded() {
         if (_phone.value != null) return // the phone decides what's next
+        localFailures = 0
         // Normally the engine has gone on by itself ([upcoming]); this is when that couldn't start.
         if (localRepeat == Repeat.ONE) return startLocal(_index.value, 0, play = true)
         val i = step(+1, wrap = localRepeat == Repeat.ALL) ?: return
@@ -447,9 +479,12 @@ class PlayerController(
 
     @Synchronized
     private fun onAdvanced(up: Upcoming) {
+        // Another song picked just then: the engine plays that one already, and it is what shows.
+        if (engine.state.value.source != up.source) return
         when (val tag = up.tag) {
             is LocalNext -> {
-                val t = _queue.value.getOrNull(tag.index) ?: return
+                val t = _queue.value.getOrNull(tag.index)?.takeIf { it.path == up.source && _phone.value == null } ?: return
+                localFailures = 0
                 _index.value = tag.index
                 _nowPlaying.value = localNowPlaying(t, tag.index)
             }
@@ -457,8 +492,12 @@ class PlayerController(
                 if (_phone.value == null) return
                 if (remoteTrack?.id != tag.track.id) recoveries = 0
                 remoteGeneration++
+                broken = null
+                remoteFromMs = 0
                 remoteTrack = tag.track
-                remoteUpNext = remoteUpNext.drop(1)
+                // The phone may have sent a new "up next" since the engine asked for this song.
+                val inList = remoteUpNext.indexOfFirst { it.id == tag.track.id }
+                remoteUpNext = remoteUpNext.drop(inList + 1)
                 showRemote(tag.track)
                 fetch()
                 learnAbout(tag.track)
@@ -478,7 +517,8 @@ class PlayerController(
         val t = request.track
         logger.info("phone: play ${t.id.take(24)} at ${request.positionMs} ms · playing=${request.playing} · followUp=${request.followUp} · next=${request.upNext.size} · crossfade=${request.crossfadeSeconds}")
         val same = _phone.value != null && remoteTrack?.id == t.id &&
-            engine.state.value.status.let { it == EngineStatus.PLAYING || it == EngineStatus.PAUSED || it == EngineStatus.LOADING }
+            (broken != null || engine.state.value.status.let { it == EngineStatus.PLAYING || it == EngineStatus.PAUSED || it == EngineStatus.LOADING })
+        if (_phone.value == null && _index.value >= 0 && engine.state.value.status.let { it == EngineStatus.PLAYING || it == EngineStatus.PAUSED }) localAtMs = engine.positionMs()
         _phone.value = request.phoneName
         autoAdvance = request.autoAdvance
         remoteShuffle = request.shuffle
@@ -495,6 +535,7 @@ class PlayerController(
                 quality = t.quality ?: known?.quality,
             )
             remoteUpNext = request.upNext
+            broken?.play = request.playing
             if (request.playing) engine.play() else engine.pause()
             remoteTrack?.let(::showRemote)
             fetch()
@@ -525,18 +566,40 @@ class PlayerController(
         return true
     }
 
-    /** A phone song broke off: start it again where it stopped, from the copy if there is one. */
+    /** One of this computer's songs won't play (gone, broken): on to the next one, until nothing in the queue plays. */
+    private fun onLocalError(source: String, message: String) {
+        // Without a sound output no song plays: this one waits for the listener to press play.
+        if (message.startsWith(com.harmony.desktop.engine.NO_OUTPUT)) return
+        if (_queue.value.getOrNull(_index.value)?.path != source) return
+        logger.info("a song won't play ($message)")
+        if (++localFailures >= minOf(_queue.value.size, MAX_LOCAL_FAILURES)) return
+        startLocal(step(+1, wrap = localRepeat == Repeat.ALL) ?: return, 0, play = true)
+    }
+
+    /**
+     * A phone song broke off: start it again where it stopped, from the copy
+     * if there is one. The tries are counted only while the phone answers;
+     * while it doesn't, the song waits for it ([linkChanged]).
+     */
     @Synchronized
-    private fun onEngineError(source: String, at: Long) {
+    private fun onEngineError(source: String, at: Long, message: String) {
+        if (_phone.value == null) return onLocalError(source, message)
         val t = remoteTrack ?: return
-        if (_phone.value == null) return
+        if (message.startsWith(com.harmony.desktop.engine.NO_OUTPUT)) return
         // The song by id only: its address carries the phone's token.
         logger.info("phone song ${t.id.take(24)} broke off at $at ms (from ${if (source == t.url) "the phone" else "the copy here"})")
         val copy = cache?.localFor(keyOf(t))
         if (source != t.url && source != copy) return
         // The copy kept here wouldn't play: it goes (fetched once more), and the song carries on from the phone.
         if (copy != null && source == copy) cache?.corrupt(keyOf(t))
-        if (recoveries >= MAX_RECOVERIES) return
+        // It got further since the last try: from there next, and after a good while the tries start over.
+        if (at > remoteFromMs) broken = Broken(at, engine.wantsPlay)
+        if (at > remoteFromMs + STEADY_MS) recoveries = 0
+        if (!phoneAnswers) return
+        if (recoveries >= MAX_RECOVERIES) {
+            broken = null
+            return
+        }
         recoveries++
         val attempt = recoveries
         val generation = remoteGeneration
@@ -544,15 +607,25 @@ class PlayerController(
             Thread.sleep(RECOVERY_DELAY_MS * attempt)
             synchronized(this) {
                 // Only if nothing else happened meanwhile.
-                if (generation != remoteGeneration || remoteTrack?.id != t.id || engine.state.value.status != EngineStatus.ERROR) return@synchronized
-                engine.load(sourceFor(t), at, play = true, t.durationMs)
+                if (generation == remoteGeneration && remoteTrack?.id == t.id) retryRemote(broken?.play ?: engine.wantsPlay)
             }
         }, "harmony-recover").apply { isDaemon = true }.start()
+    }
+
+    /** Starts the phone's broken-off song again where it stopped. */
+    private fun retryRemote(play: Boolean) {
+        val t = remoteTrack ?: return
+        if (engine.state.value.status != EngineStatus.ERROR) return
+        val at = broken?.atMs ?: engine.positionMs()
+        remoteFromMs = at
+        engine.load(sourceFor(t), at, play, t.durationMs)
     }
 
     private fun startRemote(t: RemoteTrack, upNext: List<RemoteTrack>, positionMs: Long, play: Boolean) {
         if (remoteTrack?.id != t.id) recoveries = 0
         remoteGeneration++
+        broken = null
+        remoteFromMs = positionMs
         setAside = null
         remoteTrack = t
         remoteUpNext = upNext
@@ -592,7 +665,7 @@ class PlayerController(
         _nowPlaying.value = NowPlaying(
             key = "phone:" + t.id, title = t.title, artist = t.artist, album = t.album, durationMs = t.durationMs,
             art = t.artUrl?.let { Art.Url(it) }, quality = t.quality, fromPhone = phone,
-            upNext = sharedUpNext(t) ?: remoteUpNext.take(UP_NEXT).map { UpNext(it.title, it.artist, it.artUrl?.let { u -> Art.Url(u) }, null) },
+            upNext = sharedUpNext(t) ?: remoteUpNext.map { UpNext(it.title, it.artist, it.artUrl?.let { u -> Art.Url(u) }, null) },
         )
     }
 
@@ -784,10 +857,12 @@ class PlayerController(
         }
         when (request.action) {
             ControlAction.PLAY -> {
+                broken?.play = true
                 request.positionMs?.let { seek(it) }
                 if (!resumeFromCopy()) engine.play()
             }
             ControlAction.PAUSE -> {
+                broken?.play = false
                 engine.pause()
                 request.positionMs?.let { seek(it) }
             }
@@ -813,14 +888,18 @@ class PlayerController(
         engine.volume = volume
     }
 
+    /** The volume as set, which phones are told: the sound itself can be muted, or fading for the sleep timer. */
+    @Volatile var setVolumeOf: () -> Float = { engine.volume }
+
     @Synchronized
     override fun status(): RemoteStatus {
+        val volume = setVolumeOf()
         val track = remoteTrack
         if (_phone.value == null || track == null) {
             // The computer's own music took over: to the phone its song is paused, where it was.
             val aside = setAside
-            if (aside != null) return RemoteStatus(RemoteState.PAUSED, aside.track.id, aside.positionMs, aside.track.durationMs, engine.volume)
-            return RemoteStatus(RemoteState.IDLE, volume = engine.volume)
+            if (aside != null) return RemoteStatus(RemoteState.PAUSED, aside.track.id, aside.positionMs, aside.track.durationMs, volume)
+            return RemoteStatus(RemoteState.IDLE, volume = volume)
         }
         val s = engine.state.value
         val state = when (s.status) {
@@ -829,11 +908,11 @@ class PlayerController(
             EngineStatus.PLAYING -> RemoteState.PLAYING
             EngineStatus.PAUSED -> RemoteState.PAUSED
             EngineStatus.ENDED -> RemoteState.ENDED
-            EngineStatus.ERROR -> RemoteState.ERROR
+            EngineStatus.ERROR -> broken?.let { if (it.play) RemoteState.LOADING else RemoteState.PAUSED } ?: RemoteState.ERROR
         }
         val requests = pending.toList()
         pending.clear()
-        return RemoteStatus(state, track.id, engine.positionMs(), s.durationMs.takeIf { it > 0 } ?: track.durationMs, engine.volume, s.error, requests)
+        return RemoteStatus(state, track.id, engine.positionMs(), s.durationMs.takeIf { it > 0 } ?: track.durationMs, volume, s.error.takeIf { state == RemoteState.ERROR }, requests)
     }
 
     @Synchronized
@@ -855,6 +934,11 @@ class PlayerController(
         phoneAnswers = answers
         // Pressed before it went quiet and not collected yet: stale by the time it's back.
         if (!answers) pending.clear()
+        // Back again: a song that broke off meanwhile carries on.
+        else if (broken != null) {
+            recoveries = 0
+            retryRemote(broken?.play ?: true)
+        }
     }
 
     private fun leaveRemote() {
@@ -863,6 +947,7 @@ class PlayerController(
         remoteTrack?.let { setAside = SetAside(phone, it, remoteUpNext, autoAdvance, engine.positionMs()) }
         engine.stop()
         remoteTrack = null
+        broken = null
         remoteUpNext = emptyList()
         autoAdvance = false
         _phone.value = null
@@ -878,8 +963,6 @@ class PlayerController(
     }
 
     private companion object {
-        /** What the queue shows after the song playing. */
-        const val UP_NEXT = 30
         /** Songs after the one playing fetched ahead of time. */
         const val FETCH_AHEAD = 3
         /** The shared queue can be long; the panel shows this much of it. */
@@ -887,5 +970,8 @@ class PlayerController(
         const val RESTART_AFTER_MS = 3_000L
         const val MAX_RECOVERIES = 3
         const val RECOVERY_DELAY_MS = 1_500L
+        /** Played this long without a break, a stream counts as working again: one that breaks every second or two must end in an error. */
+        const val STEADY_MS = 5_000L
+        const val MAX_LOCAL_FAILURES = 10
     }
 }

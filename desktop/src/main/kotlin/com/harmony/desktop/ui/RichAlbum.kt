@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,7 +109,7 @@ fun RichAlbumPage(app: DesktopApp, loader: ImageLoader, album: String, artist: S
             if (tab == 0) AlbumHero(app, loader, a, info) else AlbumCompactHeader(app, loader, a)
             val credits = info?.let { it.performers.size + it.production.size + it.writers.size }
             val versions = versionsOf(a, index)
-            var filter by remember { mutableStateOf("") }
+            var filter by rememberSaveable { mutableStateOf("") }
             Column(Modifier.padding(horizontal = RichGutter)) {
                 RTabs(
                     listOf("Overview" to null, "Credits" to credits?.toString(), "Versions" to versions.size.toString()), tab,
@@ -338,7 +339,10 @@ private fun AlbumOverview(app: DesktopApp, loader: ImageLoader, a: AlbumEntry, i
                     InfoRow("Released", info?.date?.let(::releaseDate) ?: a.year?.toString() ?: "—")
                     if (!info?.labels.isNullOrEmpty()) InfoRow("Labels", info!!.labels.take(3).joinToString(" · "))
                     val first = a.tracks.first()
-                    InfoRow("Your copy", formatLong(first, null).removeSuffix(" · stereo") + " · " + sizeOf(a.tracks))
+                    val size by androidx.compose.runtime.produceState("${a.tracks.size} files", a.tracks) {
+                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { sizeOf(a.tracks) }
+                    }
+                    InfoRow("Your copy", formatLong(first, null).removeSuffix(" · stereo") + " · " + size)
                     InfoRow("Stored on", "This computer · " + (settings.folders.firstOrNull { first.path.startsWith(it) } ?: File(first.path).parent ?: ""))
                     InfoRow("Added", dateLabel(a.added))
                     if (info?.mbid != null) InfoRow("Identified by", "MusicBrainz release ${info.mbid.take(8)}")

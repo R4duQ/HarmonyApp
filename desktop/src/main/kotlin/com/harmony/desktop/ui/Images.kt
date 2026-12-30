@@ -32,6 +32,8 @@ import com.harmony.desktop.library.CoverCache
 import com.harmony.desktop.player.Art
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -74,8 +76,22 @@ class ImageLoader(
     private val memory = LinkedHashMap<String, ImageBitmap>(64, 0.75f, true)
     private var cachedBytes = 0L
     private val inFlight = HashMap<String, KeyLock>()
-    private val failedUrls = ConcurrentHashMap<String, Long>()
+    private class Failure(val at: Long, val times: Int)
+    private val failed = ConcurrentHashMap<String, Failure>()
     private val remotePermits = Semaphore(4)
+    /** Each cover not seen before is an ffmpeg: a fast scroll through the albums mustn't start one for every cover it passes. */
+    private val localPermits = Semaphore(4)
+
+    /**
+     * How long until [art], which didn't load, is worth another try: a phone
+     * that was away is asked again soon, then ever later; a file whose cover
+     * can't be read, only much later. 0: now.
+     */
+    fun retryInMs(art: Art): Long {
+        val f = failed[key(art)] ?: return 0
+        val wait = if (art is Art.Url) (FIRST_RETRY_MS shl (f.times - 1).coerceAtMost(10)).coerceAtMost(FAILED_TTL_MS) else FAILED_TTL_MS
+        return (f.at + wait - System.currentTimeMillis()).coerceIn(0, wait)
+    }
 
     fun key(art: Art): String = when (art) {
         is Art.Local -> if (!art.track.hasCover) {
@@ -104,16 +120,13 @@ class ImageLoader(
         try {
             return keyLock.mutex.withLock {
                 synchronized(lock) { memory[k] }?.let { return@withLock it }
-                if (art is Art.Url) {
-                    val failedAt = failedUrls[art.url]
-                    if (failedAt != null && System.currentTimeMillis() - failedAt < FAILED_URL_TTL_MS) {
-                        return@withLock null
-                    }
-                }
+                if (retryInMs(art) > 0) return@withLock null
                 val image = try {
                     when (art) {
-                        is Art.Local -> withContext(Dispatchers.IO) {
-                            covers.coverFor(art.track)?.readBytes()?.let { decodeScaled(it) }
+                        is Art.Local -> localPermits.withPermit {
+                            withContext(Dispatchers.IO) {
+                                covers.coverFor(art.track)?.readBytes()?.let { decodeScaled(it) }
+                            }
                         }
                         is Art.Url -> remotePermits.withPermit {
                             withContext(Dispatchers.IO) {
@@ -127,10 +140,10 @@ class ImageLoader(
                     null
                 }
                 if (image != null) {
-                    if (art is Art.Url) failedUrls.remove(art.url)
+                    failed.remove(k)
                     put(k, image)
-                } else if (art is Art.Url) {
-                    failedUrls[art.url] = System.currentTimeMillis()
+                } else {
+                    failed[k] = Failure(System.currentTimeMillis(), (failed[k]?.times ?: 0) + 1)
                 }
                 image
             }
@@ -185,7 +198,8 @@ class ImageLoader(
         const val MAX_IMAGE_DIM = 512
         const val MAX_CACHE_BYTES = 96L * 1024 * 1024
         const val MAX_CACHE_ENTRIES = 400
-        const val FAILED_URL_TTL_MS = 5L * 60_000L
+        const val FIRST_RETRY_MS = 5_000L
+        const val FAILED_TTL_MS = 5L * 60_000L
     }
 }
 
@@ -210,6 +224,8 @@ private fun placeholderFor(art: Art?): List<Color> {
     return Placeholders[(seed.hashCode() and Int.MAX_VALUE) % Placeholders.size]
 }
 
+private const val COVER_BEFORE_MS = 250L
+
 /** A cover, or (while there's none) the album's own gradient with a note. */
 @Composable
 fun ArtImage(
@@ -223,21 +239,26 @@ fun ArtImage(
     val fallbackKey = fallback?.let { loader.key(it) }
     val initial = art?.let { loader.cached(it) } ?: fallback?.let { loader.cached(it) }
     val image by produceState(initial, artKey, fallbackKey) {
-        val primaryCached = art?.let { loader.cached(it) }
-        if (primaryCached != null) {
-            value = primaryCached
-            return@produceState
+        val ready = art?.let { loader.cached(it) }
+        val standIn = fallback?.let { loader.cached(it) }
+        if (ready != null || standIn != null) value = ready ?: standIn
+        if (ready != null) return@produceState
+        // The song before's cover stays a moment, so a quick load doesn't blink; no longer, or it would name the wrong song.
+        val before = value.takeIf { standIn == null }
+        val clear = launch {
+            delay(COVER_BEFORE_MS)
+            if (before != null && value === before) value = null
         }
-        if (fallback != null && value == null) {
-            value = loader.load(fallback)
-        }
-        val primary = art?.let { loader.load(it) }
-        if (primary != null) {
-            value = primary
-        } else if (fallback != null) {
-            if (value == null) value = loader.load(fallback)
-        } else {
-            value = null
+        if (fallback != null && standIn == null) loader.load(fallback)?.let { value = it }
+        val own = fallback?.let { loader.cached(it) }
+        var primary = art?.let { loader.load(it) }
+        clear.cancel()
+        value = primary ?: own
+        // One that didn't come (the phone was away) is asked for again while it is on screen.
+        while (primary == null && art is Art.Url) {
+            delay(loader.retryInMs(art).coerceAtLeast(1_000))
+            primary = loader.load(art)
+            if (primary != null) value = primary
         }
     }
     val colors = remember(art ?: fallback) { placeholderFor(art ?: fallback) }

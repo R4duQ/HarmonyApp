@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
@@ -80,7 +81,7 @@ fun PhoneLibraryPage(app: DesktopApp, loader: ImageLoader, onOpenAlbum: (Long) -
     val lib by app.remote.library.collectAsState()
     val loading by app.remote.libraryLoading.collectAsState()
     var tab by remember { mutableStateOf(PhoneTab.SONGS) }
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val l = lib
     if (l == null) {
         ScrollPage {
@@ -226,7 +227,7 @@ private fun PhoneSearch(query: String, onChange: (String) -> Unit) {
             query, onChange, singleLine = true,
             textStyle = TextStyle(fontFamily = Inter, fontSize = 14.sp, color = c.ink),
             cursorBrush = SolidColor(c.accent),
-            modifier = Modifier.fillMaxWidth().testTag("phone_search"),
+            modifier = Modifier.fillMaxWidth().typingField().testTag("phone_search"),
         )
     }
 }

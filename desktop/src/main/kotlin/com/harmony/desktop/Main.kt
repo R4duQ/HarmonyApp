@@ -16,9 +16,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
@@ -65,6 +69,18 @@ fun main() {
         val native = NativeWindow.available
         var visible by remember { mutableStateOf(!native) }
         if (native) LaunchedEffect(Unit) { delay(2_500); visible = true }
+        // The window goes at once; saving and letting go of the phones (adb can take seconds) finish behind it.
+        var quitting by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+        val quit = {
+            if (!quitting) {
+                quitting = true
+                scope.launch {
+                    withContext(Dispatchers.IO) { app.close() }
+                    exitApplication()
+                }
+            }
+        }
         // The framed window's handle, once the native frame is on.
         var hwnd by remember { mutableStateOf(0L) }
         // Full screen (F11). Framed, Windows' way (NativeWindow); otherwise Compose's.
@@ -85,12 +101,13 @@ fun main() {
         // Windows' own, hidden (NativeWindow): rounded corners, shadow, its
         // animations, Snap. Without it, the window moves, resizes and maximizes itself.
         Window(
-            onCloseRequest = { app.close(); exitApplication() },
+            onCloseRequest = quit,
             title = AppDirs.appName,
             state = state,
-            visible = visible,
+            visible = visible && !quitting,
             undecorated = true,
             onPreviewKeyEvent = { e -> com.harmony.desktop.ui.Shortcuts.handler?.invoke(e) ?: false },
+            onKeyEvent = { e -> com.harmony.desktop.ui.Shortcuts.fallback?.invoke(e) ?: false },
         ) {
             // Once: setting it again would grow a window that is smaller (maximized or
             // full screen on a small display) back to it.
@@ -130,7 +147,7 @@ fun main() {
                     maximized = maximized,
                     onMinimize = { NativeWindow.command(hwnd, NativeWindow.MINIMIZE) },
                     onToggleMaximize = { NativeWindow.command(hwnd, if (maximized) NativeWindow.RESTORE else NativeWindow.MAXIMIZE) },
-                    onClose = { app.close(); exitApplication() },
+                    onClose = quit,
                     dragArea = Modifier,
                     reportCaption = { NativeWindow.setCaption(hwnd, it) },
                     reportHole = { i, r -> NativeWindow.setHole(hwnd, i, r.left.toInt(), r.top.toInt(), r.right.roundUp(), r.bottom.roundUp()) },
@@ -145,7 +162,7 @@ fun main() {
                         if (state.placement == WindowPlacement.Floating && window.width > 0) floatingWidth[0] = window.width
                         toggleMaximized(window, state)
                     },
-                    onClose = { app.close(); exitApplication() },
+                    onClose = quit,
                     dragArea = if (fullScreen) Modifier else Modifier.moveWindow(window, state, floatingWidth),
                     fullScreen = fullScreen,
                     onToggleFullScreen = toggleFullScreen,
