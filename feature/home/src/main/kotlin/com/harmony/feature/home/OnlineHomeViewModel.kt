@@ -1,6 +1,7 @@
 package com.harmony.feature.home
 
 import android.content.Context
+import android.net.ConnectivityManager
 import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -18,8 +19,10 @@ import com.harmony.domain.online.CatalogKind
 import com.harmony.domain.online.CatalogResult
 import com.harmony.domain.online.CatalogTrack
 import com.harmony.domain.online.ListenedSong
+import com.harmony.domain.online.LocalCopies
 import com.harmony.domain.online.OnlineCatalog
 import com.harmony.domain.online.OnlineForYou
+import com.harmony.domain.online.OnlineMixCoordinator
 import com.harmony.domain.online.PrepareOutcome
 import com.harmony.domain.playback.OnlineSongKeeper
 import com.harmony.domain.playback.OnlineSongs
@@ -30,9 +33,13 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
 import kotlin.random.Random
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -108,6 +115,7 @@ class OnlineHomeViewModel @Inject constructor(
     private val library: LibraryRepository,
     private val playback: PlaybackController,
     private val queueManager: SmartQueueManager,
+    private val local: LocalCopies,
 ) : ViewModel() {
     private val _state = MutableStateFlow(OnlineHomeState())
     val state: StateFlow<OnlineHomeState> = _state.asStateFlow()
@@ -118,7 +126,7 @@ class OnlineHomeViewModel @Inject constructor(
     private val saved = SavedOnlinePage(context)
     private var retrying: Job? = null
     private var retries = 0
-    /** The song got ready before anyone asked for it. */
+    /** The first of the songs got ready before anyone asked for them. */
     private var ahead: String? = null
 
     init {
@@ -185,12 +193,17 @@ class OnlineHomeViewModel @Inject constructor(
             save()
             picks.tracks.firstOrNull()?.takeIf { it.videoId != ahead }?.let { first ->
                 ahead = first.videoId
-                viewModelScope.launch { preparer.prepareAhead(first) }
+                // One after the other, and only the likeliest when data costs.
+                val metered = context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered != false
+                viewModelScope.launch {
+                    for (track in picks.tracks.take(if (metered) 1 else AHEAD)) if (phoneCopy(track) == null) preparer.prepareAhead(track)
+                }
             }
             // Extra: when it can't be had, the page is complete without it.
             val like = most?.artist ?: return@ask
             if (similarTo == like) return@ask
             val similar = catalog.similarArtists(like).valueOrNull() ?: return@ask
+            currentCoroutineContext().ensureActive()
             similarTo = like
             val known = (listened.map { it.artist } + picked).toSet()
             _state.update { st -> st.copy(similarArtists = similar.filter { it.name !in known }) }
@@ -205,11 +218,14 @@ class OnlineHomeViewModel @Inject constructor(
 
     /** Shows what [answer] brought, or that there is no connection and what plays without one. */
     private suspend fun settle(answer: CatalogResult<*>, @StringRes message: Int? = answer.message(), change: (OnlineHomeState) -> OnlineHomeState) {
+        // A catalog call can finish after the listener has started another search.
+        currentCoroutineContext().ensureActive()
         when ((answer as? CatalogResult.Failed)?.failure) {
             CatalogFailure.Offline -> return goOffline()
             CatalogFailure.Timeout -> return goOffline(weak = true)
             else -> Unit
         }
+        retrying?.cancel()
         retries = 0
         _state.update { change(it).copy(offline = false, weak = false, ready = emptyList(), message = message, messageFor = null) }
     }
@@ -217,14 +233,16 @@ class OnlineHomeViewModel @Inject constructor(
     /** [weak]: the connection is there and doesn't answer, so the page stays, under what plays without one. */
     private suspend fun goOffline(weak: Boolean = false) {
         val ready = withContext(Dispatchers.IO) { keeper.recentlyFinished().filter { File(it.uri.removePrefix("file://")).isFile } }
-        _state.update { it.copy(offline = true, weak = weak, ready = ready, message = null, messageFor = null) }
-        // A weak connection never reports that it is back: asked again by itself, less and less often.
-        val wait = RETRY_S.getOrNull(retries++) ?: return
+        // Arm the timer before publishing the offline state. A weak connection may never
+        // emit a connectivity change, so this timer can be the only way back to the radio.
         retrying?.cancel()
-        retrying = viewModelScope.launch {
-            delay(wait * 1_000L)
-            if (_state.value.offline) retry()
+        retrying = RETRY_S.getOrNull(retries++)?.let { wait ->
+            viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                delay(wait * 1_000L)
+                if (_state.value.offline) retry()
+            }
         }
+        _state.update { it.copy(offline = true, weak = weak, ready = ready, message = null, messageFor = null) }
     }
 
     fun retry() = when {
@@ -302,28 +320,47 @@ class OnlineHomeViewModel @Inject constructor(
         job.invokeOnCompletion { if (asking === job) _state.update { it.copy(loading = false) } }
     }
 
+    private suspend fun phoneCopy(track: CatalogTrack): Song? = try {
+        local.find(track)?.let { library.songById(it) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // A library rescan or a revoked file permission must not prevent server playback.
+        null
+    }
+
     /** Plays [track] as soon as it is prepared, then goes on with songs like it. Another tap takes its place. */
     fun play(track: CatalogTrack) {
         if (_state.value.preparing == track.videoId) return
         playing?.cancel()
         _state.update { it.copy(preparing = track.videoId, message = null) }
         playing = viewModelScope.launch {
-            val outcome = preparer.start(track)
-            if ((outcome as? PrepareOutcome.Held)?.reason == NO_NETWORK) {
-                _state.update { it.copy(preparing = null) }
-                return@launch goOffline()
+            val localSong = phoneCopy(track)
+            ensureActive()
+            val song = localSong ?: run {
+                val outcome = preparer.start(track)
+                ensureActive()
+                if ((outcome as? PrepareOutcome.Held)?.reason == NO_NETWORK) {
+                    _state.update { it.copy(preparing = null) }
+                    return@launch goOffline()
+                }
+                if (outcome !is PrepareOutcome.Ready) {
+                    _state.update { it.copy(preparing = null, message = outcome.message(), messageFor = track.videoId) }
+                    return@launch
+                }
+                val audio = outcome.audio
+                OnlineSongs.song(
+                    track.videoId, "file://" + audio.path, track.title, track.artist, track.album.orEmpty(), audio.durationMs, audio.sampleRateHz, audio.bitDepth,
+                )
             }
-            _state.update { it.copy(preparing = null, message = outcome.message(), messageFor = track.videoId) }
-            val audio = (outcome as? PrepareOutcome.Ready)?.audio ?: return@launch
-            val song = OnlineSongs.song(
-                track.videoId, "file://" + audio.path, track.title, track.artist, track.album.orEmpty(), audio.durationMs, audio.sampleRateHz, audio.bitDepth,
-            )
+            _state.update { it.copy(preparing = null, message = null, messageFor = null) }
             playback.setQueue(listOf(song), 0, playWhenReady = true)
             withTimeoutOrNull(START_TIMEOUT_MS) { playback.playerState.first { it.currentSong?.id == song.id } } ?: return@launch
-            val chosen = runCatching { MixSource.valueOf(settings.settings.first().onlineMixSource) }.getOrDefault(MixSource.COMBINED)
+            val configured = settings.settings.first().onlineMixSource
+            val chosen = MixSource.entries.firstOrNull { it.name == configured } ?: MixSource.COMBINED
             // The song was picked online: its mix is too, and there is nothing to combine with an empty library.
             val source = if (chosen == MixSource.OFFLINE || library.observeSongCount().first() == 0) MixSource.ONLINE else chosen
-            queueManager.startMix(source)
+            queueManager.startMix(source, selected = track)
         }
     }
 
@@ -333,17 +370,27 @@ class OnlineHomeViewModel @Inject constructor(
 
     private fun PrepareOutcome.message(): Int? = when (this) {
         is PrepareOutcome.Ready -> null
-        is PrepareOutcome.NotAvailable, is PrepareOutcome.RejectedAudio -> R.string.online_song_unavailable
+        is PrepareOutcome.NotAvailable -> if (reason == OnlineMixCoordinator.MISSING_RECORDING_DETAIL) {
+            R.string.online_missing_recording
+        } else R.string.online_song_unavailable
+        is PrepareOutcome.RejectedAudio -> R.string.online_song_unavailable
         is PrepareOutcome.Held -> when (reason) {
             "waiting for Wi-Fi" -> R.string.online_needs_wifi
+            OnlineMixCoordinator.PAIR_SERVER_DETAIL -> R.string.online_pair_server
+            OnlineMixCoordinator.CHOOSE_FOLDER_DETAIL -> R.string.online_choose_folder
             else -> R.string.online_try_later
         }
-        is PrepareOutcome.NotVerified, is PrepareOutcome.TemporaryError -> R.string.online_try_later
+        is PrepareOutcome.TemporaryError -> if (reason == OnlineMixCoordinator.SERVER_OFFLINE_DETAIL) {
+            R.string.online_server_offline
+        } else R.string.online_try_later
+        is PrepareOutcome.NotVerified -> R.string.online_try_later
     }
 
     private companion object {
         const val HISTORY = 10
         const val AGAIN = 9
+        /** Songs whose first seconds are got ready with the page. */
+        const val AHEAD = 3
         const val MORE = 10
         const val DAY_MS = 86_400_000L
         /** What the preparer answers with no connection. */

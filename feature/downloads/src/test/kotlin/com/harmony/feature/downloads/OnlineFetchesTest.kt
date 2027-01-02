@@ -1,124 +1,292 @@
 package com.harmony.feature.downloads
 
+import com.harmony.core.common.online.OnlineMixServer
+import com.harmony.core.model.PlayerState
 import com.harmony.domain.online.CatalogKind
 import com.harmony.domain.online.CatalogTrack
 import com.harmony.domain.online.PrepareOutcome
 import com.harmony.domain.online.PreparedAudio
+import com.harmony.domain.playback.OnlineSongs
 import com.harmony.domain.playback.OnlineStreams
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
+import com.harmony.domain.playback.StreamReader
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
-import org.junit.After
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.File
-import java.util.concurrent.CopyOnWriteArrayList
 
-/** Downloads over a connection that is slow, stops, and comes back. */
+/** Each simulated 100 ms of network time supplies one second of MP3. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class OnlineFetchesTest {
     @get:Rule val folder = TemporaryFolder()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val log = CopyOnWriteArrayList<String>()
-    /** Pieces of 32 KB until the connection drops, for each try. */
+    private val player = MutableStateFlow(PlayerState())
+    private val server = OnlineMixServer.parse("127.0.0.1:8765/" + "a".repeat(64) + "/" + "f".repeat(32))!!
+    private val starts = mutableListOf<String>()
+    private val finished = mutableListOf<String>()
     private val drops = ArrayDeque<Int>()
-    private var listed: Long? = 200_000L
-    private val a = track("aaaaaaaaaaa")
-    private val b = track("bbbbbbbbbbb")
+    private val bytes = ByteArray(32_000) { (it * 31).toByte() }
+    private val a by lazy { request("aaaaaaaaaaa") }
+    private val b by lazy { request("bbbbbbbbbbb") }
+    private val c by lazy { request("ccccccccccc") }
 
-    private fun track(id: String) = CatalogTrack(id, "Song $id", listOf("Mira Sol"), null, null, 200_000, CatalogKind.SONG, null, null)
-    private fun path(t: CatalogTrack) = File(folder.root, "${t.videoId}.m4a").path
+    private fun request(id: String): OnlineFetches.Request {
+        val track = CatalogTrack(id, "Song $id", listOf("Mira Sol"), null, null, 20_000, CatalogKind.SONG, null, null)
+        val file = OnlineSongs.mp3File(folder.root, id, server.cacheId, 256)
+        file.parentFile!!.mkdirs()
+        return OnlineFetches.Request(track, server, 256, file)
+    }
 
-    private val fetches: OnlineFetches = OnlineFetches(
-        scope, workDir = { File(folder.root, "mix-$it").apply { mkdirs() } }, source = { dir -> dir.listFiles().orEmpty().firstOrNull() }, length = { listed },
-        download = ::download,
+    private fun song(request: OnlineFetches.Request) = OnlineSongs.song(
+        request.track.videoId, "file://" + request.target.path, request.track.title, request.track.artist, "", 20_000,
     )
 
-    private suspend fun download(fetch: OnlineFetches.Fetch): PrepareOutcome {
-        val part = File(fetch.workDir, "source.m4a.part")
-        log += "from ${part.length() / PIECE} ${fetch.track.videoId.first()}"
+    private fun TestScope.fetches(receiveChunk: suspend () -> Unit = { delay(100) }) = OnlineFetches(backgroundScope, player) { fetch ->
+        val request = fetch.request
+        val id = request.track.videoId.take(1)
+        val file = fetch.part
+        val audio = PreparedAudio(request.target.path, "MP3", null, 44_100, 20_000, bytes.size * 20L, "Python")
+        starts += "$id:${file.length() / bytes.size}"
         val drop = drops.removeFirstOrNull() ?: Int.MAX_VALUE
         var pieces = 0
-        while (part.length() < WHOLE * PIECE) {
-            if (pieces++ == drop) return PrepareOutcome.TemporaryError("network")
-            delay(30)
-            part.appendBytes(ByteArray(PIECE))
+        while (file.length() < audio.sizeBytes) {
+            if (pieces++ == drop) return@OnlineFetches PrepareOutcome.TemporaryError("connection dropped")
+            receiveChunk()
+            fetch.awaitBandwidth()
+            file.appendBytes(bytes)
+            fetch.received(audio, file.length(), 0)
         }
-        fetch.stream.whole = part
-        log += "whole ${fetch.track.videoId.first()}"
-        return PrepareOutcome.Ready(PreparedAudio(path(fetch.track), "AAC", null, null, 200_000, 1, null))
+        check(file.renameTo(request.target))
+        fetch.stream.whole = request.target
+        finished += id
+        PrepareOutcome.Ready(audio)
     }
 
-    @After fun tearDown() = scope.cancel()
+    private suspend fun OnlineFetches.play(request: OnlineFetches.Request) =
+        get(request, OnlineFetches.Purpose.PLAY, progressive = true) {}
 
-    @Test fun aSongStartsBeforeItIsWholeAndGoesOnWithoutTheOneWhoAsked() = runBlocking {
-        val outcome = withTimeout(5_000) { fetches.start(a, path(a)) {} }
-        assertEquals(200_000L, (outcome as PrepareOutcome.Ready).audio.durationMs)
-        assertFalse("whole a" in log)
-        val stream = OnlineStreams.get(path(a))!!
-        withTimeout(5_000) { OnlineStreams.settle(path(a)) }
-        assertEquals(WHOLE * PIECE, stream.whole!!.length())
+    private suspend fun OnlineFetches.next(request: OnlineFetches.Request) =
+        get(request, OnlineFetches.Purpose.NEXT, progressive = true) {}
+
+    private suspend fun OnlineFetches.preview(request: OnlineFetches.Request) =
+        get(request, OnlineFetches.Purpose.PREVIEW, progressive = false) {}
+
+    @Test fun startsBeforeTheEndAndKeepsDownloadingAfterReturn() = runTest {
+        val fetches = fetches()
+        val outcome = fetches.play(a) as PrepareOutcome.Ready
+        assertEquals("MP3", outcome.audio.codec)
+        assertFalse(a.target.exists())
+        val stream = OnlineStreams.get(a.target.path)!!
+        val reader = StreamReader(stream)
+        reader.open(0)
+        assertEquals(outcome.audio.sizeBytes, reader.length)
+        val first = ByteArray(bytes.size)
+        assertEquals(first.size, reader.read(first, 0, first.size))
+        assertArrayEquals(bytes, first)
+        reader.close()
+        advanceTimeBy(2100)
+        assertTrue(stream.over)
+        assertEquals(a.target, stream.whole)
+        assertNull(OnlineStreams.get(a.target.path))
     }
 
-    @Test fun aDroppedConnectionIsWaitedForWhileTheSongPlays() = runBlocking {
+    @Test fun nextIsPlayableBeforeTheEndOfEitherDownloadAndYieldsOnBufferingOrSeek() = runTest {
+        val fetches = fetches()
+        fetches.play(a)
+        player.value = PlayerState(song(a), listOf(song(a)), 0, isPlaying = true)
+        val next = async { fetches.next(b) }
+        advanceTimeBy(500)
+        assertEquals(listOf("a:0"), starts)
+        advanceTimeBy(500)
+        assertTrue(next.await() is PrepareOutcome.Ready)
+        assertTrue("current and next overlap", finished.isEmpty())
+        val stream = OnlineStreams.get(b.target.path)!!
+        val initial = stream.file()!!.length()
+        player.value = player.value.copy(queue = listOf(song(a), song(b)), isBuffering = true)
+        advanceTimeBy(200)
+        assertEquals(initial, stream.file()!!.length())
+        player.value = player.value.copy(isBuffering = false, positionMs = 12_000)
+        advanceTimeBy(300)
+        assertEquals(initial, stream.file()!!.length())
+        assertTrue(OnlineStreams.get(a.target.path)!!.file()!!.length() > initial)
+        advanceTimeBy(500)
+        assertEquals(listOf("a"), finished)
+        assertTrue(stream.file()!!.length() > initial)
+        advanceTimeBy(2500)
+        assertEquals(listOf("a", "b"), finished)
+    }
+
+    @Test fun twoTracksShareALimitedLinkWithoutRunningOutAtTheTransition() = runTest {
+        // Both downloads share 32,000 bytes every 650 ms (~394 kbps total).
+        val link = Mutex()
+        val fetches = fetches { link.withLock { delay(650) } }
+        val first = song(a)
+        val second = song(b)
+        assertTrue(fetches.play(a) is PrepareOutcome.Ready)
+        player.value = PlayerState(first, listOf(first), 0, isPlaying = true)
+        val next = async { fetches.next(b) }
+        var readyAt: Long? = null
+        for ((index, request) in listOf(a, b).withIndex()) {
+            if (index == 1) {
+                assertTrue("the next track was prepared during playback", next.isCompleted)
+                assertTrue(next.await() is PrepareOutcome.Ready)
+                assertTrue("the handoff uses a growing file", !b.target.exists())
+                player.value = PlayerState(second, listOf(first, second), 1, isPlaying = true)
+            }
+            repeat(200) { step ->
+                val position = step * 100L
+                val available = OnlineStreams.get(request.target.path)?.file() ?: request.target
+                val loaded = available.length() * 8 / request.bitrate
+                assertTrue("track $index at $position ms only had $loaded ms", loaded >= position + 100)
+                player.value = player.value.copy(positionMs = position)
+                advanceTimeBy(100)
+                runCurrent()
+                if (readyAt == null && next.isCompleted) {
+                    readyAt = position + 100
+                    player.value = player.value.copy(queue = listOf(first, second))
+                }
+            }
+        }
+        assertTrue("the next track had at least a second to spare", (readyAt ?: Long.MAX_VALUE) <= 19_000L)
+        assertEquals(listOf("a:0", "b:0"), starts)
+        assertEquals(listOf("a", "b"), finished)
+    }
+
+    @Test fun onlyOneServerSongIsQueuedAheadAndNextStartsWithoutAnotherRequest() = runTest {
+        val fetches = fetches()
+        fetches.play(a)
+        player.value = PlayerState(song(a), listOf(song(a)), 0, isPlaying = true)
+        fetches.next(b)
+        player.value = player.value.copy(queue = listOf(song(a), song(b)))
+        val later = async { fetches.next(c) }
+        advanceTimeBy(4000)
+        assertFalse(later.isCompleted)
+        assertTrue(b.target.isFile)
+        player.value = player.value.copy(currentSong = song(b), queueIndex = 1)
+        assertTrue(later.await() is PrepareOutcome.Ready)
+        assertEquals(listOf("a:0", "b:0", "c:0"), starts)
+        advanceTimeBy(2500)
+    }
+
+    @Test fun aDroppedConnectionResumesTheSameBytes() = runTest {
         drops += 5
-        withTimeout(5_000) { fetches.start(a, path(a)) {} }
-        withTimeout(8_000) { OnlineStreams.settle(path(a)) }
-        assertEquals(listOf("from 0 a", "from 5 a", "whole a"), log)
+        val fetches = fetches()
+        fetches.play(a)
+        advanceTimeBy(5000)
+        assertEquals(listOf("a:0", "a:5"), starts)
+        assertEquals(listOf("a"), finished)
+        assertEquals(bytes.size * 20L, a.target.length())
     }
 
-    @Test fun whatNobodyWaitsForStopsAndLaterGoesOn() = runBlocking {
-        val background = launch(Dispatchers.Default) { fetches.whole(a) {} }
-        delay(140)
-        background.cancel()
-        background.join()
-        withTimeout(5_000) { fetches.whole(a) {} }
-        assertEquals(3, log.size)
-        assertTrue("$log", log[1] != "from 0 a" && log[1].startsWith("from "))
-        assertEquals("whole a", log[2])
+    @Test fun anImmediateSkipPrioritizesTheNewCurrentSongEvenWhileBuffering() = runTest {
+        val fetches = fetches()
+        fetches.play(a)
+        player.value = PlayerState(song(a), listOf(song(a)), 0, isPlaying = true)
+        fetches.next(b)
+        val beforeA = OnlineStreams.get(a.target.path)!!.file()!!.length()
+        val beforeB = OnlineStreams.get(b.target.path)!!.file()!!.length()
+        player.value = PlayerState(song(b), listOf(song(a), song(b)), 1, isBuffering = true)
+        advanceTimeBy(500)
+        assertEquals(beforeA, OnlineStreams.get(a.target.path)!!.file()!!.length())
+        assertTrue(OnlineStreams.get(b.target.path)!!.file()!!.length() > beforeB)
+        player.value = player.value.copy(isBuffering = false, isPlaying = true)
+        advanceTimeBy(3000)
+        assertTrue(a.target.isFile && b.target.isFile)
     }
 
-    @Test fun aTappedSongGoesFirstAndTheNextOneWaitsForIt() = runBlocking {
-        val background = async(Dispatchers.Default) { fetches.whole(b) {} }
-        delay(100)
-        withTimeout(5_000) { fetches.start(a, path(a)) {} }
-        assertTrue("${background.await()}", background.await() is PrepareOutcome.Held)
-        withTimeout(5_000) { fetches.whole(b) {} }
-        assertEquals(listOf("whole a", "whole b"), log.filter { it.startsWith("whole") })
-        assertTrue("$log", log.indexOf("whole a") < log.indexOfLast { it.startsWith("from") })
+    @Test fun anotherCandidateWaitsEvenIfThePlayerHasNotAppendedTheNextSongYet() = runTest {
+        val fetches = fetches()
+        fetches.play(a)
+        player.value = PlayerState(song(a), listOf(song(a)), 0, isPlaying = true)
+        fetches.next(b)
+        val third = async { fetches.next(c) }
+        advanceTimeBy(400)
+        assertEquals(listOf("a:0", "b:0"), starts)
+        player.value = player.value.copy(queue = listOf(song(a), song(b)))
+        advanceTimeBy(3000)
+        assertFalse(third.isCompleted)
+        player.value = player.value.copy(currentSong = song(b), queueIndex = 1)
+        assertTrue(third.await() is PrepareOutcome.Ready)
+        advanceTimeBy(2500)
     }
 
-    @Test fun aSongOnItsWayIsNotAskedForTwice() = runBlocking {
-        val ahead = async(Dispatchers.Default) { fetches.whole(a) {} }
-        delay(50)
-        assertTrue(withTimeout(5_000) { fetches.start(a, path(a)) {} } is PrepareOutcome.Ready)
-        assertTrue(withTimeout(5_000) { ahead.await() } is PrepareOutcome.Ready)
-        assertEquals(listOf("from 0 a", "whole a"), log)
+    @Test fun aDropImmediatelyAfterThePlayablePrefixResumesInsteadOfLosingTheSong() = runTest {
+        drops += 2
+        val fetches = fetches()
+        assertTrue(fetches.play(a) is PrepareOutcome.Ready)
+        advanceTimeBy(3000)
+        assertEquals(listOf("a:0", "a:2"), starts)
+        assertEquals(bytes.size * 20L, a.target.length())
     }
 
-    @Test fun anotherRecordingIsNotPlayedWhileItComes() = runBlocking {
-        listed = 60_000
-        withTimeout(5_000) { fetches.start(a, path(a)) {} }
-        assertTrue("$log", "whole a" in log)
+    @Test fun anAbandonedPreviewCanBeContinued() = runTest {
+        val fetches = fetches()
+        val preview = async { fetches.preview(a) }
+        advanceTimeBy(450)
+        preview.cancelAndJoin()
+        fetches.preview(a)
+        assertEquals(listOf("a:0", "a:4"), starts)
+        assertEquals(listOf("a"), finished)
     }
 
-    @Test fun aConnectionThatStopsBeforeTheStartIsSaidAtOnce() = runBlocking {
+    @Test fun aTapWinsBeforeTheFirstByteAndAPreviewWaitsForIt() = runTest {
+        val fetches = fetches()
+        val ahead = async { fetches.preview(b) }
+        runCurrent()
+        val tap = async { fetches.play(a) }
+        runCurrent()
+        assertTrue(ahead.await() is PrepareOutcome.Held)
+        val preview = async { fetches.preview(b) }
+        advanceTimeBy(100)
+        assertFalse(tap.isCompleted)
+        assertEquals(listOf("b:0", "a:0"), starts)
+        assertTrue(tap.await() is PrepareOutcome.Ready)
+        advanceTimeBy(1200)
+        assertEquals(listOf("b:0", "a:0"), starts)
+        assertTrue(preview.await() is PrepareOutcome.Ready)
+        assertEquals(listOf("a", "b"), finished)
+    }
+
+    @Test fun tappingAPrefetchSharesTheTransfer() = runTest {
+        val fetches = fetches()
+        val preview = async { fetches.preview(a) }
+        advanceTimeBy(120)
+        assertTrue(fetches.play(a) is PrepareOutcome.Ready)
+        assertNotNull(OnlineStreams.get(a.target.path))
+        assertTrue(preview.await() is PrepareOutcome.Ready)
+        assertEquals(listOf("a:0"), starts)
+    }
+
+    @Test fun aFailureBeforeTheStartIsReportedImmediately() = runTest {
         drops += 1
-        assertTrue(withTimeout(1_500) { fetches.start(a, path(a)) {} } is PrepareOutcome.TemporaryError)
-        assertEquals(emptySet<String>(), fetches.videoIds)
+        val fetches = fetches()
+        assertTrue(fetches.play(a) is PrepareOutcome.TemporaryError)
+        assertTrue(fetches.videoIds.isEmpty())
+        assertNull(OnlineStreams.get(a.target.path))
+        assertFalse(a.target.exists())
     }
 
-    private companion object {
-        const val PIECE = 32 * 1024
-        const val WHOLE = 20L
+    @Test fun computerOutputWaitsForTheWholeFile() = runTest {
+        val fetches = fetches()
+        val complete = async { fetches.get(a, OnlineFetches.Purpose.PLAY, progressive = false) {} }
+        advanceTimeBy(1_000)
+        assertFalse(complete.isCompleted)
+        assertNull(OnlineStreams.get(a.target.path))
+        assertTrue(complete.await() is PrepareOutcome.Ready)
+        assertTrue(a.target.isFile)
     }
 }

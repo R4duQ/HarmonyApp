@@ -276,6 +276,24 @@ class OnlineMixCoordinatorTest {
         assertEquals("r1000000000", c.take(key, 1).single().candidate.videoId)
     }
 
+    @Test fun pairingResumesTheSameRecommendationWithoutRepeatingTheRadioLookup() = runTest {
+        val (c, catalog, preparer) = coordinator(preparer = FakePreparer {
+            PrepareOutcome.Held(OnlineMixCoordinator.PAIR_SERVER_DETAIL)
+        })
+        c.start(key, MixSource.ONLINE, SEED) { emptySet() }
+        runCurrent()
+        val paused = c.state.value
+        assertEquals(OnlineProgress.Stopped(StopReason.HELD, OnlineMixCoordinator.PAIR_SERVER_DETAIL), paused.progress())
+        assertEquals(1, preparer.calls.size)
+        assertTrue(paused.candidates.drop(1).all { it.stage == CandidateStage.FOUND })
+        preparer.outcome = { FakePreparer.ready(it) }
+        c.retryNow()
+        runCurrent()
+        assertEquals(listOf("r1000000000", "r1000000000"), preparer.calls)
+        assertEquals(1, catalog.radios)
+        assertEquals("r1000000000", c.take(key, 1).single().candidate.videoId)
+    }
+
     @Test fun everyBusySourceSharesOnePauseWithoutRetryingTheWholeList() = runTest {
         var busy = true
         val (c, _, preparer) = coordinator(preparer = FakePreparer {

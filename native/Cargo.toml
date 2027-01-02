@@ -15,7 +15,7 @@ members = ["harmonydsp", "harmonyeq", "harmonyshuffle", "harmonywindow"]
 [workspace.package]
 edition = "2021"
 rust-version = "1.85"
-license = "Proprietary"
+license = "GPL-3.0-only"
 publish = false
 
 [workspace.dependencies]

@@ -54,6 +54,10 @@
     <string name="online_offline">Fără conexiune. Încearcă din nou când ești online.</string>
     <string name="online_unavailable">YouTube Music nu răspunde acum.</string>
     <string name="online_song_unavailable">Melodia nu e disponibilă. Încearcă alta.</string>
+    <string name="online_missing_recording">Nu am găsit această versiune în dosarul cu muzică ales. Verifică artistul și titlul sau alege altă piesă.</string>
+    <string name="online_choose_folder">Alege un dosar cu muzică pe telefon din Setări → Mixuri.</string>
+    <string name="online_pair_server">Asociază serverul Python în Setări → Motor Online Mix.</string>
+    <string name="online_server_offline">Verifică dacă serverul Python rulează în Termux sau pe calculator.</string>
     <string name="online_needs_wifi">Se așteaptă Wi-Fi. Poți permite datele mobile în Setări → Mixuri.</string>
     <string name="online_try_later">Melodia nu a putut fi pregătită acum. Încearcă din nou puțin mai târziu.</string>
     <string name="online_because_picked">Pentru că ai ales %s</string>

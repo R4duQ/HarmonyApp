@@ -15,6 +15,9 @@ import kotlinx.coroutines.delay
 object OnlineStreams {
     /** A download, in whatever file it is now ([find]): a `.part` until all of it came. */
     class Stream(private val find: () -> File?) {
+        /** Exact size announced by the server, available even before the last byte for MP3 seeks. */
+        @Volatile var expectedLength: Long? = null
+
         /** The whole download, once it came. */
         @Volatile var whole: File? = null
 
@@ -24,18 +27,19 @@ object OnlineStreams {
         fun file(): File? = whole ?: find()
     }
 
-    // The song playing, and the one before it: that may still be fading out.
-    private const val KEPT = 2
-    private val streams = LinkedHashMap<String, Stream>()
+    // The current song, its successor and a fading predecessor can all still be transferring.
+    private val streams = java.util.concurrent.ConcurrentHashMap<String, Stream>()
 
-    fun get(path: String): Stream? = synchronized(streams) { streams[path] }
+    fun get(path: String): Stream? = streams[path]
 
-    /** Makes [stream] what plays for [path]; returns the ones no longer needed. */
-    fun put(path: String, stream: Stream): List<Stream> = synchronized(streams) {
-        val gone = listOfNotNull(streams.remove(path)).filter { it !== stream }.toMutableList()
+    fun put(path: String, stream: Stream) {
         streams[path] = stream
-        while (streams.size > KEPT) gone += streams.remove(streams.keys.first())!!
-        gone
+    }
+
+    /** Existing readers keep their stream. A late completion cannot unregister a newer transfer. */
+    fun finish(path: String, stream: Stream) {
+        stream.over = true
+        streams.remove(path, stream)
     }
 
     /** Waits until the song at [path] is no longer downloading. */
@@ -51,8 +55,7 @@ class StreamReader(private val stream: OnlineStreams.Stream) {
     private var open: RandomAccessFile? = null
     private var position = 0L
 
-    /** The length, once the whole song came; null before. */
-    val length: Long? get() = stream.whole?.length()
+    val length: Long? get() = stream.whole?.length() ?: stream.expectedLength
 
     fun open(at: Long) {
         close()

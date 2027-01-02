@@ -72,17 +72,38 @@ internal object OnlineSourceMatch {
  * never one the queue holds.
  */
 internal class OnlineCache(private val dir: File) {
-    fun makeRoom(incoming: Long, inUse: Set<String>): Boolean {
+    // Reserve the entire response before advertising a playable prefix to Media3.
+    // Otherwise two parallel transfers can both fit at first and fail at the last byte.
+    private val reservations = mutableMapOf<File, Long>()
+
+    @Synchronized
+    fun reserve(part: File, bytes: Long, inUse: Set<String>): Boolean {
+        if (!makeRoom(bytes, inUse, part)) return false
+        reservations[part] = bytes
+        return true
+    }
+
+    @Synchronized
+    fun release(part: File) { reservations.remove(part) }
+
+    @Synchronized
+    fun makeRoom(incoming: Long, inUse: Set<String>, replacing: File? = null): Boolean {
         require(incoming >= 0)
         if (incoming > LIMIT_BYTES) return false
         dir.mkdirs()
-        val files = dir.listFiles { f -> f.isFile && f.extension in EXTENSIONS }?.sortedBy { it.lastModified() } ?: return false
-        var used = files.sumOf { it.length() }
+        val files = dir.listFiles { f ->
+            f != replacing && f !in reservations && f.isFile && (f.extension in EXTENSIONS || f.extension == "part")
+        }?.sortedBy { it.lastModified() } ?: return false
+        var used = files.sumOf { it.length() } + reservations.filterKeys { it != replacing }.values.sum()
+        val expired = System.currentTimeMillis() - PART_LIFETIME_MS
         for (f in files) {
-            if (used <= LIMIT_BYTES - incoming) break
-            if (f.nameWithoutExtension in inUse) continue
+            if (used <= LIMIT_BYTES - incoming && (f.extension != "part" || f.lastModified() >= expired)) continue
+            if (f.name.substringBefore('.') in inUse) continue
             val size = f.length()
-            if (f.delete()) used -= size
+            if (f.delete()) {
+                used -= size
+                if (f.extension == "part") File(f.path + ".etag").delete()
+            }
         }
         return used <= LIMIT_BYTES - incoming
     }
@@ -90,8 +111,9 @@ internal class OnlineCache(private val dir: File) {
     /** Admission and publication share the lock across replaced/cancelled mix sessions. */
     @Synchronized
     fun store(staged: File, target: File, inUse: Set<String>): Boolean {
-        if (!makeRoom(staged.length(), inUse)) return false
+        if (!makeRoom(staged.length(), inUse, staged)) return false
         place(staged, target)
+        reservations.remove(staged)
         return true
     }
 
@@ -118,18 +140,19 @@ internal class OnlineCache(private val dir: File) {
     /** Deletes every cached online song not currently in [inUse]; returns how many files were removed. */
     @Synchronized
     fun clearUnused(inUse: Set<String>): Int {
-        val files = dir.listFiles { f -> f.isFile && (f.extension in EXTENSIONS || f.name.endsWith(".part")) } ?: return 0
+        val files = dir.listFiles { f -> f.isFile && (f.extension in EXTENSIONS || f.name.endsWith(".part") || f.name.endsWith(".part.etag")) } ?: return 0
         var removed = 0
         for (f in files) {
             val videoId = f.name.substringBefore('.')
-            if (videoId in inUse) continue
+            if (videoId in inUse || f in reservations || File(f.path.removeSuffix(".etag")) in reservations) continue
             if (f.delete()) removed++
         }
         return removed
     }
 
     companion object {
-        private val EXTENSIONS = setOf("flac", "m4a")
+        private val EXTENSIONS = setOf("flac", "m4a", "mp3")
+        private const val PART_LIFETIME_MS = 24 * 60 * 60 * 1000L
         const val LIMIT_BYTES = 1L * 1024 * 1024 * 1024
     }
 }

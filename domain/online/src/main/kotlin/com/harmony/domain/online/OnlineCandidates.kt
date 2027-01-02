@@ -12,9 +12,8 @@ data class MixSessionKey(val seedSongId: Long, val startedAtMillis: Long, val ge
 /**
  * Where one recommendation stands. The stages keep four facts apart:
  * the catalog listing it as a song (every candidate), a provider confirming
- * it ([Availability]), a file being there ([CandidateStage.READY]) and that
- * file being checked as real lossless audio of the right length
- * ([PreparedAudio]).
+ * it ([Availability]), enough audio to play ([CandidateStage.READY]) and
+ * the format and duration checked by the engine ([PreparedAudio]).
  */
 enum class CandidateStage {
     /** Listed by the catalog as a song and accepted by the planner. Nothing else checked yet. */
@@ -23,16 +22,16 @@ enum class CandidateStage {
     /** The library has the same recording: it plays from there, nothing is downloaded. */
     IN_LIBRARY,
 
-    /** Being looked up and downloaded through Mornye. */
+    /** Being looked up or transferred by the selected engine. */
     PREPARING,
 
-    /** Downloaded and checked: ready for the queue. */
+    /** Ready for the queue. A registered MP3 stream can still be growing. */
     READY,
 
     /** Put in the queue. */
     QUEUED,
 
-    /** A provider looked and has no lossless copy of this recording. */
+    /** The selected source has no matching recording. */
     NOT_AVAILABLE,
 
     /** No provider could look (sign-in, verification, none installed): not known, not absent. */
@@ -41,7 +40,7 @@ enum class CandidateStage {
     /** A temporary failure (network, a busy engine, a rate limit): tried again later. */
     RETRY_LATER,
 
-    /** A file came, but not lossless audio of this recording (codec, length). Deleted. */
+    /** Rejected by the recording, format, length or integrity checks. */
     REJECTED_AUDIO,
 
     /** Held back by a setting or a limit: mobile data, free space, the cache. */
@@ -66,7 +65,7 @@ enum class Availability {
 /** A prepared file whose audio was read and checked, not just named. */
 data class PreparedAudio(
     val path: String,
-    /** The codec read from the file's own header ("FLAC"), never from its name or the provider's label. */
+    /** The codec confirmed by reading the audio header. */
     val codec: String,
     val bitDepth: Int?,
     val sampleRateHz: Int?,
@@ -131,7 +130,7 @@ fun interface CandidatePreparer {
 sealed interface PrepareOutcome {
     data class Ready(val audio: PreparedAudio) : PrepareOutcome
 
-    /** A provider looked and has no lossless copy. */
+    /** The selected source has no matching recording. */
     data class NotAvailable(val reason: String) : PrepareOutcome
 
     /** No provider could look: sign-in, verification, nothing installed. */
@@ -140,7 +139,7 @@ sealed interface PrepareOutcome {
     /** Try again after [retryAfterMs] (null: the default backoff). */
     data class TemporaryError(val reason: String, val retryAfterMs: Long? = null, val blocksQueue: Boolean = false) : PrepareOutcome
 
-    /** A file came but it is not lossless audio of this recording; it was deleted. */
+    /** The audio failed the recording or format checks. */
     data class RejectedAudio(val reason: String) : PrepareOutcome
 
     /** A rule says not now (mobile data, free space, cache limit). */

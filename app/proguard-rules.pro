@@ -23,6 +23,16 @@
 -keep class com.yausername.** { *; }
 -keep class org.apache.commons.compress.archivers.zip.** { *; }
 
+# NewPipe Extractor (YouTube's audio for online mixes): the rules its README asks for.
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.mozilla.classfile.ClassFileWriter
+-dontwarn org.mozilla.javascript.tools.**
+-dontwarn java.beans.**
+-dontwarn javax.script.**
+-dontwarn jdk.dynalink.**
+# Its protobuf messages find their own fields by name.
+-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite { <fields>; }
+
 # The diagnostics log names the online mix's verdicts and outcomes (identify=NO_MATCH,
 # outcome=NotAvailable). Without these the release build writes them as "m0" or "Z".
 -keepclassmembernames enum com.harmony.domain.online.** { <fields>; }

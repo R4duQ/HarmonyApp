@@ -34,6 +34,29 @@ class OnlineSongsTest {
     }
 
     @Test
+    fun serverQualityAndLegacyFilesHaveIndependentAddressesAndTheSameQueueKey() {
+        val root = java.nio.file.Files.createTempDirectory("online").toFile()
+        try {
+            val id = "vid00000001"
+            val first = OnlineSongs.mp3File(root, id, "1234567890abcdef", 256)
+            val second = OnlineSongs.mp3File(root, id, "1234567890abcdef", 320)
+            first.parentFile!!.mkdirs()
+            first.writeBytes(byteArrayOf(1))
+            val uri = "file://" + first.invariantSeparatorsPath
+            assertEquals(256, OnlineSongs.mp3Bitrate(uri))
+            assertEquals(OnlineSongs.keyFor(id), OnlineSongs.keyOf(uri))
+            assertEquals(OnlineSongs.keyOf(uri), OnlineSongs.keyOf(second.invariantSeparatorsPath))
+            assertEquals(first, OnlineSongs.preparedFile(root, id))
+            assertEquals(second, OnlineSongs.preparedFile(root, id, second.name))
+            assertEquals(first, OnlineSongs.preparedFile(root, id, "../" + second.name))
+            assertNull(OnlineSongs.keyOf(uri + ".part"))
+            assertNull(OnlineSongs.keyOf(uri.replace("256", "128")))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun aYouTubeM4aIsTheSameSongAndTheLosslessFileComesFirst() {
         val root = java.nio.file.Files.createTempDirectory("online").toFile()
         try {

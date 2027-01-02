@@ -330,12 +330,13 @@ class DownloadsViewModel @Inject constructor(
                 _state.update { current ->
                     current.copy(
                         downloadHistory = records.mapNotNull { record ->
-                            val source = runCatching { DownloadSource.valueOf(record.source) }.getOrNull()
+                            val label = if (record.source == ONLINE_MP3_SOURCE) "Online Mix"
+                            else runCatching { DownloadSource.valueOf(record.source).displayName }.getOrNull()
                                 ?: return@mapNotNull null
                             DownloadHistoryItem(
                                 title = record.title,
                                 artist = record.artist,
-                                source = source,
+                                sourceLabel = label,
                                 provider = record.provider,
                                 format = record.format,
                                 bitDepth = record.bitDepth,

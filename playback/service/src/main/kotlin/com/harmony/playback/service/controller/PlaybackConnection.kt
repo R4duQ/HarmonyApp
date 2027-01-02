@@ -517,7 +517,7 @@ class PlaybackConnection @Inject constructor(
                 if (videoId != null) {
                     val md = c.getMediaItemAt(i).mediaMetadata
                     // The prepared file is where the online cache keeps it (a rebuilt queue has no other address).
-                    val uri = "file://" + OnlineSongs.preparedFile(context.cacheDir, videoId).path
+                    val uri = "file://" + OnlineSongs.preparedFile(context.cacheDir, videoId, md.extras?.getString(ONLINE_FILE)).path
                     songCache[id] = OnlineSongs.song(videoId, uri, md.title?.toString() ?: "", md.artist?.toString() ?: "", md.albumTitle?.toString() ?: "", md.durationMs ?: 0L)
                 }
             }
@@ -894,7 +894,9 @@ class PlaybackConnection @Inject constructor(
         .setUri(song.uri)
         .setMediaMetadata(
             androidx.media3.common.MediaMetadata.Builder()
-                .setExtras(com.harmony.playback.service.player.ReplayGainMetadata.from(song))
+                .setExtras(com.harmony.playback.service.player.ReplayGainMetadata.from(song).apply {
+                    if (OnlineSongs.isOnline(song)) putString(ONLINE_FILE, song.uri.substringAfterLast('/'))
+                })
                 .setTitle(song.title)
                 .setArtist(song.artist)
                 .setAlbumTitle(song.album)
@@ -920,6 +922,7 @@ class PlaybackConnection @Inject constructor(
         .build()
 
     private companion object {
+        const val ONLINE_FILE = "harmony.online.file"
         const val POSITION_TICK_MS = 500L
         const val IDLE_TICK_MS = 5_000L // listen-time bookkeeping only, UI absent
         const val MIN_TRACKED_MS = 5_000L          // ignore accidental taps

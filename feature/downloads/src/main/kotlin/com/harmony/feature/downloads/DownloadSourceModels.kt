@@ -22,10 +22,12 @@ enum class DownloadSource(val displayName: String) {
     YTCONVERTER("YT Converter"),
 }
 
+internal const val ONLINE_MP3_SOURCE = "ONLINE_MP3"
+
 data class DownloadHistoryItem(
     val title: String,
     val artist: String,
-    val source: DownloadSource,
+    val sourceLabel: String,
     val provider: String?,
     val format: String?,
     val bitDepth: Int?,

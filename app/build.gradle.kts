@@ -8,11 +8,12 @@ plugins {
 }
 
 android {
+    compileOptions { isCoreLibraryDesugaringEnabled = true }
     namespace = "com.harmony.app"
 
     defaultConfig {
         applicationId = "com.harmony.app"
-        versionCode = 239
+        versionCode = 240
         versionName = "1.0"
         manifestPlaceholders["harmonyLabel"] = "@string/app_name"
 
@@ -119,7 +120,11 @@ android {
         debug {
             // Optional side-by-side listening build. Never replace a signed install
             // or open its preferences, private music cache or Room database.
-            if (providers.gradleProperty("harmonyPreview").orNull == "true") {
+            if (providers.gradleProperty("harmonyOnlineMixTest").orNull == "true") {
+                applicationIdSuffix = ".onlinemixtest"
+                versionNameSuffix = "-online-mix"
+                manifestPlaceholders["harmonyLabel"] = "Harmony Online Mix"
+            } else if (providers.gradleProperty("harmonyPreview").orNull == "true") {
                 applicationIdSuffix = ".clarity"
                 versionNameSuffix = "-clarity"
                 manifestPlaceholders["harmonyLabel"] = "Harmony Clarity"
@@ -151,6 +156,8 @@ android {
 }
 
 dependencies {
+    // NewPipe Extractor calls Java library methods that Android has only from version 13.
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.4")
     implementation(projects.playback.service)
     implementation(projects.core.remote)
     implementation(projects.core.ui)

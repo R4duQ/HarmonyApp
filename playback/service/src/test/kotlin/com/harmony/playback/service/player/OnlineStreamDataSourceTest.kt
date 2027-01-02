@@ -14,6 +14,7 @@ import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackOutput
+import androidx.media3.extractor.mp3.Mp3Extractor
 import androidx.media3.extractor.mp4.FragmentedMp4Extractor
 import androidx.media3.extractor.text.SubtitleParser
 import com.harmony.domain.playback.OnlineStreams
@@ -37,7 +38,9 @@ class OnlineStreamDataSourceTest {
     private val song = javaClass.getResource("/fragmented.m4a")!!.readBytes()
     private val path get() = File(File(folder.root, "online-mix").apply { mkdirs() }, "aaaaaaaaaaa.m4a")
     /** As on the phone, on a Windows computer too. */
-    private val uri get() = Uri.parse("file:///" + path.invariantSeparatorsPath.removePrefix("/"))
+    private fun fileUri(file: File) = Uri.Builder().scheme("file").authority("")
+        .path("/" + file.invariantSeparatorsPath.removePrefix("/")).build()
+    private val uri get() = fileUri(path)
     private fun source() = OnlineStreamDataSource.Factory(FileDataSource.Factory()).createDataSource()
 
     private class Heard : ExtractorOutput, TrackOutput {
@@ -87,12 +90,55 @@ class OnlineStreamDataSourceTest {
 
         // The finished file takes its place: who opened the download goes on with it, a new player reads the file.
         assertTrue(part.renameTo(stream.whole!!))
-        stream.over = true
+        OnlineStreams.finish(uri.path!!, stream)
         path.writeBytes(ByteArray(10))
         assertEquals(song.size.toLong(), source.open(DataSpec(uri)))
         source.close()
         val later = source()
         assertEquals(10L, later.open(DataSpec(uri)))
+        later.close()
+    }
+
+    @Test fun theMp3ExtractorReadsAndSeeksBeforeTheFileIsComplete() {
+        // MPEG-1 Layer III, 256 kbps at 32 kHz. Each silent test frame is exactly 1152 bytes.
+        val frame = ByteArray(1152).also {
+            it[0] = 0xff.toByte()
+            it[1] = 0xfb.toByte()
+            it[2] = 0xd8.toByte()
+        }
+        val file = File(path.parentFile, "bbbbbbbbbbb.0123456789abcdef.256.mp3")
+        val uri = fileUri(file)
+        val part = File(file.path + ".part")
+        part.outputStream().use { out -> repeat(60) { out.write(frame) } }
+        val stream = OnlineStreams.Stream { part }.apply { expectedLength = frame.size * 500L }
+        OnlineStreams.put(uri.path!!, stream)
+        val source = source() as OnlineStreamDataSource
+        val heard = Heard()
+        val extractor = Mp3Extractor().apply { init(heard) }
+        try {
+            extractor.load(source, uri, 0, heard, until = 20)
+            assertEquals("audio/mpeg", heard.format!!.sampleMimeType)
+            assertEquals(18.0, heard.seekMap!!.durationUs / 1e6, 0.1)
+            val to = heard.seekMap!!.getSeekPoints(12_000_000).first
+            assertTrue(part.length() < to.position)
+            heard.times.clear()
+            extractor.seek(to.position, to.timeUs)
+            val writer = thread {
+                Thread.sleep(100)
+                part.appendBytes(ByteArray(frame.size * 440) { frame[it % frame.size] })
+            }
+            extractor.load(source, uri, to.position, heard)
+            writer.join()
+            assertEquals(12.0, heard.times.first() / 1e6, 0.1)
+            assertEquals(18.0, heard.times.last() / 1e6, 0.1)
+            assertTrue(part.renameTo(file))
+            stream.whole = file
+        } finally {
+            OnlineStreams.finish(uri.path!!, stream)
+            extractor.release()
+        }
+        val later = source()
+        assertEquals(file.length(), later.open(DataSpec(uri)))
         later.close()
     }
 

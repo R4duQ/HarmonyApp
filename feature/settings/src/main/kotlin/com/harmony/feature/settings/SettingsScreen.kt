@@ -51,6 +51,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import com.harmony.core.datastore.SettingsRepository
+import com.harmony.core.common.online.OnlineMixServer
 import com.harmony.core.datastore.ThemeMode
 import com.harmony.core.datastore.UserSettings
 import com.harmony.core.model.ReplayGainMode
@@ -148,7 +149,10 @@ class SettingsViewModel @Inject constructor(
     fun setChargingOnly(on: Boolean) = launch { settings.setChargingOnlyAnalysis(on) }
     fun setParallelAlbumDownloads(on: Boolean) = launch { settings.setParallelAlbumDownloads(on) }
     fun setOnlineMixEnabled(on: Boolean) = launch { settings.setOnlineMixEnabled(on) }
-    fun setOnlineMixLossless(on: Boolean) = launch { settings.setOnlineMixLossless(on) }
+    fun setOnlineMixEngine(lossless: Boolean, python: Boolean) = launch { settings.setOnlineMixEngine(lossless, python) }
+    fun setOnlineMixServer(server: OnlineMixServer?) = launch { settings.setOnlineMixServer(server) }
+    fun setOnlineMixFolder(uri: String?) = launch { settings.setOnlineMixFolder(uri) }
+    fun setOnlineMixBitrate(bitrate: Int) = launch { settings.setOnlineMixBitrate(bitrate) }
     fun setOnlineMixOnMobileData(on: Boolean) = launch { settings.setOnlineMixOnMobileData(on) }
     fun setOnlineMixAutoKeep(on: Boolean) = launch { settings.setOnlineMixAutoKeep(on) }
 
@@ -316,10 +320,20 @@ fun SettingsScreen(
                 ) { viewModel.setOnlineMixSource(sources[it]) }
                 SettingChoice(
                     stringResource(R.string.settings_mix_engine),
-                    stringResource(if (state.onlineMixLossless) R.string.settings_mix_mornye_body else R.string.settings_mix_youtube_body),
-                    listOf("YouTube", "Mornye"),
-                    if (state.onlineMixLossless) 1 else 0,
-                ) { viewModel.setOnlineMixLossless(it == 1) }
+                    stringResource(when {
+                        state.onlineMixLossless -> R.string.settings_mix_mornye_body
+                        state.onlineMixPython -> R.string.settings_mix_python_body
+                        else -> R.string.settings_mix_youtube_body
+                    }),
+                    listOf("YouTube AAC", "Python MP3", "Mornye FLAC"),
+                    if (state.onlineMixLossless) 2 else if (state.onlineMixPython) 1 else 0,
+                ) { viewModel.setOnlineMixEngine(lossless = it == 2, python = it == 1) }
+                if (state.onlineMixPython && !state.onlineMixLossless) {
+                    PythonMixSettings(
+                        state.onlineMixServer, state.onlineMixBitrate, viewModel::setOnlineMixServer,
+                        viewModel::setOnlineMixBitrate, state.onlineMixFolder, viewModel::setOnlineMixFolder,
+                    )
+                }
                 SettingSwitch(stringResource(R.string.settings_mobile_data), stringResource(R.string.settings_mobile_data_body),
                     state.onlineMixOnMobileData, viewModel::setOnlineMixOnMobileData)
                 SettingSwitch(stringResource(R.string.settings_auto_keep), stringResource(R.string.settings_auto_keep_body),
@@ -372,13 +386,7 @@ fun SettingsScreen(
 
         SettingsSection(stringResource(R.string.settings_privacy)) {
             Text(
-                "Harmony has no Harmony cloud account, analytics, or ads. Local playback " +
-                    "and audio analysis stay on this device. Online features such as Downloads " +
-                    "and Peer Search communicate with third-party services or peers only when " +
-                    "you choose to use them.\n\nOnline mixes, when on: if a song's tags aren't enough, " +
-                    "a sound fingerprint of 12 seconds of it (never the audio) is sent to Shazam to name it, " +
-                    "and its name is searched for on Deezer and YouTube Music; phones with Gemini Nano also " +
-                    "guess from the name with their own AI. With the YouTube engine, the songs and covers come straight from YouTube. Listen then also asks YouTube Music for songs like the ones you played lately.",
+                stringResource(R.string.settings_privacy_body),
                 style = T.bodySmall, color = r.muted, modifier = Modifier.padding(horizontal = 16.dp),
             )
         }

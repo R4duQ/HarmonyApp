@@ -85,12 +85,20 @@ class OnlineStreamsTest {
         assertTrue("$thrown", thrown is InterruptedIOException)
     }
 
-    @Test fun onlyTheLastTwoAreKept() {
+    @Test fun aThirdDownloadCannotEvictEitherActiveReader() {
         val (a, b, c) = List(3) { stream() }
-        assertEquals(emptyList<Any>(), OnlineStreams.put("/a", a) + OnlineStreams.put("/b", b))
-        assertEquals(listOf(a), OnlineStreams.put("/c", c))
-        assertEquals("the same one again", emptyList<Any>(), OnlineStreams.put("/b", b))
+        OnlineStreams.put("/a", a)
+        OnlineStreams.put("/b", b)
+        OnlineStreams.put("/c", c)
+        assertEquals(a, OnlineStreams.get("/a"))
+        OnlineStreams.finish("/a", a)
         assertEquals(b, OnlineStreams.get("/b"))
         assertEquals(null, OnlineStreams.get("/a"))
+        val replacement = stream()
+        OnlineStreams.put("/b", replacement)
+        OnlineStreams.finish("/b", b)
+        assertEquals(replacement, OnlineStreams.get("/b"))
+        OnlineStreams.finish("/b", replacement)
+        OnlineStreams.finish("/c", c)
     }
 }

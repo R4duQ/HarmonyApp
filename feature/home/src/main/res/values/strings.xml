@@ -53,6 +53,10 @@
     <string name="online_offline">No connection. Try again when you are online.</string>
     <string name="online_unavailable">YouTube Music is not answering right now.</string>
     <string name="online_song_unavailable">This song is not available. Try another one.</string>
+    <string name="online_missing_recording">This version was not found in the selected music folder. Check the artist and title or choose another song.</string>
+    <string name="online_choose_folder">Choose a music folder on your phone in Settings → Mixes.</string>
+    <string name="online_pair_server">Pair your Python server in Settings → Online mix engine.</string>
+    <string name="online_server_offline">Check that the Python server is running in Termux or on your computer.</string>
     <string name="online_needs_wifi">Waiting for Wi-Fi. You can allow mobile data in Settings → Mixes.</string>
     <string name="online_try_later">Could not prepare this song now. Try again shortly.</string>
     <string name="online_because_picked">Because you picked %s</string>

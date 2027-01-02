@@ -136,7 +136,7 @@ class DownloadFlowIntegrationTest {
             check(method.name == "getPlayerState")
             MutableStateFlow(PlayerState())
         } as PlaybackController
-        return OnlineMixPreparer(context, { engine }, { repository }, SettingsRepository(context).also { runBlocking { it.setOnlineMixLossless(lossless) } }, player, { OnlineMixFeed.NONE })
+        return OnlineMixPreparer(context, { engine }, { repository }, SettingsRepository(context).also { runBlocking { it.setOnlineMixEngine(lossless, python = false) } }, player, { OnlineMixFeed.NONE })
     }
 
     /** File-backed Android destination. Records when a new song is made visible. */

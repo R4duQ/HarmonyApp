@@ -48,7 +48,8 @@ import javax.inject.Singleton
 
 /**
  * The online side of "Mix din piesa asta": YouTube Music for discovery (no
- * account), Mornye for the audio, the library for recordings it already has.
+ * account), the paired Python server or optional Mornye for audio, and
+ * the phone library for recordings it already has.
  * Used only while the setting is on (SettingsApplier sets the mix source;
  * OFFLINE makes no request at all).
  */
@@ -75,6 +76,9 @@ object OnlineMixModule {
 
     @Provides
     fun candidatePreparer(preparer: OnlineMixPreparer): CandidatePreparer = preparer
+
+    @Provides
+    fun localCopies(library: LibraryLocalCopies): LocalCopies = library
 
     @Provides
     @Singleton
@@ -122,9 +126,8 @@ object OnlineMixModule {
                 DiagnosticsLog.line("ONLINE_MIX", line.removePrefix("ONLINE_MIX "))
             },
             onError = { what, error -> DiagnosticsLog.error("ONLINE_MIX", what, error) },
-            // Keep 2 online songs ready ahead so fast skips stay seamless, allow 2 radio
-            // expansions for longer sessions, and tolerate brief 2.5s buffering spikes
-            // without discarding an in-flight FLAC transfer.
+            // The coordinator can hold two ready copies. The MP3 scheduler limits network
+            // prefetch to the next song and pauses reads when playback needs the connection.
             lookahead = 2,
             maxExpansions = 2,
             busyGraceMs = 2_500L,

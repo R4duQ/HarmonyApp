@@ -13,6 +13,7 @@ import com.harmony.core.model.ShuffleBrainTelemetry
 import com.harmony.core.model.ShuffleMode
 import com.harmony.core.model.Song
 import com.harmony.domain.library.discovery.TrackIdentity
+import com.harmony.domain.online.CatalogTrack
 import com.harmony.domain.library.repository.LibraryRepository
 import com.harmony.domain.library.repository.PlaybackHistoryRepository
 import com.harmony.domain.online.MixSessionKey
@@ -1007,12 +1008,18 @@ class SmartQueueManager @Inject constructor(
      * entries stay where they are. Starting again on another song moves the
      * mix to it. Returns false when there is nothing to start from.
      */
-    fun startMix(source: MixSource = preferredMixSource): Boolean {
+    fun startMix(source: MixSource = preferredMixSource, selected: CatalogTrack? = null): Boolean {
         val scope = managerScope?.takeIf { it.isActive } ?: return false
         val state = playback.playerState.value
         // A library song, or a song an online mix prepared (its YouTube Music id is known).
         val seed = state.currentSong?.takeIf { canMixFrom(it) } ?: return false
-        val seedVideoId = OnlineSongs.keyOf(seed.uri)?.let(OnlineSongs::videoIdOf)
+        // A catalog tap can play the phone's copy. Retain the exact radio, even with no online URI.
+        val seedVideoId = OnlineSongs.keyOf(seed.uri)?.let(OnlineSongs::videoIdOf) ?: selected?.takeIf {
+            CatalogTrack.isVideoId(it.videoId) && TrackIdentity.same(
+                TrackIdentity.of(it.title, it.artists.firstOrNull().orEmpty(), it.durationMs ?: 0),
+                TrackIdentity.of(seed.title, seed.artist, seed.durationMs),
+            )
+        }?.videoId
         if (_journey.value != null) finishJourney(revertToSmart = false)
         if (_mix.value == null) modeBeforeMix = state.shuffleMode
         val mixState = MixState(

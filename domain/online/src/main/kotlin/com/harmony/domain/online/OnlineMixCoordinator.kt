@@ -91,7 +91,7 @@ interface OnlineMixFeed {
  *  3. **Plan** with [OnlineMixPlanner]: songs only, no repeats of the queue,
  *     the recent plays or this session, a smaller batch when few pass.
  *  4. **Local copy**: a recording the library has plays from the library.
- *  5. **Prepare** the rest through [CandidatePreparer] (Mornye), one at a
+ *  5. **Prepare** the rest through [CandidatePreparer], one at a
  *     time, at most [LOOKAHEAD] ready and not yet queued, never while
  *     playback is busy. A temporary failure is tried again with backoff,
  *     at most [MAX_ATTEMPTS] times.
@@ -684,6 +684,7 @@ class OnlineMixCoordinator(
                     blocksQueue = outcome.blocksQueue,
                     retryAtMillis = if (attempts >= MAX_ATTEMPTS) null else now + (outcome.retryAfterMs ?: (RETRY_BASE_MS shl (attempts - 1))))
                 is PrepareOutcome.Held -> c.copy(stage = CandidateStage.HELD, detail = outcome.reason,
+                    blocksQueue = outcome.reason == PAIR_SERVER_DETAIL || outcome.reason == CHOOSE_FOLDER_DETAIL,
                     retryAtMillis = now + (outcome.retryAfterMs ?: HELD_RETRY_MS))
             }.copy(attempts = attempts, progress = null)
         }
@@ -794,6 +795,10 @@ class OnlineMixCoordinator(
         const val HELD_RETRY_MS = 60_000L
         internal const val PLAYBACK_BUSY_DETAIL = "waiting for playback"
         const val ENGINE_BUSY_DETAIL = "waiting for your download"
+        const val PAIR_SERVER_DETAIL = "pair the Python server in Settings"
+        const val CHOOSE_FOLDER_DETAIL = "choose a music folder in Settings"
+        const val SERVER_OFFLINE_DETAIL = "the Python server is unavailable"
+        const val MISSING_RECORDING_DETAIL = "recording is missing from the Python library"
         /** How long the mix waits before asking again after a source wanted sign-in or a check. */
         const val VERIFY_RETRY_MS = 3 * 60_000L
         const val IDENTIFY_TTL_MS = 7 * 24 * 3_600_000L

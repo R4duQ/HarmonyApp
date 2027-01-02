@@ -76,6 +76,11 @@ class SettingsApplier @Inject constructor(
                 ) {
                     onlineMix.retryNow()
                 }
+                if (prev != null && s.onlineMixEnabled &&
+                    (prev.onlineMixServer != s.onlineMixServer || prev.onlineMixFolder != s.onlineMixFolder ||
+                        prev.onlineMixLossless != s.onlineMixLossless || prev.onlineMixPython != s.onlineMixPython ||
+                        prev.onlineMixBitrate != s.onlineMixBitrate)
+                ) onlineMix.retryNow()
                 if (
                     prev == null ||
                     prev.smartShuffleStyle != s.smartShuffleStyle ||

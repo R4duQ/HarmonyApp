@@ -4,6 +4,22 @@ First stable version. Android versionName **1.0**, versionCode **184**: higher t
 every earlier build, including the earlier 1.0 builds (100 to 183), so it installs as an
 update over any of them. Library, playlists and settings are kept.
 
+## Build 240 — Online straight from YouTube
+
+Everything from build 239, plus, for online music on the phone:
+
+- **Songs play as YouTube has them**: its own AAC (about 128 kbps), with no conversion and no Python to
+  start first, so the first song should begin sooner.
+- **On Wi-Fi the first three recommendations are prepared ahead**, only their first seconds. On mobile data
+  only the first is, and only if you allowed mobile data.
+- **When YouTube refuses a song half-way**, a second engine goes on from the same place. When YouTube asks
+  everyone to slow down, Harmony waits.
+- **Settings → online mix has three engines**: YouTube AAC (the default), Python MP3, which makes MP3s from
+  music you already own, on the phone or on your computer, and Mornye FLAC. If you had chosen Mornye, it stays.
+- **Harmony is now free software** under the GNU General Public License, version 3.
+
+Known: the notification may show no cover for these songs.
+
 ## Build 239 — a steadier Connect
 
 Everything from build 238, plus, when playing on a computer:

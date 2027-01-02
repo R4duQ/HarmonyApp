@@ -2,6 +2,7 @@ package com.harmony.core.datastore
 
 import android.content.Context
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -11,6 +12,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.harmony.core.common.online.OnlineMixServer
 import com.harmony.core.model.EqAuto
 import com.harmony.core.model.EqClarity
 import com.harmony.core.model.ClarityStudio
@@ -21,8 +23,10 @@ import com.harmony.core.model.OutputForms
 import com.harmony.core.model.ReplayGainMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -67,7 +71,7 @@ data class UserSettings(
     /** Name of a SoulseekFormatPreference entry; kept as a String so :core:datastore stays feature-agnostic. */
     val soulseekFormatPreference: String = "FLAC_ONLY",
     /**
-     * The feature flag of online mixes (YouTube Music + Mornye): off unless
+     * The feature flag of online mixes: off unless
      * switched on. While off, "Mix din piesa asta" is the library's mix only
      * and nothing is asked online.
      */
@@ -76,8 +80,12 @@ data class UserSettings(
     val onlineMixSource: String = "COMBINED",
     /** Whether online mixes may download over mobile data (metered networks); Wi-Fi only by default. */
     val onlineMixOnMobileData: Boolean = false,
-    /** Whether online mixes prepare lossless FLAC through the download engine; off, YouTube's own audio (faster, lossy). */
+    /** FLAC through the lossless engine. Without it, YouTube's own AAC, or the paired library's MP3 ([onlineMixPython]). */
     val onlineMixLossless: Boolean = false,
+    val onlineMixPython: Boolean = false,
+    val onlineMixServer: OnlineMixServer? = null,
+    val onlineMixFolder: String? = null,
+    val onlineMixBitrate: Int = 256,
     /** Whether an online mix's song played to the end twice is kept in the library by itself. Off by default. */
     val onlineMixAutoKeep: Boolean = false,
     /** The artists picked on the Online page, for recommendations until enough was played. */
@@ -120,6 +128,12 @@ class SettingsRepository @Inject constructor(
     @Volatile
     private var legacyQueueKeysCleaned = false
 
+    // The pairing code grants access to the PC library and belongs only to this phone.
+    private val mixPairing = PreferenceDataStoreFactory.create(
+        corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+        produceFile = { File(context.noBackupFilesDir, "online_mix_server.preferences_pb") },
+    )
+
     private object Keys {
         val THEME = stringPreferencesKey("theme_mode")
         val AMOLED = booleanPreferencesKey("amoled_dark")
@@ -150,6 +164,10 @@ class SettingsRepository @Inject constructor(
         val ONLINE_MIX_SOURCE = stringPreferencesKey("online_mix_source")
         val ONLINE_MIX_MOBILE = booleanPreferencesKey("online_mix_mobile_data")
         val ONLINE_MIX_LOSSLESS = booleanPreferencesKey("online_mix_lossless")
+        val ONLINE_MIX_PYTHON = booleanPreferencesKey("online_mix_python")
+        val ONLINE_MIX_SERVER = stringPreferencesKey("online_mix_server")
+        val ONLINE_MIX_FOLDER = stringPreferencesKey("online_mix_phone_folder")
+        val ONLINE_MIX_BITRATE = intPreferencesKey("online_mix_bitrate")
         val ONLINE_MIX_AUTO_KEEP = booleanPreferencesKey("online_mix_auto_keep")
         val ONLINE_ARTISTS = stringPreferencesKey("online_artists")
         val DOLBY_PLAYBACK = booleanPreferencesKey("dolby_playback")
@@ -167,7 +185,7 @@ class SettingsRepository @Inject constructor(
         val LAST_POSITION_MS = longPreferencesKey("last_position_ms")
     }
 
-    val settings: Flow<UserSettings> = context.settingsStore.data.map { p ->
+    val settings: Flow<UserSettings> = combine(context.settingsStore.data, mixPairing.data) { p, privatePrefs ->
         UserSettings(
             themeMode = p[Keys.THEME]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
                 ?: ThemeMode.SYSTEM,
@@ -192,6 +210,10 @@ class SettingsRepository @Inject constructor(
             onlineMixSource = p[Keys.ONLINE_MIX_SOURCE] ?: "COMBINED",
             onlineMixOnMobileData = p[Keys.ONLINE_MIX_MOBILE] ?: false,
             onlineMixLossless = p[Keys.ONLINE_MIX_LOSSLESS] ?: false,
+            onlineMixPython = p[Keys.ONLINE_MIX_PYTHON] ?: false,
+            onlineMixServer = privatePrefs[Keys.ONLINE_MIX_SERVER]?.let(OnlineMixServer::parse),
+            onlineMixFolder = privatePrefs[Keys.ONLINE_MIX_FOLDER],
+            onlineMixBitrate = if (p[Keys.ONLINE_MIX_BITRATE] == 320) 320 else 256,
             onlineMixAutoKeep = p[Keys.ONLINE_MIX_AUTO_KEEP] ?: false,
             onlineArtists = p[Keys.ONLINE_ARTISTS].orEmpty().lines().filter { it.isNotBlank() },
             dolbyPlayback = p[Keys.DOLBY_PLAYBACK] ?: true,
@@ -273,7 +295,25 @@ class SettingsRepository @Inject constructor(
     suspend fun setOnlineMixEnabled(on: Boolean) = edit { it[Keys.ONLINE_MIX] = on }
     suspend fun setOnlineMixSource(name: String) = edit { it[Keys.ONLINE_MIX_SOURCE] = name }
     suspend fun setOnlineMixOnMobileData(on: Boolean) = edit { it[Keys.ONLINE_MIX_MOBILE] = on }
-    suspend fun setOnlineMixLossless(on: Boolean) = edit { it[Keys.ONLINE_MIX_LOSSLESS] = on }
+    suspend fun setOnlineMixEngine(lossless: Boolean, python: Boolean) = edit {
+        it[Keys.ONLINE_MIX_LOSSLESS] = lossless
+        it[Keys.ONLINE_MIX_PYTHON] = python
+    }
+    suspend fun setOnlineMixServer(server: OnlineMixServer?) {
+        mixPairing.edit {
+            if (server == null) it.remove(Keys.ONLINE_MIX_SERVER) else it[Keys.ONLINE_MIX_SERVER] = server.code
+        }
+    }
+    suspend fun setOnlineMixFolder(uri: String?) {
+        mixPairing.edit {
+            if (uri == null) it.remove(Keys.ONLINE_MIX_FOLDER) else it[Keys.ONLINE_MIX_FOLDER] = uri
+        }
+    }
+
+    suspend fun setOnlineMixBitrate(bitrate: Int) = edit {
+        require(bitrate == 256 || bitrate == 320)
+        it[Keys.ONLINE_MIX_BITRATE] = bitrate
+    }
     suspend fun setOnlineMixAutoKeep(on: Boolean) = edit { it[Keys.ONLINE_MIX_AUTO_KEEP] = on }
     suspend fun setOnlineArtists(names: List<String>) = edit { it[Keys.ONLINE_ARTISTS] = names.joinToString("\n") }
     suspend fun setDolbyPlayback(on: Boolean) = edit { it[Keys.DOLBY_PLAYBACK] = on }

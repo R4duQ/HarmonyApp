@@ -749,7 +749,7 @@ internal fun RecentDownloads(items: List<DownloadHistoryItem>) {
                         item.sampleRateHz?.takeIf { it > 0 }?.let { "${it / 1000.0} kHz".replace(".0 ", " ") },
                     ).joinToString(" ")
                     Text(
-                        listOf(item.artist, item.source.displayName, quality).filter { it.isNotBlank() }.joinToString(" · "),
+                        listOf(item.artist, item.sourceLabel, quality).filter { it.isNotBlank() }.joinToString(" · "),
                         style = RoomType.bodySmall, color = r.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }

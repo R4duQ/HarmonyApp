@@ -58,13 +58,13 @@ fun OnlineMixState.progress(): OnlineProgress = when (val s = seed) {
     is SeedStatus.Identified -> {
         val preparing = candidates.firstOrNull { it.stage == CandidateStage.PREPARING }
         val ready = candidates.firstOrNull { it.ready }
+        val blocked = candidates.firstOrNull { it.blocksQueue && it.retryAtMillis != null }
         when {
             preparing != null -> OnlineProgress.Preparing(preparing.track, preparing.progress)
             ready != null -> OnlineProgress.Ready(ready.track)
             // The mix waits for that sign-in before trying any other song.
             candidates.any { it.stage == CandidateStage.NOT_VERIFIED && it.blocksQueue } -> OnlineProgress.Stopped(StopReason.NEEDS_SIGN_IN)
-            candidates.any { it.stage == CandidateStage.RETRY_LATER && it.blocksQueue && it.retryAtMillis != null } ->
-                OnlineProgress.Stopped(StopReason.HELD, candidates.first { it.blocksQueue && it.retryAtMillis != null }.detail)
+            blocked != null -> OnlineProgress.Stopped(StopReason.HELD, blocked.detail)
             (candidates.isEmpty() && !radioExhausted) || candidates.any {
                 it.stage == CandidateStage.FOUND ||
                     (it.stage == CandidateStage.RETRY_LATER && it.retryAtMillis != null) ||

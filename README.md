@@ -211,8 +211,15 @@ Harmony uses Kotlin, Jetpack Compose and Media3 on Android, Compose Desktop and 
 - [Release notes and all recent changes](docs/RELEASE-v1.0-STABLE.md)
 - [Mornye download engine](docs/MORNYE-DOWNLOAD-ENGINE.md)
 - [Privacy policy](docs/PRIVACY.md)
+- [Licence: GNU General Public License v3](LICENSE)
 - [Third-party notices](THIRD_PARTY_NOTICES.md)
 - [Report an issue or suggest an improvement](https://github.com/R4duQ/HarmonyApp/issues/new)
+
+## Licence
+
+Copyright (C) 2026 R4duQ
+
+Harmony is free software: you can redistribute it and modify it under the terms of the [GNU General Public License, version 3](LICENSE). It comes without any warranty. The parts made by others keep their own licences, listed in the [third-party notices](THIRD_PARTY_NOTICES.md).
 
 ---
 

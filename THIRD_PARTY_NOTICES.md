@@ -1,5 +1,7 @@
 # Third-party notices — Harmony 1.0
 
+Harmony itself is under the GNU General Public License, version 3 (see LICENSE). The parts below keep their own licences.
+
 Harmony's Android download runtime is **Mornye** (the successor of SpotiFLAC Mobile), distributed under the MIT License; see below. Earlier Harmony builds used SpotiFLAC Mobile v4.9.6's Go backend, which Harmony no longer builds or ships. Harmony does not embed the upstream Flutter UI.
 
 Harmony can also download provider-extension packages listed by the **SpotiFLAC Extension** repository. That repository is distributed under the Apache License 2.0. Harmony 1.0 pins package URLs and SHA-256 values and verifies each downloaded package before execution.
@@ -71,6 +73,9 @@ Bundled in desktop/src/main/resources/fonts, each with its license text next to 
 
 ## Mornye downloads on Android
 
+- NewPipe Extractor 0.27.3 (GNU General Public License v3 or later), copyright NewPipe contributors:
+  finds YouTube's audio for online mixes. Source: https://github.com/TeamNewPipe/NewPipeExtractor/tree/v0.27.3.
+  It brings nanojson (MIT or Apache 2.0), jsoup (MIT), Mozilla Rhino (MPL 2.0) and Protocol Buffers (BSD 3-Clause).
 - Mornye 5.6.0 (GNU LGPL, version 3 only: LGPL-3.0-only), copyright 2026 zarzet.
   Source: https://github.com/mornyeapp/Mornye/tree/fc3503a6bb840b60b73df3234f2052652e5660f4
   (LICENSE and COPYING there hold the full terms). Harmony loads it as a separate

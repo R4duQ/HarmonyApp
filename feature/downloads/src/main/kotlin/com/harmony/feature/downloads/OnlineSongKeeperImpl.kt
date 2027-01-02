@@ -41,9 +41,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Keeps online mix songs: a mix plays YouTube's audio, so the same recording is
- * first looked for as real FLAC through the download engine; only when no source
- * has it is YouTube's own audio kept. The file in the online cache is copied, checked, and
+ * Keeps the actual MP3 supplied by the paired computer. Legacy M4A songs
+ * retain the FLAC lookup. The file in the online cache is copied, checked, and
  * published through the download folder like a download the user started;
  * the library scan then adds it, and it is analysed like any song.
  *
@@ -94,9 +93,13 @@ class OnlineSongKeeperImpl @Inject constructor(
         run {
             try {
                 // Saved while it still downloads: the whole file.
-                OnlineStreams.settle(OnlineSongs.fileFor(context.cacheDir, videoId, "m4a").path)
-                findLossless(videoId, song)
-                val saved = lock.withLock { copyIntoLibrary(videoId, song) }
+                val file = OnlineSongs.preparedFile(context.cacheDir, videoId, song.uri.substringAfterLast('/'))
+                OnlineStreams.settle(file.path)
+                val source = if (file.extension == "mp3") file else {
+                    findLossless(videoId, song)
+                    OnlineSongs.preparedFile(context.cacheDir, videoId)
+                }
+                val saved = lock.withLock { copyIntoLibrary(videoId, song, source) }
                 // Saved either way: a song the library hasn't listed yet is still kept, never copied twice.
                 remember(videoId, saved.library?.uri ?: saved.fileUri)
                 DiagnosticsLog.line("KEEP", "kept video=$videoId inLibrary=${saved.library != null}")
@@ -124,10 +127,11 @@ class OnlineSongKeeperImpl @Inject constructor(
         val videoId = OnlineSongs.keyOf(song.uri)?.let(OnlineSongs::videoIdOf) ?: return@withContext 0
         lock.withLock {
             val count = prefs.getInt(PLAYS + videoId, 0) + 1
-            val recent = listOf(song) + readRecent().filter { it.uri != song.uri }
+            val recent = listOf(song) + readRecent().filter { it.id != song.id }
             val json = JSONArray(recent.take(RECENT_LIMIT).mapNotNull { s ->
                 val id = OnlineSongs.keyOf(s.uri)?.let(OnlineSongs::videoIdOf) ?: return@mapNotNull null
                 JSONObject().put("id", id).put("title", s.title).put("artist", s.artist).put("album", s.album).put("ms", s.durationMs)
+                    .put("file", s.uri.substringAfterLast('/'))
             })
             prefs.edit().putInt(PLAYS + videoId, count).putString(RECENT, json.toString()).apply()
             count
@@ -140,7 +144,8 @@ class OnlineSongKeeperImpl @Inject constructor(
         val json = JSONArray(prefs.getString(RECENT, null) ?: return emptyList())
         (0 until json.length()).map { json.getJSONObject(it) }.map { s ->
             val id = s.getString("id")
-            OnlineSongs.song(id, "file://" + OnlineSongs.preparedFile(context.cacheDir, id).path, s.getString("title"), s.getString("artist"), s.getString("album"), s.getLong("ms"))
+            val file = OnlineSongs.preparedFile(context.cacheDir, id, s.optString("file"))
+            OnlineSongs.song(id, "file://" + file.path, s.getString("title"), s.getString("artist"), s.getString("album"), s.getLong("ms"))
         }
     }.getOrDefault(emptyList())
 
@@ -165,28 +170,34 @@ class OnlineSongKeeperImpl @Inject constructor(
     /** A kept file: where it was saved, and the library's song for it once the library lists it. */
     private class Saved(val fileUri: String, val library: Song?)
 
-    private suspend fun copyIntoLibrary(videoId: String, song: Song): Saved {
+    private suspend fun copyIntoLibrary(videoId: String, song: Song, source: File): Saved {
         val downloads = downloadsLazy.get()
-        val source = OnlineSongs.preparedFile(context.cacheDir, videoId)
         if (!source.isFile) throw KeepException("No longer on the phone: play it in a mix again to save it")
         val staging = File(context.cacheDir, STAGING).apply { mkdirs() }
         val copy = File(staging, source.name)
         try {
             source.copyTo(copy, overwrite = true)
-            val m4a = copy.extension == "m4a"
             val info = try {
-                if (m4a) downloads.m4aDurationMs(copy).let { null } else downloads.validateStagedFlac(copy)
+                when (copy.extension) {
+                    "mp3" -> downloads.validateStagedMp3(copy)
+                    "m4a" -> downloads.m4aDurationMs(copy).let { null }
+                    else -> downloads.validateStagedFlac(copy)
+                }
             } catch (e: HarmonyDownloadException) {
                 throw KeepException("The file is not whole: ${e.userMessage}")
             }
             val name = listOf(song.artist, song.title).filter { it.isNotBlank() }.joinToString(" - ").ifBlank { videoId }
             // From here on the file is the library's: no cancellation half-way through.
             val saved = withContext(NonCancellable) {
-                val published = if (m4a) downloads.publishStagedM4a(copy, name) else downloads.publishStagedFlac(copy, name)
+                val (published, origin) = when (copy.extension) {
+                    "mp3" -> downloads.publishStagedMp3(copy, name) to ONLINE_MP3_SOURCE
+                    "m4a" -> downloads.publishStagedM4a(copy, name) to DownloadSource.YTCONVERTER.name
+                    else -> downloads.publishStagedFlac(copy, name) to DownloadSource.SPOTIFLAC.name
+                }
                 records.upsert(
                     DownloadRecordEntity(
                         uri = published.uri.toString(), title = song.title, artist = song.artist,
-                        source = (if (m4a) DownloadSource.YTCONVERTER else DownloadSource.SPOTIFLAC).name, provider = "online mix", format = if (m4a) downloads.m4aCodec(source) else "FLAC",
+                        source = origin, provider = "online mix", format = info?.codec ?: downloads.m4aCodec(source),
                         bitDepth = info?.bitDepth, sampleRateHz = info?.sampleRateHz, fileSizeBytes = published.sizeBytes,
                         downloadedAt = System.currentTimeMillis(), soulseekUsername = null,
                         originalTrackId = OnlineSongs.keyFor(videoId), isrc = null,

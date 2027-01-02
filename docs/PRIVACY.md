@@ -19,8 +19,15 @@ recognizing a song sends a short sound fingerprint, never the recording, to Shaz
 album and SpotiFLAC search send the artist and song names they look up to Deezer,
 Apple Music and the download providers you choose; online mixes and the
 recommendations on the Online page, once turned on, send YouTube Music the names of songs and
-artists you listened to or picked there, the moods you tap and, with the YouTube engine, fetch the songs and covers from YouTube;
-downloading the optional audio model in Settings contacts essentia.upf.edu, and the model then
+artists you listened to or picked there, and the moods you tap for recommendations.
+With the YouTube AAC engine, the phone gets those songs' audio straight from YouTube, without signing in:
+the ones you play, the next in a mix, and the first seconds of up to three recommendations when the page opens.
+The built-in Python MP3 engine reads the folder you grant on this phone and keeps temporary MP3s in the
+app's cache. When you select an external Python server, Harmony sends the artist, title, duration and
+requested bitrate over HTTPS to the server you paired. The server looks for matching audio in its selected
+folder and stores a local index and a cache of conversions. Harmony keeps the pairing code privately.
+You can remove the pairing in Settings. Choosing Mornye FLAC uses its configured download providers.
+Downloading the optional audio model in Settings contacts essentia.upf.edu, and the model then
 runs on the phone.
 
 **Contact.** Questions about this policy: open an issue at

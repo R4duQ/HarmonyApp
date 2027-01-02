@@ -1,8 +1,6 @@
 package com.harmony.feature.downloads
 
 import kotlinx.coroutines.runInterruptible
-import android.graphics.BitmapFactory
-import android.graphics.Bitmap
 import com.harmony.domain.library.dolby.DolbyFolders
 import com.harmony.domain.online.CatalogTrack
 import kotlinx.coroutines.ensureActive
@@ -28,12 +26,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -410,8 +405,6 @@ class MusicDownloadRepository @Inject constructor(
         workDir: File,
         format: String,
         outputName: String = YOUTUBE_SOURCE_NAME,
-        /** Goes on with what [workDir] has instead of starting again. */
-        resume: Boolean = false,
         onProgress: (progressPercent: Float, statusLine: String) -> Unit,
     ): File {
         var attempt = 0
@@ -422,7 +415,7 @@ class MusicDownloadRepository @Inject constructor(
             val processId = "harmony-flac-${workDir.name}-$attempt"
 
             if (attempt == 2) {
-                if (!resume) workDir.deleteRecursively()
+                workDir.deleteRecursively()
                 workDir.mkdirs()
                 ytdlpCache.deleteRecursively()
                 onProgress(0f, "YouTube changed its protocol. Updating yt-dlp and retrying…")
@@ -473,104 +466,20 @@ class MusicDownloadRepository @Inject constructor(
             )
     }
 
-    /**
-     * An online mix's song straight from YouTube: its own AAC (or Opus, when there is no AAC), not
-     * re-encoded, in an M4A, tagged as the catalog lists it. [onReady] takes the file before it is deleted.
-     * What came of a download that stops half-way stays in [mixWorkDir], and the next one goes on from
-     * there; [onWhole] gets YouTube's own file, which also stays while [keepSource] says so.
-     */
-    internal suspend fun <T> prepareYouTubeM4a(
-        track: CatalogTrack,
-        videoId: String = track.videoId,
-        onProgress: (Float?) -> Unit,
-        onWhole: (File) -> Unit = {},
-        keepSource: () -> Boolean = { false },
-        onReady: suspend (file: File, durationMs: Long) -> T,
-    ): T = withContext(Dispatchers.IO) {
-        ensureYtDlpReady { _, _ -> }
-        val workDir = mixWorkDir(videoId)
-        dropOldMixWork(except = workDir)
-        workDir.mkdirs()
-        val made = File(workDir, "made").apply { deleteRecursively(); mkdirs() }
-        var whole = false
-        try {
-            // Not a child of this download: a picture that doesn't come must not hold the song back.
-            val picture = coverScope.async { youTubeCover(videoId) }
-            val source = fetchYouTubeAudio(
-                // Named by its format too: only the same one can be continued.
-                "https://www.youtube.com/watch?v=$videoId", workDir, "bestaudio[ext=m4a]/bestaudio[ext=webm]", "$YOUTUBE_SOURCE_NAME.%(format_id)s", resume = true,
-            ) { percent, _ -> onProgress(percent / 100f) }
-            whole = true
-            onWhole(source)
-            val cover = withTimeoutOrNull(COVER_GRACE_MS) { picture.await() }
-            val tags = YouTubeAudioTags(track.title, track.artists.joinToString(", "), track.album.orEmpty(), track.year.orEmpty())
-            val plain = File(made, "harmony-mix.mp4")
-            bundledFfmpeg.run(
-                arguments = YouTubeAudio.m4aArguments(source, plain, tags),
-                workDir = made,
-                timeoutMs = YOUTUBE_FLAC_TIMEOUT_MS,
-                succeeded = { plain.length() > 1_024L },
-            )
-            val tagged = File(made, "harmony-mix-tagged.mp4")
-            val written = cover != null && Mp4MetadataWriter.rewrite(
-                plain, tagged,
-                FlacMetadataWriter.Tags(title = tags.title, artist = tags.artist, album = tags.album, date = tags.year), cover,
-            )
-            val file = if (written) tagged else plain
-            onReady(file, m4aDurationMs(file)).also { if (!keepSource()) workDir.deleteRecursively() }
-        } catch (e: Exception) {
-            // All of it came and it is no good: the next try starts again.
-            if (whole && e !is CancellationException && !keepSource()) workDir.deleteRecursively()
-            throw e
-        } finally {
-            made.deleteRecursively()
-        }
-    }
-
-    /** Where an online mix's [videoId] is downloaded: the same place each time, so a stopped download goes on. */
-    internal fun mixWorkDir(videoId: String): File {
+    /** A video's own AAC through yt-dlp, alone in its folder: whoever takes it deletes the folder. */
+    internal suspend fun fetchMixAudio(videoId: String): File = withContext(Dispatchers.IO) {
         require(CatalogTrack.isVideoId(videoId)) { "not a video id" }
-        return File(context.cacheDir, "harmony-ytdlp/$MIX_WORK$videoId")
-    }
-
-    /** YouTube's audio in [workDir], as much of it as came. */
-    internal fun mixSource(workDir: File): File? = workDir.listFiles().orEmpty()
-        .filter { it.isFile && it.name.startsWith(YOUTUBE_SOURCE_NAME) && (it.extension == "part" || it.extension.lowercase() !in NON_AUDIO_EXTENSIONS) }
-        .maxByOrNull { it.lastModified() }
-
-    /** The length YouTube lists for the download in [workDir]; null until yt-dlp wrote it. */
-    internal fun mixDurationMs(workDir: File): Long? = workDir.listFiles().orEmpty().firstOrNull { it.name.endsWith(".info.json") }
-        ?.let { info -> runCatching { JSONObject(info.readText()).optDouble("duration") }.getOrNull() }
-        ?.takeIf { it > 0 }?.let { (it * 1_000).toLong() }
-
-    /** Downloads nobody came back for within a day. */
-    private fun dropOldMixWork(except: File) {
-        val old = System.currentTimeMillis() - MIX_WORK_KEPT_MS
-        except.parentFile?.listFiles { f -> f.name.startsWith(MIX_WORK) && f != except && f.lastModified() < old }?.forEach { it.deleteRecursively() }
-    }
-
-    private val coverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    /** What ordinary YouTube lists for [track]: names and lengths only, nothing is downloaded. */
-    internal suspend fun searchYouTube(track: CatalogTrack): List<YouTubeVideo> = withContext(Dispatchers.IO) {
         ensureYtDlpReady { _, _ -> }
-        val request = YoutubeDLRequest("ytsearch5:${track.artists.firstOrNull().orEmpty()} ${track.title}").apply {
-            addOption("--flat-playlist")
-            addOption("--dump-json")
-            addOption("--no-update")
-        }
-        val out = try {
-            runInterruptible { YoutubeDL.getInstance().execute(request).out }
-        } catch (e: CancellationException) {
-            throw e
+        val work = File(context.cacheDir, "harmony-ytdlp")
+        val old = System.currentTimeMillis() - MIX_WORK_KEPT_MS
+        work.listFiles { f -> f.name.startsWith(MIX_WORK) && f.lastModified() < old }?.forEach { it.deleteRecursively() }
+        // Its own each time: one that was stopped may still be letting go of its files.
+        val folder = File(work, "$MIX_WORK$videoId-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            fetchYouTubeAudio("https://www.youtube.com/watch?v=$videoId", folder, "140") { _, _ -> }
         } catch (e: Exception) {
-            throw friendlyYoutubeFailure(e)
-        }
-        out.lines().mapNotNull { line ->
-            runCatching {
-                val json = JSONObject(line)
-                YouTubeVideo(json.getString("id"), json.getString("title"), json.optString("channel"), (json.getDouble("duration") * 1000).toLong())
-            }.getOrNull()
+            folder.deleteRecursively()
+            throw e
         }
     }
 
@@ -601,28 +510,6 @@ class MusicDownloadRepository @Inject constructor(
         } finally {
             runCatching { retriever.release() }
         }
-    }
-
-    /** The video's thumbnail cut to the square cover in its middle, or null: a song plays without it. */
-    private fun youTubeCover(videoId: String): FlacMetadataWriter.Artwork? {
-        for (name in listOf("maxresdefault", "hqdefault")) {
-            val bitmap = runCatching {
-                val connection = URL("https://i.ytimg.com/vi/$videoId/$name.jpg").openConnection() as HttpURLConnection
-                connection.connectTimeout = 10_000
-                connection.readTimeout = 10_000
-                try {
-                    if (connection.responseCode == 200) connection.inputStream.use(BitmapFactory::decodeStream) else null
-                } finally {
-                    connection.disconnect()
-                }
-            }.getOrNull() ?: continue
-            // hqdefault is 4:3 with black bars around the 16:9 picture.
-            val side = minOf(bitmap.height, bitmap.width * 9 / 16)
-            val square = Bitmap.createBitmap(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side)
-            val bytes = java.io.ByteArrayOutputStream().also { square.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
-            return FlacMetadataWriter.Artwork(bytes, "image/jpeg", side, side, 24)
-        }
-        return null
     }
 
     private suspend fun executeYouTubeFlacRequest(
@@ -680,18 +567,6 @@ class MusicDownloadRepository @Inject constructor(
             val magic = ByteArray(4)
             file.inputStream().use { it.read(magic) } == 4 && String(magic, Charsets.US_ASCII) == "fLaC"
         }.getOrDefault(false)
-
-    /** yt-dlp started and refreshed, FFmpeg unpacked, before the first song asks for them. */
-    internal suspend fun warmUpYouTube() = withContext(Dispatchers.IO) {
-        try {
-            ensureYtDlpReady { _, _ -> }
-            bundledFfmpeg.warmUp()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            com.harmony.core.common.crash.DiagnosticsLog.error("ONLINE_MIX", "YouTube downloader not ready ahead", e)
-        }
-    }
 
     /** What yt-dlp worked out about YouTube's player, so each song doesn't work it out again. */
     private val ytdlpCache get() = File(context.cacheDir, "yt-dlp")
@@ -1864,9 +1739,7 @@ class MusicDownloadRepository @Inject constructor(
         const val MAX_TECHNICAL_DETAILS = 8_000
         const val YOUTUBE_SOURCE_NAME = "harmony-youtube-source"
         const val MIX_WORK = "mix-"
-        const val MIX_WORK_KEPT_MS = 24L * 60 * 60 * 1000
-        /** How much longer than its song a cover may take. */
-        const val COVER_GRACE_MS = 3_000L
+        const val MIX_WORK_KEPT_MS = 60L * 60 * 1000
         const val YOUTUBE_FLAC_TIMEOUT_MS = 15L * 60L * 1000L
         val NON_AUDIO_EXTENSIONS = setOf("json", "part", "ytdl", "log", "flac", "jpg", "webp", "png")
     }

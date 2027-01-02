@@ -31,17 +31,19 @@ class SafTreeSource @Inject constructor(
             .filter { it.isReadPermission && DocumentsContract.isTreeUri(it.uri) }
             .map { it.uri }
 
-    fun queryAll(trees: List<Uri> = persistedTreeUris()): List<MediaCandidate> =
-        trees.flatMap { tree -> traverse(tree) }
+    fun queryAll(trees: List<Uri> = persistedTreeUris(), includeVideo: Boolean = false): List<MediaCandidate> =
+        trees.flatMap { tree -> traverse(tree, includeVideo) }
 
-    private fun traverse(treeUri: Uri): List<MediaCandidate> {
+    private fun traverse(treeUri: Uri, includeVideo: Boolean): List<MediaCandidate> {
         val result = ArrayList<MediaCandidate>(256)
         val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
         val stack = ArrayDeque<String>().apply { add(rootDocId) }
+        val visited = HashSet<String>()
         val volumeTag = "usb:$treeUri"
 
         while (stack.isNotEmpty()) {
             val dirDocId = stack.removeLast()
+            if (!visited.add(dirDocId)) continue
             val childrenUri =
                 DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, dirDocId)
             checkNotNull(context.contentResolver.query(
@@ -61,7 +63,7 @@ class SafTreeSource @Inject constructor(
                     val mime = cursor.getString(2)
                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                         stack.add(docId)
-                    } else if (SupportedFormats.isSupported(name, mime)) {
+                    } else if (SupportedFormats.isSupported(name, mime) || (includeVideo && mime?.startsWith("video/") == true)) {
                         result += MediaCandidate(
                             uri = DocumentsContract
                                 .buildDocumentUriUsingTree(treeUri, docId)

@@ -958,7 +958,7 @@ class SmartQueueManagerQueueTest {
         assertTrue(brain.requests.isNotEmpty())
     }
 
-    // -- Online mixes (YouTube Music + Mornye) ---------------------------------------------
+    // -- Online mixes --------------------------------------------------------------------
 
     private fun prepared(videoId: String, artist: String = "Net Artist"): ReadyPick.Prepared {
         val audio = PreparedAudio("/cache/online-mix/$videoId.flac", "FLAC", 16, 44_100, 200_000, 1, "tidal")
@@ -973,6 +973,21 @@ class SmartQueueManagerQueueTest {
     /** The user's entries still to come: (entry id, song id), in order. */
     private fun protectedAhead(p: FakePlayback) = p.playerState.value.let { s ->
         s.entries.zip(s.queue).drop(s.queueIndex + 1).filter { it.first.isProtected }.map { it.first.entryId to it.second.id }
+    }
+
+    @Test
+    fun aLocalCopyUsesTheSelectedRadioOnlyForTheRightRecording() = runTest(UnconfinedTestDispatcher()) {
+        val feed = FakeFeed()
+        val (p, c, _) = build(this, FakeBrain(pickPool, mixPool = mixPool), feed)
+        val seed = song(1)
+        val selected = CatalogTrack("aaaaaaaaaaa", seed.title, listOf(seed.artist), null, null, seed.durationMs, CatalogKind.SONG, null, true)
+        p.setQueue(listOf(seed), 0, true)
+        c.startMix(MixSource.ONLINE, selected)
+        advanceUntilIdle()
+        assertEquals(selected.videoId, feed.seeds.last().videoId)
+        c.startMix(MixSource.ONLINE, selected.copy(title = "Other recording"))
+        advanceUntilIdle()
+        assertEquals(null, feed.seeds.last().videoId)
     }
 
     @Test

@@ -79,6 +79,48 @@ class OnlineMixSourcesTest {
     }
 
     @Test
+    fun activeMp3AndItsPartialFilesAreProtectedWhenClearing() {
+        val dir = Files.createTempDirectory("online-cache-mp3").toFile()
+        try {
+            val cache = OnlineCache(dir)
+            val active = dir.resolve("vid00000001.1234567890abcdef.320.mp3").apply { writeBytes(ByteArray(16)) }
+            val part = dir.resolve(active.name + ".part").apply { writeBytes(ByteArray(4)) }
+            val tag = dir.resolve(active.name + ".part.etag").apply { writeText("digest") }
+            val idle = dir.resolve("vid00000002.1234567890abcdef.256.mp3").apply { writeBytes(ByteArray(16)) }
+            assertFalse(cache.makeRoom(OnlineCache.LIMIT_BYTES, setOf("vid00000001")))
+            assertFalse(idle.exists())
+            assertTrue(active.exists())
+            assertEquals(0, cache.clearUnused(setOf("vid00000001")))
+            assertTrue(part.exists() && tag.exists())
+            assertEquals(3, cache.clearUnused(emptySet()))
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test
+    fun reservationsCountTheWholeTransferOnceAndExpireAbandonedPartialsWithTheirTags() {
+        val dir = Files.createTempDirectory("online-cache-reservations").toFile()
+        try {
+            val cache = OnlineCache(dir)
+            val part = dir.resolve("vid00000001.1234567890abcdef.256.mp3.part").apply { writeBytes(ByteArray(20)) }
+            val other = dir.resolve("vid00000002.1234567890abcdef.256.mp3.part")
+            val old = dir.resolve("vid00000003.1234567890abcdef.320.mp3.part").apply {
+                writeBytes(ByteArray(10))
+                setLastModified(1_000L)
+            }
+            val oldTag = dir.resolve(old.name + ".etag").apply { writeText("old") }
+            assertTrue(cache.reserve(part, OnlineCache.LIMIT_BYTES - 40, emptySet()))
+            assertFalse(old.exists() || oldTag.exists())
+            assertFalse(cache.reserve(other, 41, emptySet()))
+            assertTrue(cache.reserve(other, 40, emptySet()))
+            assertTrue(part.exists())
+            cache.release(part)
+            cache.release(other)
+            assertTrue(cache.makeRoom(OnlineCache.LIMIT_BYTES - 20, setOf("vid00000001")))
+            assertFalse(cache.makeRoom(OnlineCache.LIMIT_BYTES - 19, setOf("vid00000001")))
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test
     fun aFullProtectedCacheRefusesAdmission() {
         val dir = Files.createTempDirectory("online-cache-full").toFile()
         try {

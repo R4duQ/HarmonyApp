@@ -16,7 +16,6 @@ import com.harmony.domain.online.OnlineMixFeed
 import com.harmony.domain.online.PrepareOutcome
 import com.harmony.domain.online.PreparedAudio
 import com.harmony.domain.playback.OnlineSongs
-import com.harmony.domain.playback.OnlineStreams
 import com.harmony.domain.playback.PlaybackController
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -34,34 +33,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
 
-/**
- * Gets an online recommendation ready to play, through the download engine
- * the build ships (Mornye or SpotiFLAC) and its own routing, sign-in,
- * quality rules and staging, as for any track download:
- *
- *  1. A file prepared earlier for the same video, still whole and of the
- *     right length, is used again (the online cache).
- *  2. Rules first: Wi-Fi only unless mobile data is allowed, enough free
- *     space, the cache within [OnlineCache.LIMIT_BYTES].
- *  3. The providers' own search (the Downloads screen's), and only a result
- *     that is the same recording ([OnlineSourceMatch]).
- *  4. The engine's download as FLAC, in the background: a download the
- *     user starts takes the engine and this one is tried again later.
- *  5. The file is read, not trusted: real FLAC (`fLaC`, STREAMINFO), and a
- *     length within [OnlineSourceMatch.LENGTH_TOLERANCE_MS] of the catalog's.
- *     Then it moves into the online cache under its video id.
- *
- * Unless the user asks for lossless mixes, 2 to 4 are replaced by YouTube's own
- * audio of the recommended video ([fromYouTube]): lossy, but it needs neither
- * the engine nor a matching provider. It can also start playing while it
- * downloads ([start]), and a stopped download goes on where it was.
- *
- * Each failure keeps its meaning: nothing listed by the providers is
- * "not available"; a provider needing sign-in or verification is "not
- * verified" (nothing confirmed either way); the network, a busy engine or a
- * rate limit is "try later"; a file that is not lossless audio of this
- * recording is "rejected" and deleted.
- */
+/** The catalog selects recordings. Audio comes from YouTube, the paired library or the FLAC engine, as Settings say. */
 @Singleton
 class OnlineMixPreparer @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -74,41 +46,126 @@ class OnlineMixPreparer @Inject constructor(
     private val feed: dagger.Lazy<OnlineMixFeed>,
 ) : CandidatePreparer {
     private val cache = OnlineCache(File(context.cacheDir, OnlineSongs.CACHE_DIR))
+    private val python = PythonMixClient(cache, ::inUse, ::transferBlocked)
+    private val phoneLibrary = PhoneMixLibrary(context)
+    private val embeddedPython = EmbeddedPythonMix(context, cache, ::inUse, ::transferBlocked, python::checked)
+    private val youTube = YouTubeMix(cache, ::inUse, ::transferBlocked, { downloads.fetchMixAudio(it) })
     private val fetches = OnlineFetches(
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-        workDir = { downloads.mixWorkDir(it) },
-        source = { downloads.mixSource(it) },
-        length = { downloads.mixDurationMs(it) },
-        download = { fetch -> held() ?: fromYouTube(OnlineSongs.fileFor(context.cacheDir, fetch.track.videoId, "m4a"), fetch) },
-    )
+        CoroutineScope(SupervisorJob() + Dispatchers.IO), playback.playerState,
+    ) { fetch ->
+        when {
+            fetch.request.youTube -> youTube.download(fetch)
+            fetch.request.phone == null -> python.download(fetch)
+            else -> embeddedPython.prepare(fetch)
+        }
+    }
     private val inFlight = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val engine: SpotiFlacDownloadEngine get() = engineLazy.get()
     private val downloads: MusicDownloadRepository get() = downloadsLazy.get()
 
-    override suspend fun prepare(track: CatalogTrack, onProgress: (Float?) -> Unit): PrepareOutcome =
-        prepare(track, settings.settings.first().onlineMixLossless, onProgress)
+    override suspend fun prepare(track: CatalogTrack, onProgress: (Float?) -> Unit) =
+        prepareFor(track, OnlineFetches.Purpose.NEXT, onProgress)
 
-    /** The same recording as real FLAC through the download engine, whatever the mix itself uses: for the library. */
-    suspend fun prepareLossless(track: CatalogTrack): PrepareOutcome = prepare(track, lossless = true) {}
+    override suspend fun start(track: CatalogTrack, onProgress: (Float?) -> Unit) =
+        prepareFor(track, OnlineFetches.Purpose.PLAY, onProgress)
 
-    private suspend fun prepare(track: CatalogTrack, lossless: Boolean, onProgress: (Float?) -> Unit): PrepareOutcome = withContext(Dispatchers.IO) {
+    override suspend fun prepareAhead(track: CatalogTrack) {
+        if (playback.playerState.value.isPlaying || feed.get().state.value.session != null) return
+        prepareFor(track, OnlineFetches.Purpose.PREVIEW) {}
+    }
+
+    private suspend fun prepareFor(
+        track: CatalogTrack,
+        purpose: OnlineFetches.Purpose,
+        onProgress: (Float?) -> Unit,
+    ): PrepareOutcome = withContext(Dispatchers.IO) {
+        val config = settings.settings.first()
+        if (config.onlineMixLossless) {
+            if (purpose == OnlineFetches.Purpose.PREVIEW) return@withContext PrepareOutcome.Held("lossless")
+            return@withContext prepareLossless(track, onProgress)
+        }
+        if (!config.onlineMixPython) return@withContext fromYouTube(track, purpose, config.onlineMixOnMobileData, onProgress)
+        val folder = config.onlineMixFolder
+        val recording = if (folder == null) null else {
+            try {
+                phoneLibrary.find(folder, track)
+                    ?: return@withContext PrepareOutcome.NotAvailable(OnlineMixCoordinator.MISSING_RECORDING_DETAIL)
+            } catch (_: SecurityException) {
+                return@withContext PrepareOutcome.Held(OnlineMixCoordinator.CHOOSE_FOLDER_DETAIL)
+            } catch (_: IOException) {
+                return@withContext PrepareOutcome.Held(OnlineMixCoordinator.CHOOSE_FOLDER_DETAIL)
+            }
+        }
+        val server = config.onlineMixServer.takeIf { recording == null }
+        val sourceId = recording?.cacheId ?: server?.cacheId
+            ?: return@withContext PrepareOutcome.Held(OnlineMixCoordinator.CHOOSE_FOLDER_DETAIL)
+        val allowMetered = config.onlineMixOnMobileData && purpose != OnlineFetches.Purpose.PREVIEW
+        val target = OnlineSongs.mp3File(context.cacheDir, track.videoId, sourceId, config.onlineMixBitrate)
+        val request = OnlineFetches.Request(track, server, config.onlineMixBitrate, target, recording, folder)
+        python.cached(request)?.let { return@withContext PrepareOutcome.Ready(it) }
+        if (server != null && !server.isOnThisDevice) networkBlock(allowMetered, local = true)?.let {
+            return@withContext PrepareOutcome.Held(it)
+        }
+        checkFreeSpace(MP3_FREE_BYTES)?.let { return@withContext it }
+        val progressive = server != null && purpose != OnlineFetches.Purpose.PREVIEW &&
+            playback.playerState.value.audioOutput.type != AudioOutputType.COMPUTER
+        val started = SystemClock.elapsedRealtime()
+        fetches.get(request, purpose, progressive, onProgress).also {
+            DiagnosticsLog.line("ONLINE_MIX", "python $purpose video=${track.videoId} outcome=${it.javaClass.simpleName} ms=${SystemClock.elapsedRealtime() - started}")
+        }
+    }
+
+    private suspend fun fromYouTube(
+        track: CatalogTrack,
+        purpose: OnlineFetches.Purpose,
+        mobileAllowed: Boolean,
+        onProgress: (Float?) -> Unit,
+    ): PrepareOutcome {
+        cached(OnlineSongs.fileFor(context.cacheDir, track.videoId), track)?.let { return PrepareOutcome.Ready(it) }
+        val target = OnlineSongs.fileFor(context.cacheDir, track.videoId, "m4a")
+        cachedM4a(target, track)?.let { return PrepareOutcome.Ready(it) }
+        networkBlock(mobileAllowed, local = false)?.let { return PrepareOutcome.Held(it) }
+        checkFreeSpace(MP3_FREE_BYTES)?.let { return it }
+        val request = OnlineFetches.Request(track, null, YouTubeMix.KBPS, target)
+        val progressive = purpose != OnlineFetches.Purpose.PREVIEW &&
+            playback.playerState.value.audioOutput.type != AudioOutputType.COMPUTER
+        val started = SystemClock.elapsedRealtime()
+        var outcome = fetches.get(request, purpose, progressive, onProgress)
+        // Tapped in the moment its preview was finishing: the rest is still to come.
+        if (purpose != OnlineFetches.Purpose.PREVIEW && outcome == YouTubeMix.START_READY) {
+            outcome = fetches.get(request, purpose, progressive, onProgress)
+        }
+        DiagnosticsLog.line("ONLINE_MIX", "youtube $purpose video=${track.videoId} outcome=${outcome.javaClass.simpleName} ms=${SystemClock.elapsedRealtime() - started}")
+        return outcome
+    }
+
+    private suspend fun cachedM4a(target: File, track: CatalogTrack): PreparedAudio? {
+        if (!target.isFile) return null
+        val durationMs = try { downloads.m4aDurationMs(target) } catch (_: HarmonyDownloadException) { null }
+        if (durationMs == null || !OnlineSourceMatch.lengthAgrees(durationMs, track.durationMs)) {
+            target.delete()
+            return null
+        }
+        target.setLastModified(System.currentTimeMillis())
+        return PreparedAudio(target.path, downloads.m4aCodec(target), null, null, durationMs, target.length(), "YouTube")
+    }
+
+    suspend fun prepareLossless(track: CatalogTrack, onProgress: (Float?) -> Unit = {}): PrepareOutcome = withContext(Dispatchers.IO) {
         inFlight.add(track.videoId)
         try {
-            prepareInternal(track, lossless, onProgress)
+            downloadLossless(track, onProgress)
         } finally {
             inFlight.remove(track.videoId)
         }
     }
 
-    private suspend fun prepareInternal(track: CatalogTrack, lossless: Boolean, onProgress: (Float?) -> Unit): PrepareOutcome = withContext(Dispatchers.IO) {
+    private suspend fun downloadLossless(track: CatalogTrack, onProgress: (Float?) -> Unit): PrepareOutcome = withContext(Dispatchers.IO) {
         val target = OnlineSongs.fileFor(context.cacheDir, track.videoId)
         cached(target, track)?.let { return@withContext PrepareOutcome.Ready(it) }
-
-        val quick = OnlineSongs.fileFor(context.cacheDir, track.videoId, "m4a")
-        if (!lossless) cachedM4a(quick, track)?.let { return@withContext PrepareOutcome.Ready(it) }
-
-        held()?.let { return@withContext it }
-        if (!lossless) return@withContext fetches.whole(track, onProgress)
+        networkBlock(settings.settings.first().onlineMixOnMobileData, local = false)?.let {
+            return@withContext PrepareOutcome.Held(it)
+        }
+        checkFreeSpace(MIN_FREE_BYTES)?.let { return@withContext it }
         if (DownloadEngineGate.isBusyForBackground) {
             return@withContext PrepareOutcome.Held(OnlineMixCoordinator.ENGINE_BUSY_DETAIL, BUSY_RETRY_MS)
         }
@@ -171,85 +228,6 @@ class OnlineMixPreparer @Inject constructor(
         }
     }
 
-    override suspend fun start(track: CatalogTrack, onProgress: (Float?) -> Unit): PrepareOutcome = withContext(Dispatchers.IO) {
-        // A computer plays whole files only.
-        val computer = playback.playerState.value.audioOutput.type == AudioOutputType.COMPUTER
-        if (computer || settings.settings.first().onlineMixLossless) return@withContext prepare(track, onProgress)
-        cached(OnlineSongs.fileFor(context.cacheDir, track.videoId), track)?.let { return@withContext PrepareOutcome.Ready(it) }
-        val target = OnlineSongs.fileFor(context.cacheDir, track.videoId, "m4a")
-        cachedM4a(target, track)?.let { return@withContext PrepareOutcome.Ready(it) }
-        held()?.let { return@withContext it }
-        val asked = SystemClock.elapsedRealtime()
-        fetches.start(track, target.path, onProgress).also {
-            DiagnosticsLog.line("ONLINE_MIX", "start video=${track.videoId} outcome=${it.javaClass.simpleName} ms=${SystemClock.elapsedRealtime() - asked}")
-        }
-    }
-
-    override suspend fun prepareAhead(track: CatalogTrack) {
-        if (context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered != false) return
-        // A FLAC is ten times the size: not for a song that may never be played.
-        if (settings.settings.first().onlineMixLossless) return
-        prepare(track) {}
-    }
-
-    /** The song straight from YouTube: its own yt-dlp process, so the user's downloads and this one never wait for each other. */
-    private suspend fun fromYouTube(target: File, fetch: OnlineFetches.Fetch): PrepareOutcome {
-        val track = fetch.track
-        val recommended = fromVideo(track.videoId, target, fetch)
-        if (recommended !is PrepareOutcome.NotAvailable) return recommended
-        // YouTube Music's own video can't be had: the same recording on ordinary YouTube.
-        val other = try {
-            OnlineSourceMatch.pickVideo(track, downloads.searchYouTube(track))
-        } catch (e: HarmonyDownloadException) {
-            return YouTubeAudio.mixOutcome(e.technicalDetails.orEmpty())
-        } ?: return recommended
-        return fromVideo(other.id, target, fetch)
-    }
-
-    private suspend fun fromVideo(videoId: String, target: File, fetch: OnlineFetches.Fetch): PrepareOutcome = try {
-        val track = fetch.track
-        fetch.workDir = downloads.mixWorkDir(videoId)
-        downloads.prepareYouTubeM4a(
-            track, videoId,
-            onProgress = { p -> fetch.listeners.forEach { it(p) } },
-            onWhole = { fetch.stream.whole = it },
-            keepSource = { fetch.played },
-        ) { file, durationMs ->
-            if (!OnlineSourceMatch.lengthAgrees(durationMs, track.durationMs)) {
-                return@prepareYouTubeM4a PrepareOutcome.RejectedAudio("length differs by ${abs(durationMs - (track.durationMs ?: 0)) / 1000} s")
-            }
-            if (!withContext(NonCancellable) { cache.store(file, target, inUse()) }) {
-                return@prepareYouTubeM4a PrepareOutcome.Held("online cache is in use")
-            }
-            PrepareOutcome.Ready(m4a(target, durationMs))
-        }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: HarmonyDownloadException) {
-        YouTubeAudio.mixOutcome(e.technicalDetails.orEmpty())
-    } catch (e: BundledFfmpeg.Failure) {
-        YouTubeAudio.mixOutcome(e.details)
-    } catch (_: IOException) {
-        PrepareOutcome.Held("could not write the online cache")
-    }
-
-    private suspend fun cachedM4a(target: File, track: CatalogTrack): PreparedAudio? {
-        if (!target.isFile) return null
-        val durationMs = try {
-            downloads.m4aDurationMs(target)
-        } catch (_: HarmonyDownloadException) {
-            null
-        }
-        if (durationMs == null || !OnlineSourceMatch.lengthAgrees(durationMs, track.durationMs)) {
-            target.delete()
-            return null
-        }
-        target.setLastModified(System.currentTimeMillis())
-        return m4a(target, durationMs)
-    }
-
-    private fun m4a(file: File, durationMs: Long) = PreparedAudio(file.path, downloads.m4aCodec(file), null, null, durationMs, file.length(), null)
-
     /** A file prepared before for this video, still FLAC and of the right length. */
     private suspend fun cached(target: File, track: CatalogTrack): PreparedAudio? {
         if (!target.isFile) return null
@@ -268,23 +246,48 @@ class OnlineMixPreparer @Inject constructor(
         return PreparedAudio(target.path, info.codec, info.bitDepth, info.sampleRateHz, info.durationMs, target.length(), null)
     }
 
-    /** A rule that says "not now", or null. */
-    override suspend fun warmUp() {
-        // Mornye needs none of it, and what holds a song back holds this too (Wi-Fi only, space).
-        if (settings.settings.first().onlineMixLossless || held() != null) return
-        downloads.warmUpYouTube()
+    /** Re-check after waiting for the current song, on reconnect and during long transfers. */
+    private suspend fun transferBlocked(fetch: OnlineFetches.Fetch): PrepareOutcome? {
+        val config = settings.settings.first()
+        val youTube = fetch.request.youTube
+        if (!youTube && config.onlineMixFolder != fetch.request.folder && !fetch.published) {
+            return PrepareOutcome.Held("audio settings changed", retryAfterMs = 0)
+        }
+        val server = fetch.request.server
+        if (server != null && config.onlineMixServer != server) {
+            return PrepareOutcome.Held(OnlineMixCoordinator.PAIR_SERVER_DETAIL, retryAfterMs = 0)
+        }
+        if (!fetch.published) {
+            if (!config.onlineMixEnabled) return PrepareOutcome.Held("online mix is off")
+            if (config.onlineMixLossless || config.onlineMixPython == youTube ||
+                !youTube && config.onlineMixBitrate != fetch.request.bitrate
+            ) {
+                return PrepareOutcome.Held("audio settings changed", retryAfterMs = 0)
+            }
+        }
+        // Loopback stays on the device even without an active Wi-Fi or mobile network.
+        if (!youTube && (server == null || server.isOnThisDevice)) return null
+        val block = networkBlock(
+            mobileAllowed = config.onlineMixOnMobileData && (youTube || fetch.purpose != OnlineFetches.Purpose.PREVIEW),
+            local = !youTube,
+        ) ?: return null
+        // Keep the growing file alive for a brief Wi-Fi interruption. Each retry re-checks the network.
+        return if (fetch.published) PrepareOutcome.TemporaryError(block) else PrepareOutcome.Held(block)
     }
 
-    private suspend fun held(): PrepareOutcome? {
+    private fun networkBlock(mobileAllowed: Boolean, local: Boolean): String? {
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
         val caps = connectivity?.activeNetwork?.let(connectivity::getNetworkCapabilities)
-        if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-            return PrepareOutcome.Held("no network")
-        }
-        val metered = connectivity.isActiveNetworkMetered
-        if (metered && !settings.settings.first().onlineMixOnMobileData) return PrepareOutcome.Held("waiting for Wi-Fi")
+            ?: return "no network"
+        val lan = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        if (!(local && lan) && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return "no network"
+        if (connectivity.isActiveNetworkMetered && !mobileAllowed) return "waiting for Wi-Fi"
+        return null
+    }
+
+    private fun checkFreeSpace(minimum: Long): PrepareOutcome? {
         val free = runCatching { StatFs(context.cacheDir.path).availableBytes }.getOrDefault(0L)
-        if (free < MIN_FREE_BYTES) return PrepareOutcome.Held("not enough free space")
+        if (free < minimum) return PrepareOutcome.Held("not enough free space")
         return null
     }
 
@@ -305,6 +308,7 @@ class OnlineMixPreparer @Inject constructor(
 
     private companion object {
         const val BUSY_RETRY_MS = 8_000L
+        const val MP3_FREE_BYTES = 128L * 1024 * 1024
         /** Room for a hi-res download, its finalization and the move (as the album worker checks). */
         const val MIN_FREE_BYTES = 512L * 1024 * 1024
     }
